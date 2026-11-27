@@ -1,5 +1,6 @@
 mod codegen;
 mod lexer;
+mod optimize;
 mod parser;
 
 use std::path::{Path, PathBuf};
@@ -10,7 +11,7 @@ const RT_ASM: &str = include_str!("../runtime/sys.s");
 const PRELUDE: &str = include_str!("../runtime/prelude.seto");
 
 fn usage() -> ! {
-    eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm] [--release]");
+    eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm] [--release] [--no-opt]");
     exit(2);
 }
 
@@ -38,6 +39,7 @@ fn main() {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut emit_asm = false;
+    let mut opt = std::env::var("SETOC_OPT").map_or(true, |v| v != "0"); // --no-opt / -O0 / SETOC_OPT=0 turn the peephole optimizer off
     let mut checked = true; // --release turns the integer overflow checks into wrapping arithmetic
 
     let mut args = std::env::args().skip(1);
@@ -46,6 +48,7 @@ fn main() {
             "-o" => output = Some(args.next().unwrap_or_else(|| usage())),
             "--emit-asm" => emit_asm = true,
             "--release" => checked = false,
+            "--no-opt" | "-O0" => opt = false,
             "-h" | "--help" => usage(),
             _ if input.is_none() => input = Some(a),
             _ => usage(),
@@ -61,6 +64,8 @@ fn main() {
         eprintln!("{input}: error: {e}");
         exit(1);
     });
+
+    let asm = if opt { optimize::optimize(&asm, checked) } else { asm };
 
     let stem = Path::new(&input).file_stem().and_then(|s| s.to_str()).unwrap_or("a").to_string();
     if emit_asm {

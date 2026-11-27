@@ -1,0 +1,19 @@
+class Op(Enum):
+    Add: i64
+    Sub: i64
+    Nop: None
+
+def apply(acc: i64, op: ref[Op]) -> i64:
+    match op:
+        case Op.Add(k):
+            return acc + k
+        case Op.Sub(k):
+            return acc - k
+        case Op.Nop:
+            return acc
+
+ops = [Op.Add(3), Op.Sub(1), Op.Nop, Op.Add(2)]
+acc = 0
+for i in range(20000000):
+    acc = apply(acc, ops[i % 4])
+print(acc)

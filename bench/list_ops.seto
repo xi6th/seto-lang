@@ -1,0 +1,7 @@
+xs: list[i64] = []
+for i in range(5000000):
+    xs.append(i * 2)
+total = 0
+for i in range(5000000):
+    total += xs[i]
+print(total)
