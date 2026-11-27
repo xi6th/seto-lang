@@ -1,0 +1,13 @@
+# expect: does not implement
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+
+class Mover(Protocol):
+    def move(self) -> i64: ...
+
+class Animal:
+    x: i64
+
+class Dog(Animal, Speaker, Mover):
+    def speak(self) -> str:
+        return "w"
