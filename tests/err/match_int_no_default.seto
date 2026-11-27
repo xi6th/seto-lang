@@ -1,0 +1,12 @@
+# expect: non-exhaustive match: not covered: other values
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+class P:
+    x: i64
+    name: str
+n = 5
+match n:
+    case 1:
+        print(1)

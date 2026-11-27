@@ -1,2 +1,2 @@
-# expect: expected a type
+# expect: unknown type 'set'
 xs: set = 1

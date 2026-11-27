@@ -1,0 +1,510 @@
+//! Classes, enums and `match`.
+//!
+//! A class instance or enum value is a heap object `{rc, kind, descriptor, variant, field words...}`
+//! (variant at +24, fields from +32). It has one owner like every heap value; fields hold owned
+//! words. The compiler emits one descriptor per type so the runtime can drop, clone, compare and
+//! print values without knowing their types. A unit variant (`Shape.Empty`) is a single immortal
+//! static object.
+
+use super::*;
+use crate::parser::{Arm, Pattern, TypeKind};
+
+/// (variant name, field names if it has them, payload types)
+type VariantRow = (String, Option<Vec<String>>, Vec<Ty>);
+
+const FIELDS: usize = 32; // byte offset of the first field
+const VARIANT: usize = 24; // byte offset of the variant index
+
+/// Where a bound value came from, so that a consuming `match` can move it out of the scrutinee.
+enum Source {
+    /// The scrutinee itself (a capture pattern at the top level).
+    Whole(String),
+    /// A field of an object: (operand holding the object pointer, byte offset).
+    Field(String, usize),
+}
+
+struct Bind {
+    name: String,
+    ty: Ty,
+    value: String, // operand holding the value word
+    source: Source,
+}
+
+impl Gen {
+    pub(super) fn is_type_name(&self, name: &str) -> bool {
+        self.types.contains_key(name) && !self.vars.contains_key(name) && !self.globals.contains_key(name)
+    }
+
+    /// Every type named in `t` must exist.
+    pub(super) fn check_type(&self, t: &Ty, line: usize) -> R<()> {
+        match t {
+            Ty::Named(n) if !self.types.contains_key(n) => Err(format!("line {line}: unknown type '{n}'")),
+            Ty::List(e) | Ty::Ref(e) | Ty::MutRef(e) => self.check_type(e, line),
+            _ => Ok(()),
+        }
+    }
+
+    fn struct_fields(&self, name: &str) -> Option<Vec<(String, Ty)>> {
+        match &self.types.get(name)?.kind {
+            TypeKind::Struct(f) => Some(f.clone()),
+            TypeKind::Enum(_) => None,
+        }
+    }
+
+    /// (index, payload types) of an enum variant.
+    fn variant_info(&self, ty: &str, variant: &str) -> Option<(usize, Vec<Ty>)> {
+        match &self.types.get(ty)?.kind {
+            TypeKind::Enum(vs) => vs.iter().position(|(n, _)| n == variant).map(|i| (i, vs[i].1.clone())),
+            TypeKind::Struct(_) => None,
+        }
+    }
+
+    /// The `.rodata`-like data for every type descriptor (and the immortal unit variants).
+    pub(super) fn descriptor_text(&mut self) -> String {
+        let mut out = String::from(".section .data.rel.ro,\"aw\"\n.balign 8\n");
+        let mut names: Vec<String> = self.types.keys().cloned().collect();
+        names.sort();
+        for tn in names {
+            let td = self.types[&tn].clone();
+            let nm = self.str_lit(&tn);
+            // (variant name, field names when it has them, payload types)
+            let (kind, variants): (i64, Vec<VariantRow>) = match &td.kind {
+                TypeKind::Struct(fields) => {
+                    (3, vec![(tn.clone(), Some(fields.iter().map(|f| f.0.clone()).collect()), fields.iter().map(|f| f.1.clone()).collect())])
+                }
+                TypeKind::Enum(vs) => (4, vs.iter().map(|(n, t)| (n.clone(), None, t.clone())).collect()),
+            };
+            let _ = writeln!(out, ".LD_{tn}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tn}", variants.len());
+            let _ = writeln!(out, ".LV_{tn}:");
+            for (i, (vn, fnames, tys)) in variants.iter().enumerate() {
+                let vnm = self.str_lit(vn);
+                let fl = if fnames.is_some() { format!(".LFN_{tn}_{i}") } else { "0".to_string() };
+                let _ = writeln!(out, "    .quad .LC{vnm}+24, {}, {fl}, .LT_{tn}_{i}", tys.len());
+            }
+            for (i, (_, fnames, tys)) in variants.iter().enumerate() {
+                let _ = writeln!(out, ".LT_{tn}_{i}:");
+                for t in tys {
+                    let _ = writeln!(out, "    .quad {}", t.tag());
+                }
+                if let Some(fnames) = fnames {
+                    let _ = writeln!(out, ".LFN_{tn}_{i}:");
+                    for f in fnames {
+                        let fi = self.str_lit(f);
+                        let _ = writeln!(out, "    .quad .LC{fi}+24");
+                    }
+                }
+            }
+            if kind == 4 {
+                for (i, (_, _, tys)) in variants.iter().enumerate() {
+                    if tys.is_empty() {
+                        let _ = writeln!(out, ".LU_{tn}_{i}:\n    .quad -1, 4, .LD_{tn}, {i}");
+                    }
+                }
+            }
+        }
+        out.push_str(".text\n");
+        out
+    }
+
+    /// Build an object from `n` owned words already pushed on the stack (first field pushed first).
+    fn emit_obj_new(&mut self, tn: &str, variant: usize, n: usize) {
+        self.emit(&format!("lea rdi, [rip + .LD_{tn}]"));
+        self.emit(&format!("mov rsi, {variant}"));
+        self.emit(&format!("mov rdx, {n}"));
+        self.emit("mov rcx, rsp");
+        self.call("rt_obj_from_rev");
+        if n > 0 {
+            self.emit(&format!("add rsp, {}", 8 * n));
+            self.depth -= n;
+        }
+    }
+
+    /// Lower each argument (it moves into the object) and push it.
+    fn push_payload(&mut self, what: &str, args: &[Expr], tys: &[Ty], line: usize) -> R<()> {
+        if args.len() != tys.len() {
+            return Err(format!("line {line}: {what} takes {} value(s), got {}", tys.len(), args.len()));
+        }
+        for (a, want) in args.iter().zip(tys) {
+            let got = self.expr_hint(a, Some(want))?;
+            if got != *want {
+                return Err(format!("line {line}: {what} expects {want}, got {got}"));
+            }
+            self.emit("push rax");
+            self.depth += 1;
+        }
+        Ok(())
+    }
+
+    /// `Point(1.0, 2.0)`
+    pub(super) fn construct_struct(&mut self, name: &str, args: &[Expr], line: usize) -> R<Ty> {
+        let Some(fields) = self.struct_fields(name) else {
+            return Err(format!("line {line}: '{name}' is an enum: build a value with {name}.Variant(...)"));
+        };
+        let tys: Vec<Ty> = fields.iter().map(|f| f.1.clone()).collect();
+        self.push_payload(&format!("{name}()"), args, &tys, line)?;
+        self.emit_obj_new(name, 0, tys.len());
+        Ok(Ty::Named(name.to_string()))
+    }
+
+    /// `Shape.Circle(2.0)` (payload) or `Shape.Empty` (`args` is None).
+    pub(super) fn construct_variant(&mut self, tn: &str, variant: &str, args: Option<&[Expr]>, line: usize) -> R<Ty> {
+        let Some((idx, tys)) = self.variant_info(tn, variant) else {
+            let what = if self.struct_fields(tn).is_some() { "a class, not an enum" } else { "no such variant" };
+            return Err(format!("line {line}: {tn}.{variant}: {what}"));
+        };
+        match args {
+            None if tys.is_empty() => {
+                self.emit(&format!("lea rax, [rip + .LU_{tn}_{idx}]"));
+            }
+            None => return Err(format!("line {line}: {tn}.{variant} carries {} value(s); write {tn}.{variant}(...)", tys.len())),
+            Some(a) => {
+                self.push_payload(&format!("{tn}.{variant}"), a, &tys, line)?;
+                if tys.is_empty() {
+                    self.emit(&format!("lea rax, [rip + .LU_{tn}_{idx}]"));
+                } else {
+                    self.emit_obj_new(tn, idx, tys.len());
+                }
+            }
+        }
+        Ok(Ty::Named(tn.to_string()))
+    }
+
+    /// `obj.field`: a copy for plain fields, a borrow for heap fields (they cannot be moved out).
+    pub(super) fn field_expr(&mut self, obj: &Expr, name: &str, line: usize) -> R<(Ty, Own)> {
+        if let Expr::Var(tn, _) = obj {
+            if self.is_type_name(tn) {
+                let t = self.construct_variant(tn, name, None, line)?;
+                return Ok((t, Own::Owned)); // immortal
+            }
+        }
+        let ot = self.expr_ref(obj)?;
+        let Ty::Named(tn) = &ot else {
+            return Err(format!("line {line}: a {ot} has no field '{name}'"));
+        };
+        let Some(fields) = self.struct_fields(tn) else {
+            return Err(format!("line {line}: '{tn}' is an enum and has no fields; look inside it with match"));
+        };
+        let Some(i) = fields.iter().position(|f| f.0 == name) else {
+            return Err(format!("line {line}: {tn} has no field '{name}'"));
+        };
+        self.emit(&format!("mov rax, [rax + {}]", FIELDS + 8 * i));
+        let ty = fields[i].1.clone();
+        let own = if ty.is_heap() { Own::Borrowed } else { Own::Value };
+        Ok((ty, own))
+    }
+
+    /// `obj.field = value`: the old value is dropped, the new one moves in.
+    pub(super) fn field_assign(&mut self, obj: &Expr, name: &str, val: &Expr, line: usize) -> R<()> {
+        self.require_mut_place(obj, line)?;
+        let ot = self.expr_ref(obj)?;
+        let Ty::Named(tn) = &ot else {
+            return Err(format!("line {line}: a {ot} has no field '{name}'"));
+        };
+        let Some(fields) = self.struct_fields(tn) else {
+            return Err(format!("line {line}: '{tn}' is an enum and has no fields"));
+        };
+        let Some(i) = fields.iter().position(|f| f.0 == name) else {
+            return Err(format!("line {line}: {tn} has no field '{name}'"));
+        };
+        let fty = fields[i].1.clone();
+        self.emit("push rax");
+        self.depth += 1;
+        let got = self.expr_hint(val, Some(&fty))?;
+        if got != fty {
+            return Err(format!("line {line}: field '{name}' is {fty}, cannot assign {got}"));
+        }
+        self.emit("mov rdx, rax");
+        self.emit("pop rdi");
+        self.depth -= 1;
+        let off = FIELDS + 8 * i;
+        if fty.is_heap() {
+            self.emit("push rdi");
+            self.emit("push rdx");
+            self.depth += 2;
+            self.emit(&format!("mov rdi, [rdi + {off}]"));
+            self.call("rt_drop");
+            self.emit("pop rdx");
+            self.emit("pop rdi");
+            self.depth -= 2;
+        }
+        self.emit(&format!("mov [rdi + {off}], rdx"));
+        Ok(())
+    }
+
+    // ---- match -----------------------------------------------------------------------------
+
+    /// `match subject:` The arms are tried in order. A scrutinee that is a variable or a borrowed
+    /// place is only looked at (bindings borrow); an rvalue is consumed, and bindings take the
+    /// parts they name out of it.
+    pub(super) fn match_stmt(&mut self, scrut: &Expr, arms: &[Arm], line: usize) -> R<()> {
+        let id = self.label();
+        let before = self.moved.clone();
+        self.push_scope(); // holds the hidden scrutinee slot
+        let (ty, own) = self.lower(scrut, None)?;
+        let consuming = ty.is_heap() && matches!(own, Own::Owned);
+        let kind = if ty.is_heap() && !consuming { Kind::Ref } else { Kind::Owned };
+        let slot = self.declare_var(&format!("$m{id}"), ty.clone(), kind);
+        self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        self.flush_temps(false);
+        // While arms hold borrows into the scrutinee it must not be changed or moved.
+        let borrowed_root = match (&own, root_var(scrut)) {
+            (Own::Place { name, .. }, _) => Some(name.clone()),
+            (Own::Borrowed, Some(r)) => Some(r.to_string()),
+            _ => None,
+        };
+        let pushed = borrowed_root.filter(|r| !self.loop_borrows.contains(r)).map(|r| self.loop_borrows.push(r)).is_some();
+
+        let end = format!(".Lmend{id}");
+        let mut finals: Vec<(HashMap<String, usize>, bool)> = Vec::new();
+        for (k, arm) in arms.iter().enumerate() {
+            let next = format!(".Lmnext{id}_{k}");
+            self.moved = before.clone();
+            self.diverged = false;
+            self.push_scope(); // the arm's bindings
+            let mut binds = Vec::new();
+            self.pattern(&arm.pat, &ty, &Self::slot_addr(slot), &next, &mut binds, Some(Source::Whole(Self::slot_addr(slot))), arm.line)?;
+            // Bind first as borrows, so a guard can look at the values but not move them.
+            let mut slots = Vec::new();
+            for b in &binds {
+                if self.vars.contains_key(&b.name) && self.scopes.last().unwrap().contains(&b.name) {
+                    return Err(format!("line {}: '{}' is bound twice in one pattern", arm.line, b.name));
+                }
+                let bkind = if b.ty.is_heap() { Kind::Ref } else { Kind::Owned };
+                let s = self.declare_var(&b.name, b.ty.clone(), bkind);
+                self.emit(&format!("mov rax, {}", b.value));
+                self.emit(&format!("mov {}, rax", Self::slot_addr(s)));
+                slots.push(s);
+            }
+            if let Some(g) = &arm.guard {
+                let t = self.expr(g)?;
+                if t != Ty::Bool {
+                    return Err(format!("line {}: a guard must be a bool, found {t}", arm.line));
+                }
+                self.flush_temps(true);
+                self.emit("cmp rax, 0");
+                self.emit(&format!("je .Lgfail{id}_{k}"));
+            }
+            // The arm is chosen. When consuming, bindings now own their parts: take them out.
+            if consuming {
+                for (b, s) in binds.iter().zip(&slots) {
+                    if !b.ty.is_heap() {
+                        continue;
+                    }
+                    if let Some(v) = self.vars.get_mut(&b.name) {
+                        v.kind = Kind::Owned;
+                    }
+                    self.owned_slots.push(*s);
+                    match &b.source {
+                        Source::Whole(op) => self.emit(&format!("mov qword ptr {op}, 0")),
+                        Source::Field(obj, off) => {
+                            self.emit(&format!("mov rax, {obj}"));
+                            self.emit(&format!("mov qword ptr [rax + {off}], 0"));
+                        }
+                    }
+                }
+            }
+            for s in &arm.body {
+                self.stmt(s)?;
+            }
+            self.pop_scope();
+            self.emit(&format!("jmp {end}"));
+            if arm.guard.is_some() {
+                // The guard said no: the bindings were only looks at the scrutinee. Clear them, since
+                // when consuming they are dropped at function exit like any owned slot.
+                self.place(&format!(".Lgfail{id}_{k}"));
+                for (b, s) in binds.iter().zip(&slots) {
+                    if consuming && b.ty.is_heap() {
+                        self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(*s)));
+                    }
+                }
+            }
+            self.place(&next);
+            finals.push((self.moved.clone(), self.diverged));
+        }
+        self.die("no match arm matched");
+        self.place(&end);
+        self.check_exhaustive(&ty, arms, line)?;
+
+        // A value moved on any arm that continues is unusable afterwards.
+        let mut after = HashMap::new();
+        let mut all_diverge = true;
+        for (m, d) in finals {
+            if !d {
+                all_diverge = false;
+                after.extend(m);
+            }
+        }
+        self.diverged = all_diverge && !arms.is_empty();
+        self.moved = if self.diverged { before } else { after };
+        if pushed {
+            self.loop_borrows.pop();
+        }
+        self.pop_scope();
+        Ok(())
+    }
+
+    /// Emit a test of `pat` against the value in operand `val`; jump to `fail` if it does not
+    /// match, and collect the variables it binds. `source` says how to move the value out.
+    #[allow(clippy::too_many_arguments)]
+    fn pattern(
+        &mut self,
+        pat: &Pattern,
+        ty: &Ty,
+        val: &str,
+        fail: &str,
+        binds: &mut Vec<Bind>,
+        source: Option<Source>,
+        line: usize,
+    ) -> R<()> {
+        match pat {
+            Pattern::Wild => {}
+            Pattern::Capture(name) => {
+                let source = source.unwrap_or(Source::Whole(val.to_string()));
+                binds.push(Bind { name: name.clone(), ty: ty.clone(), value: val.to_string(), source });
+            }
+            Pattern::Int(n) => {
+                let Ty::Int(t) = ty else {
+                    return Err(format!("line {line}: cannot match a {ty} against the number {n}"));
+                };
+                if *n < t.min() || *n > t.max() {
+                    return Err(format!("line {line}: the pattern {n} does not fit in {}", t.name()));
+                }
+                self.emit(&format!("mov rax, {val}"));
+                self.emit(&format!("mov rcx, {}", *n as i64));
+                self.emit("cmp rax, rcx");
+                self.emit(&format!("jne {fail}"));
+            }
+            Pattern::Bool(b) => {
+                if *ty != Ty::Bool {
+                    return Err(format!("line {line}: cannot match a {ty} against {}", if *b { "True" } else { "False" }));
+                }
+                self.emit(&format!("cmp qword ptr {val}, {}", i32::from(*b)));
+                self.emit(&format!("jne {fail}"));
+            }
+            Pattern::Str(s) => {
+                if *ty != Ty::Str {
+                    return Err(format!("line {line}: cannot match a {ty} against a string"));
+                }
+                let lit = self.str_lit(s);
+                self.emit(&format!("mov rdi, {val}"));
+                self.emit(&format!("lea rsi, [rip + .LC{lit}]"));
+                self.call("rt_str_eq");
+                self.emit("test rax, rax");
+                self.emit(&format!("jz {fail}"));
+            }
+            Pattern::Variant { ty: tn, variant, subs } => {
+                if *ty != Ty::Named(tn.clone()) {
+                    return Err(format!("line {line}: this pattern is for {tn}, but the value is a {ty}"));
+                }
+                let (idx, ftys): (Option<usize>, Vec<Ty>) = match variant {
+                    Some(v) => match self.variant_info(tn, v) {
+                        Some((i, t)) => (Some(i), t),
+                        None => return Err(format!("line {line}: {tn} has no variant '{v}'")),
+                    },
+                    None => match self.struct_fields(tn) {
+                        Some(f) => (None, f.into_iter().map(|f| f.1).collect()),
+                        None => return Err(format!("line {line}: '{tn}' is an enum: write {tn}.Variant(...)")),
+                    },
+                };
+                if subs.len() != ftys.len() {
+                    return Err(format!("line {line}: this pattern has {} part(s) but {tn} has {}", subs.len(), ftys.len()));
+                }
+                if let Some(i) = idx {
+                    self.emit(&format!("mov rax, {val}"));
+                    self.emit(&format!("cmp qword ptr [rax + {VARIANT}], {i}"));
+                    self.emit(&format!("jne {fail}"));
+                }
+                for (i, (sub, fty)) in subs.iter().zip(&ftys).enumerate() {
+                    if matches!(sub, Pattern::Wild) {
+                        continue;
+                    }
+                    let off = FIELDS + 8 * i;
+                    let tmp = self.hidden(format!("$p{}", self.labels + 1));
+                    self.label();
+                    let tmp_addr = Self::slot_addr(tmp);
+                    self.emit(&format!("mov rax, {val}"));
+                    self.emit(&format!("mov rax, [rax + {off}]"));
+                    self.emit(&format!("mov {tmp_addr}, rax"));
+                    self.pattern(sub, fty, &tmp_addr, fail, binds, Some(Source::Field(val.to_string(), off)), line)?;
+                }
+            }
+            Pattern::Or(alts) => {
+                if alts.iter().any(has_capture) {
+                    return Err(format!("line {line}: an or-pattern cannot bind variables yet"));
+                }
+                let ok = self.label();
+                for (j, alt) in alts.iter().enumerate() {
+                    let last = j + 1 == alts.len();
+                    let nextalt = if last { fail.to_string() } else { format!(".Lalt{}_{j}", self.label()) };
+                    self.pattern(alt, ty, val, &nextalt, binds, None, line)?;
+                    self.emit(&format!("jmp .Lor{ok}"));
+                    if !last {
+                        self.place(&nextalt);
+                    }
+                }
+                self.place(&format!(".Lor{ok}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// A `match` must cover every value: the compiler checks enums, bools, and the need for a
+    /// catch-all everywhere else.
+    fn check_exhaustive(&self, ty: &Ty, arms: &[Arm], line: usize) -> R<()> {
+        let mut pats: Vec<&Pattern> = Vec::new();
+        for a in arms.iter().filter(|a| a.guard.is_none()) {
+            flatten(&a.pat, &mut pats);
+        }
+        if pats.iter().any(|p| irrefutable(p)) {
+            return Ok(());
+        }
+        let missing: Vec<String> = match ty {
+            Ty::Named(tn) => match &self.types[tn].kind {
+                TypeKind::Enum(vs) => vs
+                    .iter()
+                    .filter(|(v, _)| {
+                        !pats.iter().any(|p| matches!(p, Pattern::Variant { variant: Some(pv), subs, .. }
+                            if pv == v && subs.iter().all(irrefutable)))
+                    })
+                    .map(|(v, _)| format!("{tn}.{v}"))
+                    .collect(),
+                TypeKind::Struct(_) => vec![format!("{tn}(...)")],
+            },
+            Ty::Bool => [true, false]
+                .into_iter()
+                .filter(|b| !pats.iter().any(|p| matches!(p, Pattern::Bool(pb) if pb == b)))
+                .map(|b| if b { "True" } else { "False" }.to_string())
+                .collect(),
+            _ => vec!["other values".to_string()],
+        };
+        if missing.is_empty() {
+            return Ok(());
+        }
+        Err(format!("line {line}: non-exhaustive match: not covered: {} (add the missing cases or `case _:`)", missing.join(", ")))
+    }
+}
+
+fn flatten<'a>(p: &'a Pattern, out: &mut Vec<&'a Pattern>) {
+    match p {
+        Pattern::Or(alts) => alts.iter().for_each(|a| flatten(a, out)),
+        other => out.push(other),
+    }
+}
+
+fn irrefutable(p: &Pattern) -> bool {
+    match p {
+        Pattern::Wild | Pattern::Capture(_) => true,
+        Pattern::Variant { variant: None, subs, .. } => subs.iter().all(irrefutable),
+        Pattern::Or(alts) => alts.iter().any(irrefutable),
+        _ => false,
+    }
+}
+
+fn has_capture(p: &Pattern) -> bool {
+    match p {
+        Pattern::Capture(_) => true,
+        Pattern::Variant { subs, .. } => subs.iter().any(has_capture),
+        Pattern::Or(alts) => alts.iter().any(has_capture),
+        _ => false,
+    }
+}

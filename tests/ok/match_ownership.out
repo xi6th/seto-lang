@@ -1,0 +1,13 @@
+short t02
+long t0
+bad!
+none
+t0
+empty
+a
+error: bad!
+-
+2
+t0
+Res.Err('bad!')
+Res.Nothing

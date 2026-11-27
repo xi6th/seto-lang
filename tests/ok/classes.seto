@@ -1,0 +1,85 @@
+# Classes: heap fields, nesting, methods that borrow / mutate / consume, clone and equality.
+class Person:
+    name: str
+    tags: list[str]
+    age: u8
+
+    def greeting(self) -> str:
+        return "hi " + self.name
+
+    def birthday(self: mut[Person]):
+        self.age += 1
+
+    def tag(self: mut[Person], t: str):
+        self.tags.append(t)
+
+    def into_name(self: Person) -> str:          # consumes the person
+        return self.name.clone()
+
+class Team:
+    lead: Person
+    members: list[Person]
+
+    def size(self) -> i64:
+        return len(self.members) + 1
+
+def make(name: str, age: u8) -> Person:
+    return Person(name, [], age)
+
+ada = make("ada", 36)
+ada.birthday()
+ada.tag("math")
+ada.tag("code")
+print(ada)
+print(ada.greeting())
+print(ada.age)
+print(len(ada.tags))
+
+grace = ada.clone()
+grace.name = "grace"
+grace.tag("navy")
+print(ada.tags)
+print(grace.tags)
+print(ada == grace)
+print(ada == ada.clone())
+print(ada != grace)
+
+team = Team(make("lead", 50), [ada, grace])     # ada and grace move into the team
+print(team.size())
+print(team.lead.name)
+print(team.members[0].name)
+team.lead.age = 51
+team.members[1].tag("x")
+print(team.members[1].tags)
+print(team)
+
+total = 0
+for m in team.members:
+    total += i64(m.age)
+print(total)
+
+team.lead = make("boss", 60)                      # the old lead is dropped here
+print(team.lead.greeting())
+
+print(make("zed", 1).into_name())
+
+people: list[Person] = []
+people.append(make("a", 1))
+people.append(make("b", 2))
+print(len(people))
+print(people[1].name)
+print(Person("p", ["q"], 3) == Person("p", ["q"], 3))
+print(Person("p", ["q"], 3) == Person("p", ["r"], 3))
+print(str(make("s", 9)))
+
+def rename(p: mut[Person], n: str):
+    p.name = n
+
+def label(p: ref[Person]) -> str:
+    return p.name + "/" + str(p.age)
+
+c = make("old", 7)
+rename(c, "new")
+print(label(c))
+d = c
+print(label(d))

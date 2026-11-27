@@ -1,2 +1,2 @@
-# expect: expected a type
+# expect: are only for parameters
 xs: list[ref[int]] = []

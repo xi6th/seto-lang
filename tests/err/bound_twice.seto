@@ -1,0 +1,15 @@
+# expect: 'a' is bound twice in one pattern
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+class P:
+    x: i64
+    name: str
+class Q:
+    a: i64
+    b: i64
+q = Q(1, 2)
+match q:
+    case Q(a, a):
+        print(a)

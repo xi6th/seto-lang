@@ -1,0 +1,70 @@
+# Consuming matches: a failed guard must leave the payload where it was, and every path frees it.
+class Doc:
+    title: str
+    lines: list[str]
+
+class Res(Enum):
+    Ok: Doc
+    Err: str
+    Nothing: None
+
+def make(i: i64) -> Res:
+    if i == 0:
+        return Res.Ok(Doc("t" + "0", ["a", "b"]))
+    if i == 1:
+        return Res.Err("bad" + "!")
+    return Res.Nothing
+
+def run(i: i64, min_lines: i64) -> str:
+    match make(i):
+        case Res.Ok(d) if len(d.lines) > min_lines:      # guard fails for a small document...
+            return "long " + d.title
+        case Res.Ok(d):                                   # ...so this arm binds the same payload
+            return "short " + d.title + str(len(d.lines))
+        case Res.Err(e):
+            return e
+        case Res.Nothing:
+            return "none"
+
+def unwrap(r: Res) -> Doc:                                # consumes r
+    match r:
+        case Res.Ok(d):
+            return d.clone()
+        case _:
+            return Doc("empty", [])
+
+def first_line(r: ref[Res]) -> str:
+    match r:
+        case Res.Ok(d):
+            if len(d.lines) == 0:
+                return "no lines"
+            return d.lines[0].clone()
+        case Res.Err(e):
+            return "error: " + e
+        case Res.Nothing:
+            return "-"
+
+print(run(0, 5))
+print(run(0, 1))
+print(run(1, 0))
+print(run(2, 0))
+print(unwrap(make(0)).title)
+print(unwrap(make(2)).title)
+print(first_line(make(0)))
+print(first_line(make(1)))
+print(first_line(make(2)))
+results = [make(0), make(1), make(2), make(0)]
+count = 0
+for r in results:
+    match r:
+        case Res.Ok(_):
+            count += 1
+        case _:
+            pass
+print(count)
+for i in range(3):
+    match make(i):
+        case Res.Ok(d):
+            print(d.title)
+        case other:                                       # binds (and takes) the whole temporary
+            print(other)

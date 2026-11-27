@@ -1,0 +1,9 @@
+# expect: P() expects str, got i64
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+class P:
+    x: i64
+    name: str
+p = P(1, 2)

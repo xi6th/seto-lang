@@ -1,0 +1,10 @@
+# expect: cannot move a borrowed str value out of its owner
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+class P:
+    x: i64
+    name: str
+p = P(1, "n")
+s = p.name

@@ -17,16 +17,32 @@
 // values and drops them when their owner goes away); rc < 0 marks an immortal object (the string
 // literals the compiler emits), which rt_drop leaves alone. Runtime functions BORROW their heap
 // arguments unless noted as taking ownership, and every heap result is a fresh, owned value.
-enum Kind : long { K_STR = 1, K_LIST = 2 };
+enum Kind : long { K_STR = 1, K_LIST = 2, K_STRUCT = 3, K_ENUM = 4 };
 // Element tags, stored in each list so release/equality/printing know what the words are.
 // Must match Ty::tag() in parser.rs; tags >= T_STR are heap pointers.
-enum Tag : long { T_INT = 0, T_UINT = 1, T_FLOAT = 2, T_BOOL = 3, T_STR = 4, T_LIST = 5 };
+enum Tag : long { T_INT = 0, T_UINT = 1, T_FLOAT = 2, T_BOOL = 3, T_STR = 4, T_LIST = 5, T_OBJ = 6 };
 static bool tag_heap(long t) { return t >= T_STR; }
 
 struct Obj { long rc; long kind; };
 struct Str { long rc; long kind; long len; char data[]; };  // data is also NUL-terminated for C calls
 // Field offsets are hard-coded in codegen (len at +16, data pointer at +40): keep in sync.
 struct List { long rc; long kind; long len; long cap; long tag; long *data; };
+
+// A class or enum. The compiler emits one descriptor per type; a class has exactly one "variant"
+// (its fields). Offsets are hard-coded in codegen: variant at +24, fields from +32.
+struct VDesc {
+    const char *name;
+    long nfields;
+    const char *const *fnames;  // field names (null for an enum payload: positional)
+    const long *tags;           // element tag of each field
+};
+struct Desc {
+    const char *name;
+    long kind;  // K_STRUCT or K_ENUM
+    long nvariants;
+    const VDesc *variants;
+};
+struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
 static long live_objects = 0;  // for SETO_DEBUG_LEAKS
 
@@ -77,6 +93,14 @@ void rt_drop(void *p) {
     if (!o || o->rc < 0) return;
     switch (o->kind) {
         case K_STR: break;
+        case K_STRUCT:
+        case K_ENUM: {
+            Object *ob = (Object *)o;
+            const VDesc &v = ob->desc->variants[ob->variant];
+            for (long i = 0; i < v.nfields; i++)
+                if (tag_heap(v.tags[i])) rt_drop((void *)ob->f[i]);
+            break;
+        }
         case K_LIST: {
             List *l = (List *)o;
             if (tag_heap(l->tag))
@@ -279,6 +303,10 @@ static long norm_index(long i, long n, long line, const char *what) {
 
 static bool val_eq(long tag, long a, long b);
 static long clone_val(long tag, long v);
+static Object *obj_clone(const Object *o);
+static bool obj_eq(const Object *a, const Object *b);
+static void repr_obj(std::string &out, const Object *o);
+static void repr_val(std::string &out, long tag, long v);
 
 static List *list_clone(const List *l) {
     List *r = list_alloc(l->len, l->tag);
@@ -298,6 +326,7 @@ static long clone_val(long tag, long v) {
     switch (tag) {
         case T_STR: return (long)str_clone((const Str *)v);
         case T_LIST: return (long)list_clone((const List *)v);
+        case T_OBJ: return (long)obj_clone((const Object *)v);
         default: return v;
     }
 }
@@ -317,8 +346,52 @@ static bool val_eq(long tag, long a, long b) {
             return x->len == y->len && std::memcmp(x->data, y->data, (size_t)x->len) == 0;
         }
         case T_LIST: return list_eq((const List *)a, (const List *)b);
+        case T_OBJ: return obj_eq((const Object *)a, (const Object *)b);
         default: return a == b;
     }
+}
+
+static Object *obj_alloc(const Desc *d, long variant, long nfields) {
+    Object *o = (Object *)std::malloc(sizeof(Object) + (size_t)nfields * sizeof(long));
+    if (!o) fatal("out of memory");
+    o->rc = 1;
+    o->kind = d->kind;
+    o->desc = d;
+    o->variant = variant;
+    for (long i = 0; i < nfields; i++) o->f[i] = 0;
+    live_objects++;
+    return o;
+}
+
+static Object *obj_clone(const Object *o) {
+    if (o->rc < 0) return (Object *)o;  // a unit variant: one immortal copy
+    const VDesc &v = o->desc->variants[o->variant];
+    Object *r = obj_alloc(o->desc, o->variant, v.nfields);
+    for (long i = 0; i < v.nfields; i++) r->f[i] = clone_val(v.tags[i], o->f[i]);
+    return r;
+}
+
+static bool obj_eq(const Object *a, const Object *b) {
+    if (a->desc != b->desc || a->variant != b->variant) return false;
+    const VDesc &v = a->desc->variants[a->variant];
+    for (long i = 0; i < v.nfields; i++)
+        if (!val_eq(v.tags[i], a->f[i], b->f[i])) return false;
+    return true;
+}
+
+// Point(x=1.0, y=2.0)  /  Shape.Circle(2.0)  /  Shape.Empty
+static void repr_obj(std::string &out, const Object *o) {
+    const VDesc &v = o->desc->variants[o->variant];
+    out += o->desc->name;
+    if (o->desc->kind == K_ENUM) { out += '.'; out += v.name; }
+    if (o->desc->kind == K_ENUM && v.nfields == 0) return;
+    out += '(';
+    for (long i = 0; i < v.nfields; i++) {
+        if (i) out += ", ";
+        if (v.fnames) { out += v.fnames[i]; out += '='; }
+        repr_val(out, v.tags[i], o->f[i]);
+    }
+    out += ')';
 }
 
 static void repr_str(std::string &out, const Str *s) {
@@ -358,10 +431,36 @@ static void repr_val(std::string &out, long tag, long v) {
         case T_BOOL: out += v ? "true" : "false"; break;
         case T_STR: repr_str(out, (const Str *)v); break;
         case T_LIST: repr_list(out, (const List *)v); break;
+        case T_OBJ: repr_obj(out, (const Object *)v); break;
     }
 }
 
 extern "C" {
+// Build a class instance or enum variant from n owned words laid out in REVERSE on the stack.
+Object *rt_obj_from_rev(const Desc *d, long variant, long n, const long *rev) {
+    Object *o = obj_alloc(d, variant, n);
+    for (long i = 0; i < n; i++) o->f[i] = rev[n - 1 - i];
+    return o;
+}
+
+Object *rt_obj_clone(Object *o) { return obj_clone(o); }
+long rt_obj_eq(Object *a, Object *b) { return obj_eq(a, b); }
+
+void rt_print_obj(Object *o) {
+    std::string s;
+    repr_obj(s, o);
+    s += '\n';
+    rt_sys_write(1, s.data(), (long)s.size());
+}
+
+Str *rt_str_from_obj(Object *o) {
+    std::string s;
+    repr_obj(s, o);
+    Str *r = str_alloc((long)s.size());
+    std::memcpy(r->data, s.data(), s.size());
+    return r;
+}
+
 Str *rt_str_clone(Str *s) { return str_clone(s); }
 List *rt_list_clone(List *l) { return list_clone(l); }
 

@@ -1,0 +1,129 @@
+# match: literals, or-patterns, guards, nested patterns, captures, consuming matches
+class Pair:
+    a: i64
+    b: i64
+
+class Msg(Enum):
+    Quit: None
+    Say: str
+    Move: tuple[i64, i64]
+    Wrap: Pair
+    Many: list[str]
+
+def kind(n: i64) -> str:
+    match n:
+        case 0:
+            return "zero"
+        case 1 | 2 | 3:
+            return "small"
+        case -1:
+            return "minus one"
+        case x if x > 100:
+            return "huge"
+        case _:
+            return "other"
+
+def word(s: ref[str]) -> i64:
+    match s:
+        case "one":
+            return 1
+        case "two" | "deux":
+            return 2
+        case _:
+            return 0
+
+def yes(b: bool) -> str:
+    match b:
+        case True:
+            return "yes"
+        case False:
+            return "no"
+
+def show(m: ref[Msg]) -> str:
+    match m:
+        case Msg.Quit:
+            return "quit"
+        case Msg.Say(text):
+            return "say " + text
+        case Msg.Move(0, 0):
+            return "stay"
+        case Msg.Move(x, 0):
+            return "horizontal " + str(x)
+        case Msg.Move(x, y) if x == y:
+            return "diagonal " + str(x)
+        case Msg.Move(x, y):
+            return "move " + str(x) + "," + str(y)
+        case Msg.Wrap(Pair(a, b)):
+            return "pair " + str(a + b)
+        case Msg.Many(items):
+            return "many " + str(len(items))
+
+# a consuming match takes the payload out of a temporary
+def make(i: i64) -> Msg:
+    if i == 0:
+        return Msg.Say("hello" + "!")
+    if i == 1:
+        return Msg.Many(["a", "b", "c"])
+    return Msg.Quit
+
+def take_text(i: i64) -> str:
+    match make(i):
+        case Msg.Say(t):
+            return t                      # moved out of the temporary
+        case Msg.Many(items):
+            return items[0].clone() + str(len(items))
+        case _:
+            return "nothing"
+
+def sum_pair(p: ref[Pair]) -> i64:
+    match p:
+        case Pair(a, b):
+            return a + b
+
+print(kind(0))
+print(kind(2))
+print(kind(-1))
+print(kind(500))
+print(kind(50))
+print(word("one"))
+print(word("deux"))
+print(word("three"))
+print(yes(True))
+print(yes(1 > 2))
+
+msgs = [Msg.Quit, Msg.Say("hi"), Msg.Move(0, 0), Msg.Move(5, 0), Msg.Move(3, 3), Msg.Move(1, 2),
+        Msg.Wrap(Pair(4, 5)), Msg.Many(["x", "y"])]
+for m in msgs:
+    print(show(m))
+
+print(take_text(0))
+print(take_text(1))
+print(take_text(2))
+print(sum_pair(Pair(20, 22)))
+
+# match inside loops, with break and continue
+n = 0
+for i in range(10):
+    match i:
+        case 3:
+            continue
+        case 6:
+            break
+        case _:
+            n += i
+print(n)
+
+# a match that binds the scrutinee itself
+match Msg.Say("whole"):
+    case other:
+        print(other)
+
+# moves inside arms follow the same rules as everywhere else
+def pick(flag: bool, s: str) -> str:
+    match flag:
+        case True:
+            return s
+        case False:
+            return s + "!"
+print(pick(True, "a"))
+print(pick(False, "b"))

@@ -1,0 +1,24 @@
+Person(name='ada', tags=['math', 'code'], age=37)
+hi ada
+37
+2
+['math', 'code']
+['math', 'code', 'navy']
+false
+true
+true
+3
+lead
+ada
+['math', 'code', 'navy', 'x']
+Team(lead=Person(name='lead', tags=[], age=51), members=[Person(name='ada', tags=['math', 'code'], age=37), Person(name='grace', tags=['math', 'code', 'navy', 'x'], age=37)])
+74
+hi boss
+zed
+2
+b
+true
+false
+Person(name='s', tags=[], age=9)
+new/7
+new/7

@@ -1,0 +1,14 @@
+# expect: an or-pattern cannot bind variables yet
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+class P:
+    x: i64
+    name: str
+n = 1
+match n:
+    case 1 | x:
+        print(1)
+    case _:
+        print(2)

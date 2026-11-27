@@ -1,0 +1,57 @@
+# Classes (structs with methods), enums with data, and match
+class Point:
+    x: f64
+    y: f64
+
+    def origin() -> Point:                       # no `self`: an associated function
+        return Point(0.0, 0.0)
+
+    def length(self) -> f64:                     # `self` borrows the point
+        return self.x * self.x + self.y * self.y
+
+    def shift(self: mut[Point], dx: f64, dy: f64):
+        self.x += dx
+        self.y += dy
+
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+
+    def area(self) -> f64:
+        match self:
+            case Shape.Circle(r):
+                return 3.0 * r * r
+            case Shape.Rect(w, h):
+                return w * h
+            case Shape.Empty:
+                return 0.0
+
+p = Point(3.0, 4.0)
+print(p)
+print(p.length())
+p.shift(1.0, -1.0)
+print(p)
+print(Point.origin())
+
+shapes = [Shape.Circle(2.0), Shape.Rect(2.0, 5.0), Shape.Empty]
+for s in shapes:
+    print(s)
+    print(s.area())
+
+def describe(s: ref[Shape]) -> str:
+    match s:
+        case Shape.Circle(r) if r > 1.0:
+            return "big circle"
+        case Shape.Circle(_):
+            return "circle"
+        case Shape.Rect(w, h) if w == h:
+            return "square"
+        case _:
+            return "other"
+
+print(describe(Shape.Circle(2.0)))
+print(describe(Shape.Circle(0.5)))
+print(describe(Shape.Rect(2.0, 2.0)))
+print(describe(Shape.Rect(2.0, 3.0)))
+print(describe(Shape.Empty))

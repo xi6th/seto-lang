@@ -70,6 +70,8 @@ pub enum Ty {
     Str,
     Bool,
     List(Box<Ty>),
+    /// A class or enum defined by the program.
+    Named(String),
     /// `ref[T]` / `mut[T]`: a borrowed parameter. Only valid as a function parameter type.
     Ref(Box<Ty>),
     MutRef(Box<Ty>),
@@ -83,6 +85,7 @@ impl std::fmt::Display for Ty {
             Ty::Str => f.write_str("str"),
             Ty::Bool => f.write_str("bool"),
             Ty::List(e) => write!(f, "list[{e}]"),
+            Ty::Named(n) => f.write_str(n),
             Ty::Ref(e) => write!(f, "ref[{e}]"),
             Ty::MutRef(e) => write!(f, "mut[{e}]"),
         }
@@ -94,7 +97,7 @@ impl Ty {
 
     /// Heap values are reference counted; the rest are plain 64-bit words.
     pub fn is_heap(&self) -> bool {
-        matches!(self, Ty::Str | Ty::List(_))
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Named(_))
     }
 
     /// Runtime element tag (must match the Tag enum in rt.cpp).
@@ -106,6 +109,7 @@ impl Ty {
             Ty::Bool => 3,
             Ty::Str => 4,
             Ty::List(_) => 5,
+            Ty::Named(_) => 6,
             Ty::Ref(t) | Ty::MutRef(t) => t.tag(),
         }
     }
@@ -148,6 +152,7 @@ pub enum Expr {
     Bin(Op, Box<Expr>, Box<Expr>, usize),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
     Index(Box<Expr>, Box<Expr>, usize),
+    Field(Box<Expr>, String, usize),
     List(Vec<Expr>, usize),
     Method(Box<Expr>, String, Vec<Expr>, usize),
     Call(String, Vec<Expr>, usize),
@@ -163,11 +168,48 @@ pub enum Stmt {
     ForRange(String, Expr, Expr, i64, Vec<Stmt>, usize), // for v in range(start, stop, literal step)
     AnnAssign(String, Ty, Expr, usize), // name: type = value
     IndexAssign(Expr, Expr, Expr, usize), // target[index] = value
+    FieldAssign(Expr, String, Expr, usize), // target.field = value
+    Match(Expr, Vec<Arm>, usize),
     ForIn(String, Expr, Vec<Stmt>, usize),
     Break(usize),
     Continue(usize),
     Global(Vec<String>, usize),
     Pass,
+}
+
+/// A pattern in a `case`.
+#[derive(Debug, Clone)]
+pub enum Pattern {
+    Wild,
+    Capture(String),
+    Int(i128),
+    Str(String),
+    Bool(bool),
+    /// `Shape.Circle(r)` (an enum variant) or `Point(x, y)` (a class, `variant` is None).
+    Variant { ty: String, variant: Option<String>, subs: Vec<Pattern> },
+    Or(Vec<Pattern>),
+}
+
+#[derive(Debug, Clone)]
+pub struct Arm {
+    pub pat: Pattern,
+    pub guard: Option<Expr>,
+    pub body: Vec<Stmt>,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone)]
+pub enum TypeKind {
+    Struct(Vec<(String, Ty)>),
+    /// Variants with their payload types (none for a unit variant).
+    Enum(Vec<(String, Vec<Ty>)>),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypeDef {
+    pub name: String,
+    pub kind: TypeKind,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -181,6 +223,7 @@ pub struct Func {
 
 #[derive(Debug)]
 pub struct Program {
+    pub types: Vec<TypeDef>,
     pub funcs: Vec<Func>,
     pub main: Vec<Stmt>,
 }
@@ -255,16 +298,18 @@ impl Parser {
     }
 
     pub fn program(&mut self) -> R<Program> {
+        let mut types = Vec::new();
         let mut funcs = Vec::new();
         let mut main = Vec::new();
         while *self.peek() != Tok::Eof {
             match self.peek() {
                 Tok::Indent => return Err(format!("line {}: unexpected indent", self.line())),
-                Tok::Def => funcs.push(self.funcdef()?),
+                Tok::Def => funcs.push(self.funcdef(None)?),
+                Tok::Class => types.push(self.classdef(&mut funcs)?),
                 _ => main.push(self.stmt()?),
             }
         }
-        Ok(Program { funcs, main })
+        Ok(Program { types, funcs, main })
     }
 
     fn type_name(&mut self) -> R<Ty> {
@@ -280,7 +325,12 @@ impl Parser {
                 self.expect(Tok::RBracket, "']'")?;
                 Ok(Ty::List(Box::new(elem)))
             }
-            other => Err(format!("line {}: expected a type (i8..i64, u8..u64, int, f64, str, bool or list[...]; ref[...] and mut[...] are only for parameters), found {other:?}", t.line)),
+            Tok::Ident(n) if n == "ref" || n == "mut" => Err(format!(
+                "line {}: ref[...] and mut[...] are only for parameters (a borrow cannot be stored or returned)",
+                t.line
+            )),
+            Tok::Ident(n) => Ok(Ty::Named(n.clone())),
+            other => Err(format!("line {}: expected a type, found {other:?}", t.line)),
         }
     }
 
@@ -298,12 +348,16 @@ impl Parser {
     }
 
     /// def name(a: int, b: str) -> bool:
-    fn funcdef(&mut self) -> R<Func> {
+    fn funcdef(&mut self, owner: Option<&str>) -> R<Func> {
         let line = self.line();
         self.next(); // def
         let name = match self.next().tok {
             Tok::Ident(n) => n,
             t => return Err(format!("line {line}: expected function name, found {t:?}")),
+        };
+        let name = match owner {
+            Some(o) => format!("{o}.{name}"),
+            None => name,
         };
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
@@ -317,11 +371,19 @@ impl Parser {
                 if params.iter().any(|(n, _)| *n == pname) {
                     return Err(format!("line {pline}: duplicate parameter '{pname}'"));
                 }
-                if *self.peek() != Tok::Colon {
-                    return Err(format!("line {pline}: parameter '{pname}' needs a type, e.g. {pname}: int"));
+                if pname == "self" && params.is_empty() && *self.peek() != Tok::Colon {
+                    // A bare `self` borrows the object (use `self: mut[T]` to change it, `self: T` to consume it).
+                    let Some(o) = owner else {
+                        return Err(format!("line {pline}: 'self' is only for methods inside a class"));
+                    };
+                    params.push((pname, Ty::Ref(Box::new(Ty::Named(o.to_string())))));
+                } else {
+                    if *self.peek() != Tok::Colon {
+                        return Err(format!("line {pline}: parameter '{pname}' needs a type, e.g. {pname}: int"));
+                    }
+                    self.next();
+                    params.push((pname, self.param_type()?));
                 }
-                self.next();
-                params.push((pname, self.param_type()?));
                 if *self.peek() == Tok::Comma {
                     self.next();
                 } else {
@@ -338,6 +400,88 @@ impl Parser {
         };
         let body = self.block()?;
         Ok(Func { name, params, ret, body, line })
+    }
+
+    /// class Name:            fields (`x: f64`) and methods
+    /// class Name(Enum):      variants (`Circle: f64`, `Rect: tuple[f64, f64]`, `Empty: None`) and methods
+    fn classdef(&mut self, funcs: &mut Vec<Func>) -> R<TypeDef> {
+        let line = self.line();
+        self.next(); // class
+        let name = match self.next().tok {
+            Tok::Ident(n) => n,
+            t => return Err(format!("line {line}: expected a class name, found {t:?}")),
+        };
+        let mut is_enum = false;
+        if *self.peek() == Tok::LParen {
+            self.next();
+            match self.next().tok {
+                Tok::Ident(b) if b == "Enum" => is_enum = true,
+                _ => return Err(format!("line {line}: classes cannot inherit; only (Enum) is allowed (share behavior with traits)")),
+            }
+            self.expect(Tok::RParen, "')'")?;
+        }
+        self.expect(Tok::Colon, "':'")?;
+        self.expect(Tok::Newline, "a new line after ':'")?;
+        if *self.peek() != Tok::Indent {
+            return Err(format!("line {}: expected an indented class body", self.line()));
+        }
+        self.next();
+        let mut fields: Vec<(String, Ty)> = Vec::new();
+        let mut variants: Vec<(String, Vec<Ty>)> = Vec::new();
+        while *self.peek() != Tok::Dedent && *self.peek() != Tok::Eof {
+            let iline = self.line();
+            match self.peek().clone() {
+                Tok::Pass => {
+                    self.next();
+                    self.end_of_stmt()?;
+                }
+                Tok::Def => funcs.push(self.funcdef(Some(&name))?),
+                Tok::Ident(item) if *self.peek_at(1) == Tok::Colon => {
+                    self.next();
+                    self.next();
+                    if is_enum {
+                        if variants.iter().any(|(v, _)| *v == item) {
+                            return Err(format!("line {iline}: duplicate variant '{item}'"));
+                        }
+                        let payload = self.variant_payload()?;
+                        variants.push((item, payload));
+                    } else {
+                        if fields.iter().any(|(f, _)| *f == item) {
+                            return Err(format!("line {iline}: duplicate field '{item}'"));
+                        }
+                        fields.push((item, self.type_name()?));
+                    }
+                    self.end_of_stmt()?;
+                }
+                t => return Err(format!("line {iline}: a class body holds fields (`x: int`), methods (`def`) and `pass`, found {t:?}")),
+            }
+        }
+        self.expect(Tok::Dedent, "end of class")?;
+        if is_enum && variants.is_empty() {
+            return Err(format!("line {line}: enum '{name}' needs at least one variant"));
+        }
+        let kind = if is_enum { TypeKind::Enum(variants) } else { TypeKind::Struct(fields) };
+        Ok(TypeDef { name, kind, line })
+    }
+
+    /// The type after `Variant:` in an enum: None, one type, or tuple[a, b, ...].
+    fn variant_payload(&mut self) -> R<Vec<Ty>> {
+        if matches!(self.peek(), Tok::Ident(n) if n == "None") {
+            self.next();
+            return Ok(Vec::new());
+        }
+        if matches!(self.peek(), Tok::Ident(n) if n == "tuple") && *self.peek_at(1) == Tok::LBracket {
+            self.next();
+            self.next();
+            let mut tys = vec![self.type_name()?];
+            while *self.peek() == Tok::Comma {
+                self.next();
+                tys.push(self.type_name()?);
+            }
+            self.expect(Tok::RBracket, "']'")?;
+            return Ok(tys);
+        }
+        Ok(vec![self.type_name()?])
     }
 
     /// ':' NEWLINE INDENT stmt+ DEDENT
@@ -381,6 +525,114 @@ impl Parser {
             _ => Vec::new(),
         };
         Ok(Stmt::If(cond, then, els, line))
+    }
+
+    /// `match` is only a keyword when it starts `match subject:` followed by an indented `case`.
+    fn looks_like_match(&self) -> bool {
+        let mut i = self.pos + 1;
+        while i < self.toks.len() && self.toks[i].tok != Tok::Newline && self.toks[i].tok != Tok::Eof {
+            i += 1;
+        }
+        i + 2 < self.toks.len()
+            && self.toks[i - 1].tok == Tok::Colon
+            && self.toks[i + 1].tok == Tok::Indent
+            && matches!(&self.toks[i + 2].tok, Tok::Ident(n) if n == "case")
+    }
+
+    /// match subject:
+    ///     case pattern [if guard]:
+    ///         body
+    fn match_stmt(&mut self) -> R<Stmt> {
+        let line = self.line();
+        self.next(); // match
+        let subject = self.expr()?;
+        self.expect(Tok::Colon, "':'")?;
+        self.expect(Tok::Newline, "a new line after ':'")?;
+        self.expect(Tok::Indent, "an indented block of `case` arms")?;
+        let mut arms = Vec::new();
+        while matches!(self.peek(), Tok::Ident(n) if n == "case") {
+            let aline = self.line();
+            self.next();
+            let pat = self.pattern()?;
+            let guard = if *self.peek() == Tok::If {
+                self.next();
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            let body = self.block()?;
+            arms.push(Arm { pat, guard, body, line: aline });
+        }
+        if arms.is_empty() || *self.peek() != Tok::Dedent {
+            return Err(format!("line {}: expected a `case` arm", self.line()));
+        }
+        self.next();
+        Ok(Stmt::Match(subject, arms, line))
+    }
+
+    /// pattern := closed ('|' closed)*
+    fn pattern(&mut self) -> R<Pattern> {
+        let mut alts = vec![self.closed_pattern()?];
+        while *self.peek() == Tok::Pipe {
+            self.next();
+            alts.push(self.closed_pattern()?);
+        }
+        Ok(if alts.len() == 1 { alts.remove(0) } else { Pattern::Or(alts) })
+    }
+
+    fn closed_pattern(&mut self) -> R<Pattern> {
+        let t = self.next();
+        let line = t.line;
+        match t.tok {
+            Tok::Int(n) => Ok(Pattern::Int(n as i128)),
+            Tok::Minus => match self.next().tok {
+                Tok::Int(n) => Ok(Pattern::Int(-(n as i128))),
+                other => Err(format!("line {line}: expected a number after '-', found {other:?}")),
+            },
+            Tok::Str(s) => Ok(Pattern::Str(s)),
+            Tok::True => Ok(Pattern::Bool(true)),
+            Tok::False => Ok(Pattern::Bool(false)),
+            Tok::LParen => {
+                let p = self.pattern()?;
+                self.expect(Tok::RParen, "')'")?;
+                Ok(p)
+            }
+            Tok::Ident(name) if name == "_" => Ok(Pattern::Wild),
+            Tok::Ident(name) => {
+                if *self.peek() == Tok::Dot {
+                    self.next();
+                    let variant = match self.next().tok {
+                        Tok::Ident(v) => v,
+                        other => return Err(format!("line {line}: expected a variant name after '.', found {other:?}")),
+                    };
+                    let subs = if *self.peek() == Tok::LParen { self.sub_patterns()? } else { Vec::new() };
+                    Ok(Pattern::Variant { ty: name, variant: Some(variant), subs })
+                } else if *self.peek() == Tok::LParen {
+                    let subs = self.sub_patterns()?;
+                    Ok(Pattern::Variant { ty: name, variant: None, subs })
+                } else {
+                    Ok(Pattern::Capture(name))
+                }
+            }
+            other => Err(format!("line {line}: expected a pattern, found {other:?}")),
+        }
+    }
+
+    fn sub_patterns(&mut self) -> R<Vec<Pattern>> {
+        self.expect(Tok::LParen, "'('")?;
+        let mut subs = Vec::new();
+        if *self.peek() != Tok::RParen {
+            loop {
+                subs.push(self.pattern()?);
+                if *self.peek() == Tok::Comma {
+                    self.next();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::RParen, "')'")?;
+        Ok(subs)
     }
 
     /// for v in range(stop) | range(start, stop) | range(start, stop, <integer literal>):
@@ -479,6 +731,7 @@ impl Parser {
                 Ok(Stmt::Global(names, line))
             }
             Tok::For => self.for_stmt(),
+            Tok::Ident(n) if n == "match" && self.looks_like_match() => self.match_stmt(),
             Tok::Elif | Tok::Else => Err(format!("line {line}: '{:?}' without a matching 'if'", self.peek())),
             Tok::While => {
                 self.next();
@@ -505,18 +758,21 @@ impl Parser {
                     self.end_of_stmt()?;
                     return Ok(Stmt::Expr(e));
                 }
-                let Expr::Index(obj, idx, _) = e else {
-                    return Err(format!("line {line}: only a variable or an item (x[i]) can be assigned to"));
-                };
+                if !matches!(e, Expr::Index(..) | Expr::Field(..)) {
+                    return Err(format!("line {line}: only a variable, an item (x[i]) or a field (x.f) can be assigned to"));
+                }
                 self.next();
                 let mut value = self.expr()?;
                 self.end_of_stmt()?;
                 if let Some(op) = op {
                     // x[i] += v  ==>  x[i] = x[i] + v   (x and i are evaluated twice)
-                    let cur = Expr::Index(obj.clone(), idx.clone(), line);
-                    value = Expr::Bin(op, Box::new(cur), Box::new(value), line);
+                    value = Expr::Bin(op, Box::new(e.clone()), Box::new(value), line);
                 }
-                Ok(Stmt::IndexAssign(*obj, *idx, value, line))
+                Ok(match e {
+                    Expr::Index(obj, idx, _) => Stmt::IndexAssign(*obj, *idx, value, line),
+                    Expr::Field(obj, name, _) => Stmt::FieldAssign(*obj, name, value, line),
+                    _ => unreachable!(),
+                })
             }
         }
     }
@@ -677,7 +933,8 @@ impl Parser {
                         t => return Err(format!("line {line}: expected a method name after '.', found {t:?}")),
                     };
                     if *self.peek() != Tok::LParen {
-                        return Err(format!("line {line}: '.{name}' must be a method call, e.g. .{name}()"));
+                        e = Expr::Field(Box::new(e), name, line);
+                        continue;
                     }
                     let args = self.call_args()?;
                     e = Expr::Method(Box::new(e), name, args, line);

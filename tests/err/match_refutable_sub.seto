@@ -1,0 +1,10 @@
+# expect: non-exhaustive match: not covered: E.A
+class E(Enum):
+    A: i64
+    B: None
+e = E.B
+match e:
+    case E.A(1):
+        print(1)
+    case E.B:
+        print(2)

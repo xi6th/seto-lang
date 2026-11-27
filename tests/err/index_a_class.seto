@@ -1,0 +1,12 @@
+# expect: line 12: only list items can be assigned to
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+class P:
+    x: i64
+    name: str
+class C:
+    n: i64
+c = C(1)
+c[0] = 2

@@ -15,8 +15,9 @@
 //!   the statement, everything left at function exit.
 
 mod numeric;
+mod types;
 
-use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty};
+use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty, TypeDef};
 use numeric::{is_literal_expr, op_symbol};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -95,6 +96,7 @@ pub struct Gen {
     loops: Vec<(String, String)>,      // (continue label, break label) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
+    types: HashMap<String, TypeDef>,   // classes and enums
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
@@ -116,6 +118,7 @@ fn always_returns(stmts: &[Stmt]) -> bool {
     match stmts.last() {
         Some(Stmt::Return(..)) => true,
         Some(Stmt::If(_, t, e, _)) => !e.is_empty() && always_returns(t) && always_returns(e),
+        Some(Stmt::Match(_, arms, _)) => !arms.is_empty() && arms.iter().all(|a| always_returns(&a.body)),
         _ => false,
     }
 }
@@ -131,6 +134,7 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Call(_, _, l)
         | Expr::Slice(_, _, _, l)
         | Expr::Index(_, _, l)
+        | Expr::Field(_, _, l)
         | Expr::List(_, l)
         | Expr::Method(_, _, _, l) => *l,
         _ => 0,
@@ -141,7 +145,7 @@ fn expr_line(e: &Expr) -> usize {
 fn root_var(e: &Expr) -> Option<&str> {
     match e {
         Expr::Var(n, _) => Some(n),
-        Expr::Index(obj, _, _) => root_var(obj),
+        Expr::Index(obj, _, _) | Expr::Field(obj, _, _) => root_var(obj),
         _ => None,
     }
 }
@@ -182,6 +186,7 @@ impl Gen {
             loops: Vec::new(),
             loop_borrows: Vec::new(),
             sigs: HashMap::new(),
+            types: HashMap::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true },
             labels: 0,
             depth: 0,
@@ -196,8 +201,33 @@ impl Gen {
     }
 
     pub fn compile(mut self, prog: &Program) -> R<String> {
-        // Pass 1: collect signatures so functions can be called before they are defined.
+        // Pass 1a: register the classes and enums.
+        for td in &prog.types {
+            let reserved = ["print", "list", "str", "bool", "float", "ref", "mut", "tuple", "Enum", "None"];
+            if reserved.contains(&td.name.as_str()) || is_conversion(&td.name) || BUILTINS.iter().any(|b| b.name == td.name) {
+                return Err(format!("line {}: '{}' is a built-in name and cannot be used for a class", td.line, td.name));
+            }
+            if self.types.insert(td.name.clone(), td.clone()).is_some() {
+                return Err(format!("line {}: '{}' is already defined", td.line, td.name));
+            }
+        }
+        for td in &prog.types {
+            let tys: Vec<&Ty> = match &td.kind {
+                crate::parser::TypeKind::Struct(f) => f.iter().map(|f| &f.1).collect(),
+                crate::parser::TypeKind::Enum(vs) => vs.iter().flat_map(|v| v.1.iter()).collect(),
+            };
+            for t in tys {
+                self.check_type(t, td.line)?;
+            }
+        }
+        // Pass 1b: collect signatures so functions can be called before they are defined.
         for f in &prog.funcs {
+            if self.types.contains_key(&f.name) {
+                return Err(format!("line {}: '{}' is already a class", f.line, f.name));
+            }
+            for t in f.params.iter().map(|p| &p.1).chain(f.ret.iter()) {
+                self.check_type(t, f.line)?;
+            }
             if f.name == "print" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
@@ -209,7 +239,7 @@ impl Gen {
             }
             self.sigs.insert(
                 f.name.clone(),
-                Sig { sym: format!("seto_{}", f.name), params: f.params.iter().map(|p| p.1.clone()).collect(), ret: f.ret.clone() },
+                Sig { sym: format!("seto_{}", f.name.replace('.', "__")), params: f.params.iter().map(|p| p.1.clone()).collect(), ret: f.ret.clone() },
             );
         }
 
@@ -229,6 +259,7 @@ impl Gen {
             .map(|(n, _)| format!("    mov rdi, [rip + {}]\n    call rt_drop\n", Self::global_sym(n)))
             .collect();
         let text = text.replace("    #GLOBALS#\n", &drops);
+        let descriptors = self.descriptor_text();
 
         let mut out = String::new();
         out.push_str(".intel_syntax noprefix\n.section .rodata\n");
@@ -243,6 +274,7 @@ impl Gen {
             }
             out.push_str("\"\n    .byte 0\n");
         }
+        out.push_str(&descriptors);
         out.push_str(".text\n.globl main\n");
         out.push_str(&text);
         if !self.globals.is_empty() {
@@ -492,7 +524,7 @@ impl Gen {
             Self::slot_addr(self.declare_var(name, ty.clone(), Kind::Owned))
         };
         if self.loop_borrows.iter().any(|n| n == name) {
-            return Err(format!("line {line}: cannot assign to '{name}' while a loop is iterating over it"));
+            return Err(format!("line {line}: cannot assign to '{name}' while a loop or match is borrowing it"));
         }
         if ty.is_heap() {
             // The variable owns its value: drop the old one (null before the first assignment).
@@ -585,7 +617,7 @@ impl Gen {
             Own::Value | Own::Owned => {}
             Own::Place { name, loc } => {
                 if self.loop_borrows.contains(&name) {
-                    return Err(format!("line {}: cannot move '{name}' while a loop is iterating over it", expr_line(e)));
+                    return Err(format!("line {}: cannot move '{name}' while a loop or match is borrowing it", expr_line(e)));
                 }
                 self.emit(&format!("mov qword ptr {loc}, 0"));
                 self.moved.insert(name, expr_line(e));
@@ -706,6 +738,7 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::AnnAssign(name, ty, e, line) => {
+                self.check_type(ty, *line)?;
                 let got = self.expr_hint(e, Some(ty))?;
                 if got != *ty {
                     return Err(format!("line {line}: '{name}' is declared {ty}, cannot assign {got}"));
@@ -736,6 +769,11 @@ impl Gen {
                 self.call("rt_list_set");
                 self.flush_temps(false);
             }
+            Stmt::FieldAssign(obj, name, val, line) => {
+                self.field_assign(obj, name, val, *line)?;
+                self.flush_temps(false);
+            }
+            Stmt::Match(scrut, arms, line) => self.match_stmt(scrut, arms, *line)?,
             Stmt::Global(names, line) => {
                 if !self.cur.is_main {
                     for n in names {
@@ -989,6 +1027,7 @@ impl Gen {
                     Ty::Float => "rt_print_float",
                     Ty::Bool => "rt_print_bool",
                     Ty::List(_) => "rt_print_list",
+                    Ty::Named(_) => "rt_print_obj",
                     Ty::Ref(_) | Ty::MutRef(_) => unreachable!("references are not value types"),
                 });
                 return Ok(());
@@ -1076,6 +1115,7 @@ impl Gen {
             ("len", Ty::Str) => (Ty::INT, Some("rt_str_len")),
             ("len", Ty::List(_)) => (Ty::INT, Some("rt_list_len")),
             ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
+            ("str", Ty::Named(_)) => (Ty::Str, Some("rt_str_from_obj")),
             ("str", Ty::Int(it)) if it.signed() => (Ty::Str, Some("rt_str_from_int")),
             ("str", Ty::Int(_)) => (Ty::Str, Some("rt_str_from_uint")),
             ("str", Ty::Float) => (Ty::Str, Some("rt_str_from_float")),
@@ -1093,7 +1133,17 @@ impl Gen {
         if is_conversion(name) {
             return self.convert(name, args, line).map(Some);
         }
+        if self.is_type_name(name) {
+            return self.construct_struct(name, args, line).map(Some);
+        }
         let sig = self.lookup(name, line)?;
+        let refs: Vec<&Expr> = args.iter().collect();
+        self.call_sig(&sig, name, &refs, line)
+    }
+
+    /// Call a function with the given signature. Each argument is moved, borrowed or mutably
+    /// borrowed according to its parameter.
+    fn call_sig(&mut self, sig: &Sig, name: &str, args: &[&Expr], line: usize) -> R<Option<Ty>> {
         if args.len() != sig.params.len() {
             return Err(format!("line {line}: {name} takes {} argument(s), got {}", sig.params.len(), args.len()));
         }
@@ -1101,6 +1151,7 @@ impl Gen {
         // f(xs, xs) when one of them may change or move xs.
         let mut uses: Vec<(String, bool)> = Vec::new();
         for (a, pty) in args.iter().zip(&sig.params) {
+            let a: &Expr = a;
             let (kind, inner) = split_ref(pty);
             let exclusive = match kind {
                 Kind::Owned => inner.is_heap(),
@@ -1134,7 +1185,7 @@ impl Gen {
             self.depth -= 1;
         }
         self.call(&sig.sym);
-        Ok(sig.ret)
+        Ok(sig.ret.clone())
     }
 
     /// `x`, `x[i]`, ... must be something that may be changed in place.
@@ -1153,7 +1204,7 @@ impl Gen {
             None => Ok(()),
         }?;
         if self.loop_borrows.iter().any(|n| n == root) {
-            return Err(format!("line {line}: cannot change '{root}' while a loop is iterating over it"));
+            return Err(format!("line {line}: cannot change '{root}' while a loop or match is borrowing it"));
         }
         Ok(())
     }
@@ -1166,10 +1217,46 @@ impl Gen {
             }
             Ok(())
         };
+        // Type-qualified: Point.origin(), Shape.Circle(2.0)
+        if let Expr::Var(tn, _) = recv {
+            if self.is_type_name(tn) {
+                let key = format!("{tn}.{name}");
+                if let Some(sig) = self.sigs.get(&key).cloned() {
+                    let refs: Vec<&Expr> = args.iter().collect();
+                    let t = self.call_sig(&sig, &key, &refs, line)?;
+                    return Ok(t.map(|t| {
+                        let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                        (t, own)
+                    }));
+                }
+                let t = self.construct_variant(tn, name, Some(args), line)?;
+                return Ok(Some((t, Own::Owned)));
+            }
+        }
+        // A method of a class or enum defined in the program.
+        if name != "clone" {
+            if let Ty::Named(tn) = self.type_of(recv)? {
+                let key = format!("{tn}.{name}");
+                if let Some(sig) = self.sigs.get(&key).cloned() {
+                    let mut all: Vec<&Expr> = vec![recv];
+                    all.extend(args.iter());
+                    let t = self.call_sig(&sig, &key, &all, line)?;
+                    return Ok(t.map(|t| {
+                        let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                        (t, own)
+                    }));
+                }
+            }
+        }
         if name == "clone" {
             want_args(0)?;
             let t = self.expr_ref(recv)?;
             return match &t {
+                Ty::Named(_) => {
+                    self.emit("mov rdi, rax");
+                    self.call("rt_obj_clone");
+                    Ok(Some((t, Own::Owned)))
+                }
                 Ty::Str => {
                     self.emit("mov rdi, rax");
                     self.call("rt_str_clone");
@@ -1383,6 +1470,7 @@ impl Gen {
                     other => Err(format!("line {line}: a {other} cannot be indexed")),
                 }
             }
+            Expr::Field(obj, name, line) => self.field_expr(obj, name, *line),
             Expr::Method(recv, name, args, line) => {
                 self.method(recv, name, args, *line)?.ok_or(format!("line {line}: '{name}' returns nothing"))
             }
@@ -1429,6 +1517,7 @@ impl Gen {
             (Ty::Str, Ty::Str, Op::Eq | Op::Ne) => ("rt_str_eq", Ty::Bool),
             (Ty::List(a), Ty::List(b), Op::Add) if a == b => ("rt_list_concat", lt.clone()),
             (Ty::List(a), Ty::List(b), Op::Eq | Op::Ne) if a == b => ("rt_list_eq", Ty::Bool),
+            (Ty::Named(a), Ty::Named(b), Op::Eq | Op::Ne) if a == b => ("rt_obj_eq", Ty::Bool),
             (Ty::Str, Ty::Str, Op::In | Op::NotIn) => ("rt_str_contains", Ty::Bool),
             (needle, Ty::List(elem), Op::In | Op::NotIn) if needle == &**elem => ("rt_list_contains", Ty::Bool),
             _ => ("", Ty::Bool),
