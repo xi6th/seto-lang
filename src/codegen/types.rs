@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::parser::{Arm, Pattern, TypeKind};
+use numeric::is_literal_expr;
 
 /// (variant name, field names if it has them, payload types)
 type VariantRow = (String, Option<Vec<String>>, Vec<Ty>);
@@ -32,7 +33,159 @@ struct Bind {
 
 impl Gen {
     pub(super) fn is_type_name(&self, name: &str) -> bool {
+        if name == "cls" && self.cur.cls.is_some() && !self.vars.contains_key(name) {
+            return true;
+        }
         self.types.contains_key(name) && !self.vars.contains_key(name) && !self.globals.contains_key(name)
+    }
+
+    /// The class a type name stands for (`cls` inside a classmethod is its class).
+    pub(super) fn type_name_of(&self, name: &str) -> String {
+        match (&self.cur.cls, name) {
+            (Some(c), "cls") if !self.types.contains_key("cls") => c.clone(),
+            _ => name.to_string(),
+        }
+    }
+
+    /// Check the decorated methods and remember which are properties.
+    pub(super) fn register_methods(&mut self, funcs: &[Func]) -> R<()> {
+        for f in funcs {
+            let first_is_self = f.params.first().is_some_and(|p| p.0 == "self");
+            let owner = f.name.split('.').next().unwrap_or("").to_string();
+            for d in &f.decorators {
+                match d.as_str() {
+                    "staticmethod" if first_is_self => {
+                        return Err(format!("line {}: a @staticmethod has no 'self'", f.line));
+                    }
+                    "property" => {
+                        if f.params.len() != 1 || !first_is_self || f.ret.is_none() {
+                            return Err(format!("line {}: a @property takes only self and must return a value", f.line));
+                        }
+                        self.prop_getters.insert(f.name.clone());
+                    }
+                    s if s.starts_with("setter:") => {
+                        if f.params.len() != 2 || !first_is_self {
+                            return Err(format!("line {}: a setter takes self and one value", f.line));
+                        }
+                        self.prop_setters.insert(format!("{owner}.{}", &s["setter:".len()..]));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for key in self.prop_setters.iter() {
+            if !self.prop_getters.contains(key) {
+                return Err(format!("the setter {key} has no @property getter"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fields of a class with an `__init__` come from its annotations and from the `self.x = ...`
+    /// assignments at the top level of `__init__` (the type of `self.x = param` is the parameter's;
+    /// otherwise write `self.x: T = ...`). Every field must be assigned there.
+    pub(super) fn infer_init_fields(&mut self, funcs: &[Func]) -> R<()> {
+        for f in funcs {
+            let Some(owner) = f.name.strip_suffix(".__init__") else { continue };
+            if self.struct_fields(owner).is_none() {
+                return Err(format!("line {}: an enum cannot have __init__; build values with Enum.Variant(...)", f.line));
+            }
+            let params: HashMap<String, Ty> = f.params.iter().skip(1).map(|(n, t)| (n.clone(), split_ref(t).1)).collect();
+            let mut assigned: HashSet<String> = HashSet::new();
+            for s in &f.body {
+                let (field, ty, line) = match s {
+                    Stmt::FieldAssign(Expr::Var(n, _), field, value, line) if n == "self" => {
+                        let known = self.struct_fields(owner).and_then(|fs| fs.into_iter().find(|x| x.0 == *field).map(|x| x.1));
+                        let ty = match known.or_else(|| self.infer_field_ty(value, owner, &params)) {
+                            Some(t) => t,
+                            None => {
+                                return Err(format!(
+                                    "line {line}: cannot tell the type of field '{field}'; write self.{field}: T = ..."
+                                ))
+                            }
+                        };
+                        (field.clone(), ty, *line)
+                    }
+                    Stmt::FieldInit(field, ty, _, line) => (field.clone(), ty.clone(), *line),
+                    _ => continue,
+                };
+                self.check_type(&ty, line)?;
+                assigned.insert(field.clone());
+                let td = self.types.get_mut(owner).unwrap();
+                let TypeKind::Struct(fields) = &mut td.kind else { unreachable!() };
+                match fields.iter().find(|x| x.0 == field) {
+                    Some(x) if x.1 != ty => {
+                        return Err(format!("line {line}: field '{field}' is {}, not {ty}", x.1));
+                    }
+                    Some(_) => {}
+                    None => {
+                        fields.push((field.clone(), ty));
+                        td.defaults.resize(fields.len(), None);
+                    }
+                }
+            }
+            for (name, _) in self.struct_fields(owner).unwrap() {
+                if !assigned.contains(&name) {
+                    return Err(format!("line {}: field '{name}' is not assigned at the top level of {owner}.__init__", f.line));
+                }
+            }
+        }
+        for key in self.prop_getters.iter().chain(self.prop_setters.iter()) {
+            let (owner, name) = key.split_once('.').unwrap();
+            if self.struct_fields(owner).is_some_and(|fs| fs.iter().any(|f| f.0 == name)) {
+                return Err(format!("the property {key} has the same name as a field"));
+            }
+        }
+        Ok(())
+    }
+
+    /// The type of the right-hand side of `self.x = value`, when it is obvious.
+    fn infer_field_ty(&self, e: &Expr, owner: &str, params: &HashMap<String, Ty>) -> Option<Ty> {
+        let go = |x: &Expr| self.infer_field_ty(x, owner, params);
+        match e {
+            Expr::Int(_) => Some(Ty::INT),
+            Expr::Float(_) => Some(Ty::Float),
+            Expr::Bool(_) => Some(Ty::Bool),
+            Expr::Str(_) => Some(Ty::Str),
+            Expr::Var(n, _) => params.get(n).cloned(),
+            Expr::Neg(x, _) | Expr::Compl(x, _) => go(x),
+            Expr::Not(..) | Expr::Logic(..) => Some(Ty::Bool),
+            Expr::Bin(op, a, b, _) => match op {
+                Op::Eq | Op::Ne | Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::In | Op::NotIn => Some(Ty::Bool),
+                _ if is_literal_expr(a) => go(b).or_else(|| go(a)),
+                _ => go(a),
+            },
+            Expr::List(v, _) => v.first().and_then(go).map(|t| Ty::List(Box::new(t))),
+            Expr::Field(o, f, _) => match &**o {
+                Expr::Var(n, _) if n == "self" => {
+                    self.struct_fields(owner)?.into_iter().find(|x| x.0 == *f).map(|x| x.1)
+                }
+                Expr::Var(n, _) if self.types.contains_key(n) => Some(Ty::Named(n.clone())),
+                _ => None,
+            },
+            Expr::Method(o, m, _, _) => match &**o {
+                Expr::Var(n, _) if self.types.contains_key(n) => match self.sigs.get(&format!("{n}.{m}")) {
+                    Some(s) => s.ret.clone(),
+                    None => Some(Ty::Named(n.clone())),
+                },
+                _ => None,
+            },
+            Expr::Call(n, _, _) => {
+                if self.types.contains_key(n) {
+                    Some(Ty::Named(n.clone()))
+                } else if let Some(t) = IntTy::from_name(n) {
+                    Some(Ty::Int(t))
+                } else {
+                    match n.as_str() {
+                        "float" | "f64" => Some(Ty::Float),
+                        "str" => Some(Ty::Str),
+                        "len" => Some(Ty::INT),
+                        _ => self.sigs.get(n).and_then(|s| s.ret.clone()),
+                    }
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Every type named in `t` must exist.
@@ -141,6 +294,25 @@ impl Gen {
         let Some(fields) = self.struct_fields(name) else {
             return Err(format!("line {line}: '{name}' is an enum: build a value with {name}.Variant(...)"));
         };
+        let init_key = format!("{name}.__init__");
+        if let Some(sig) = self.sigs.get(&init_key).cloned() {
+            // Allocate the instance with every field empty, then let __init__ fill it in.
+            self.emit(&format!("lea rdi, [rip + .LD_{name}]"));
+            self.emit("mov rsi, 0");
+            self.emit(&format!("mov rdx, {}", fields.len()));
+            self.call("rt_obj_new");
+            let id = self.label();
+            let slot_name = format!("$new{id}");
+            let slot = self.hidden_ty(slot_name.clone(), Ty::Named(name.to_string()), Kind::Owned);
+            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+            let this = Expr::Var(slot_name, line);
+            let mut all: Vec<&Expr> = vec![&this];
+            all.extend(args.iter());
+            self.call_sig(&sig, &init_key, &all, line)?;
+            self.emit(&format!("mov rax, {}", Self::slot_addr(slot)));
+            self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(slot)));
+            return Ok(Ty::Named(name.to_string()));
+        }
         let tys: Vec<Ty> = fields.iter().map(|f| f.1.clone()).collect();
         let names: Vec<String> = fields.iter().map(|f| f.0.clone()).collect();
         let mut defaults = self.types[name].defaults.clone();
@@ -180,8 +352,19 @@ impl Gen {
     pub(super) fn field_expr(&mut self, obj: &Expr, name: &str, line: usize) -> R<(Ty, Own)> {
         if let Expr::Var(tn, _) = obj {
             if self.is_type_name(tn) {
-                let t = self.construct_variant(tn, name, None, line)?;
+                let tn = self.type_name_of(tn);
+                let t = self.construct_variant(&tn, name, None, line)?;
                 return Ok((t, Own::Owned)); // immortal
+            }
+        }
+        if let Ty::Named(tn) = self.type_of(obj)? {
+            let key = format!("{tn}.{name}");
+            if self.prop_getters.contains(&key) {
+                // A @property reads like a field but runs its method.
+                let sig = self.sigs[&key].clone();
+                let t = self.call_sig(&sig, &key, &[obj], line)?.expect("a property returns a value");
+                let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                return Ok((t, own));
             }
         }
         let ot = self.expr_ref(obj)?;
@@ -196,12 +379,32 @@ impl Gen {
         };
         self.emit(&format!("mov rax, [rax + {}]", FIELDS + 8 * i));
         let ty = fields[i].1.clone();
+        if ty.is_heap() && self.cur.sym.ends_with("____init__") {
+            // Inside __init__ a field may not have been assigned yet (null).
+            let id = self.label();
+            self.emit("test rax, rax");
+            self.emit(&format!("jnz .Lfinit{id}"));
+            self.die(&format!("field '{name}' is read before __init__ assigned it"));
+            self.place(&format!(".Lfinit{id}"));
+        }
         let own = if ty.is_heap() { Own::Borrowed } else { Own::Value };
         Ok((ty, own))
     }
 
     /// `obj.field = value`: the old value is dropped, the new one moves in.
     pub(super) fn field_assign(&mut self, obj: &Expr, name: &str, val: &Expr, line: usize) -> R<()> {
+        if let Ty::Named(tn) = self.type_of(obj)? {
+            let key = format!("{tn}.{name}");
+            if self.prop_setters.contains(&key) {
+                let skey = format!("{key}__set");
+                let sig = self.sigs[&skey].clone();
+                self.call_sig(&sig, &skey, &[obj, val], line)?;
+                return Ok(());
+            }
+            if self.prop_getters.contains(&key) {
+                return Err(format!("line {line}: the property '{name}' is read-only (it has no setter)"));
+            }
+        }
         self.require_mut_place(obj, line)?;
         let ot = self.expr_ref(obj)?;
         let Ty::Named(tn) = &ot else {

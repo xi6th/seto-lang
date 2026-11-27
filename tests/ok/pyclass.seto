@@ -1,0 +1,88 @@
+# Python-style classes: __init__ with self.x = ..., decorators, properties
+class Account:
+    count: i64 = 0                        # (a declared field; the constructor still sets it)
+
+    def __init__(self, owner: str, balance: i64 = 0):
+        self.owner = owner                # the field types come from the parameters
+        self.balance = balance
+        self.history = [balance]          # list[i64], inferred from the literal
+        self.count = 1
+        self.frozen: bool = False
+
+    def deposit(self: mut[Account], amount: i64):
+        self.balance += amount
+        self.history.append(self.balance)
+
+    @property
+    def summary(self) -> str:
+        return self.owner + ":" + str(self.balance)
+
+    @property
+    def level(self) -> i64:
+        return len(self.history)
+
+    @level.setter
+    def level(self: mut[Account], n: i64):
+        while len(self.history) > n:
+            self.history.pop()
+
+    @staticmethod
+    def bonus(amount: i64) -> i64:
+        return amount // 10
+
+    @classmethod
+    def opened_with(cls, owner: str, first: i64) -> Account:
+        acct = cls(owner)                 # cls is the class itself
+        acct.deposit(first)
+        return acct
+
+a = Account("ada", 100)
+a.deposit(50)
+a.deposit(25)
+print(a.balance)
+print(a.summary)
+print(a.level)
+a.level = 2                               # runs the setter
+print(a.level)
+print(a.history)
+print(Account.bonus(250))
+b = Account.opened_with("grace", 40)
+print(b.summary)
+print(b.history)
+c = Account(owner="linus", balance=7)
+print(c.summary)
+print(Account("zed").summary)
+print(c.frozen)
+
+@dataclass
+class Vec:
+    x: f64
+    y: f64 = 0.0
+
+    def dot(self, other: ref[Vec]) -> f64:
+        return self.x * other.x + self.y * other.y
+
+    @property
+    def norm2(self) -> f64:
+        return self.dot(self)
+
+v = Vec(3.0, 4.0)
+print(v)
+print(v.norm2)
+print(Vec(2.0).y)
+print(Vec(y=1.0, x=2.0))
+
+class Node:
+    def __init__(self, name: str, kids: list[Node] = []):
+        self.name = name
+        self.kids = kids
+
+    def count(self) -> i64:
+        n = 1
+        for k in self.kids:
+            n += k.count()
+        return n
+
+tree = Node("root", [Node("a"), Node("b", [Node("c")])])
+print(tree.count())
+print(tree.kids[1].kids[0].name)

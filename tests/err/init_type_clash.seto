@@ -1,0 +1,5 @@
+# expect: field 'x' is i64, not str
+class C:
+    x: i64
+    def __init__(self):
+        self.x: str = "a"

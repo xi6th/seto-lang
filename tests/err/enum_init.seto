@@ -1,0 +1,5 @@
+# expect: an enum cannot have __init__
+class E(Enum):
+    A: None
+    def __init__(self):
+        pass

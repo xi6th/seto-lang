@@ -1,0 +1,5 @@
+# expect: cannot tell the type of field 'x'; write self.x: T = ...
+class C:
+    def __init__(self):
+        self.x = []
+c = C()

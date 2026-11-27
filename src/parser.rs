@@ -171,6 +171,8 @@ pub enum Stmt {
     AnnAssign(String, Ty, Expr, usize), // name: type = value
     IndexAssign(Expr, Expr, Expr, usize), // target[index] = value
     FieldAssign(Expr, String, Expr, usize), // target.field = value
+    /// `self.field: T = value` in `__init__`: declares the field's type as it assigns it.
+    FieldInit(String, Ty, Expr, usize),
     Match(Expr, Vec<Arm>, usize),
     ForIn(String, Expr, Vec<Stmt>, usize),
     Break(usize),
@@ -222,6 +224,8 @@ pub struct Func {
     pub params: Vec<(String, Ty)>,
     /// Default value of each parameter, if it has one (same length as `params`).
     pub defaults: Vec<Option<Expr>>,
+    /// Decorators: "staticmethod", "classmethod", "property", "setter:NAME".
+    pub decorators: Vec<String>,
     pub ret: Option<Ty>,
     pub body: Vec<Stmt>,
     pub line: usize,
@@ -310,8 +314,16 @@ impl Parser {
         while *self.peek() != Tok::Eof {
             match self.peek() {
                 Tok::Indent => return Err(format!("line {}: unexpected indent", self.line())),
-                Tok::Def => funcs.push(self.funcdef(None)?),
+                Tok::Def => funcs.push(self.funcdef(None, Vec::new())?),
                 Tok::Class => types.push(self.classdef(&mut funcs)?),
+                Tok::At => {
+                    let line = self.line();
+                    let decos = self.decorators()?;
+                    match self.peek() {
+                        Tok::Class if decos.iter().all(|d| d == "dataclass") => types.push(self.classdef(&mut funcs)?),
+                        _ => return Err(format!("line {line}: only @dataclass can decorate a class, and the other decorators are for methods")),
+                    }
+                }
                 _ => main.push(self.stmt()?),
             }
         }
@@ -354,16 +366,19 @@ impl Parser {
     }
 
     /// def name(a: int, b: str) -> bool:
-    fn funcdef(&mut self, owner: Option<&str>) -> R<Func> {
+    fn funcdef(&mut self, owner: Option<&str>, decos: Vec<String>) -> R<Func> {
         let line = self.line();
         self.next(); // def
         let name = match self.next().tok {
             Tok::Ident(n) => n,
             t => return Err(format!("line {line}: expected function name, found {t:?}")),
         };
-        let name = match owner {
-            Some(o) => format!("{o}.{name}"),
-            None => name,
+        let is_classmethod = decos.iter().any(|d| d == "classmethod");
+        let name = match (owner, decos.iter().find_map(|d| d.strip_prefix("setter:"))) {
+            (Some(o), Some(prop)) if prop == name => format!("{o}.{name}__set"),
+            (Some(_), Some(prop)) => return Err(format!("line {line}: @{prop}.setter must decorate a method named '{prop}'")),
+            (Some(o), None) => format!("{o}.{name}"),
+            (None, _) => name,
         };
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
@@ -378,12 +393,17 @@ impl Parser {
                 if params.iter().any(|(n, _)| *n == pname) {
                     return Err(format!("line {pline}: duplicate parameter '{pname}'"));
                 }
-                if pname == "self" && params.is_empty() && *self.peek() != Tok::Colon {
-                    // A bare `self` borrows the object (use `self: mut[T]` to change it, `self: T` to consume it).
+                if pname == "cls" && params.is_empty() && is_classmethod && *self.peek() != Tok::Colon {
+                    // `cls` is the class itself; it is not passed at run time.
+                } else if pname == "self" && params.is_empty() && *self.peek() != Tok::Colon {
+                    // A bare `self` borrows the object (use `self: mut[T]` to change it, `self: T` to consume it);
+                    // in `__init__` and the setter it is the object being built or changed.
                     let Some(o) = owner else {
                         return Err(format!("line {pline}: 'self' is only for methods inside a class"));
                     };
-                    params.push((pname, Ty::Ref(Box::new(Ty::Named(o.to_string())))));
+                    let this = Box::new(Ty::Named(o.to_string()));
+                    let mutating = name.ends_with(".__init__") || name.ends_with("__set");
+                    params.push((pname, if mutating { Ty::MutRef(this) } else { Ty::Ref(this) }));
                     defaults.push(None);
                 } else {
                     if *self.peek() != Tok::Colon {
@@ -417,7 +437,35 @@ impl Parser {
             None
         };
         let body = self.block()?;
-        Ok(Func { name, params, defaults, ret, body, line })
+        Ok(Func { name, params, defaults, decorators: decos, ret, body, line })
+    }
+
+    /// `@name` lines before a def or class. Known: dataclass, staticmethod, classmethod, property,
+    /// and `@prop.setter`.
+    fn decorators(&mut self) -> R<Vec<String>> {
+        let mut out = Vec::new();
+        while *self.peek() == Tok::At {
+            let line = self.line();
+            self.next();
+            let Tok::Ident(first) = self.next().tok else {
+                return Err(format!("line {line}: expected a decorator name after '@'"));
+            };
+            let deco = if *self.peek() == Tok::Dot {
+                self.next();
+                match self.next().tok {
+                    Tok::Ident(m) if m == "setter" => format!("setter:{first}"),
+                    _ => return Err(format!("line {line}: the only dotted decorator is @name.setter")),
+                }
+            } else {
+                match first.as_str() {
+                    "dataclass" | "staticmethod" | "classmethod" | "property" => first,
+                    other => return Err(format!("line {line}: unknown decorator @{other}")),
+                }
+            };
+            self.expect(Tok::Newline, "a new line after the decorator")?;
+            out.push(deco);
+        }
+        Ok(out)
     }
 
     /// class Name:            fields (`x: f64`) and methods
@@ -454,7 +502,17 @@ impl Parser {
                     self.next();
                     self.end_of_stmt()?;
                 }
-                Tok::Def => funcs.push(self.funcdef(Some(&name))?),
+                Tok::Def => funcs.push(self.funcdef(Some(&name), Vec::new())?),
+                Tok::At => {
+                    let decos = self.decorators()?;
+                    if *self.peek() != Tok::Def {
+                        return Err(format!("line {iline}: a decorator must be followed by a method"));
+                    }
+                    if is_enum && decos.iter().any(|d| d == "dataclass") {
+                        return Err(format!("line {iline}: @dataclass is for classes, not enums"));
+                    }
+                    funcs.push(self.funcdef(Some(&name), decos)?);
+                }
                 Tok::Ident(item) if *self.peek_at(1) == Tok::Colon => {
                     self.next();
                     self.next();
@@ -782,6 +840,18 @@ impl Parser {
             }
             _ => {
                 let e = self.expr()?;
+                if *self.peek() == Tok::Colon {
+                    if let Expr::Field(obj, field, _) = &e {
+                        if matches!(&**obj, Expr::Var(n, _) if n == "self") {
+                            self.next();
+                            let ty = self.type_name()?;
+                            self.expect(Tok::Assign, "'=' (a field needs a value)")?;
+                            let value = self.expr()?;
+                            self.end_of_stmt()?;
+                            return Ok(Stmt::FieldInit(field.clone(), ty, value, line));
+                        }
+                    }
+                }
                 let op = aug_op(self.peek());
                 if *self.peek() != Tok::Assign && op.is_none() {
                     self.end_of_stmt()?;

@@ -1,0 +1,9 @@
+# expect: the property 'v' is read-only (it has no setter)
+class C:
+    def __init__(self):
+        self.n = 1
+    @property
+    def v(self) -> i64:
+        return self.n
+c = C()
+c.v = 5

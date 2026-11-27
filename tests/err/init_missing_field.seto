@@ -1,0 +1,7 @@
+# expect: field 'b' is not assigned at the top level of C.__init__
+class C:
+    a: i64
+    b: i64
+    def __init__(self, a: i64):
+        self.a = a
+c = C(1)

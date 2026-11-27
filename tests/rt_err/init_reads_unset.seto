@@ -1,0 +1,6 @@
+# expect: field 'name' is read before __init__ assigned it
+class C:
+    def __init__(self, n: i64):
+        self.size = len(self.name)
+        self.name = "x" + "y"
+c = C(1)

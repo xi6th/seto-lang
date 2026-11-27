@@ -1,0 +1,4 @@
+# expect: only @dataclass can decorate a class
+@staticmethod
+class C:
+    x: i64

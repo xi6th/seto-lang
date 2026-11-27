@@ -1,0 +1,6 @@
+# expect: a @property takes only self and must return a value
+class C:
+    n: i64
+    @property
+    def v(self, k: i64) -> i64:
+        return 1

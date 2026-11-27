@@ -55,6 +55,7 @@ pub enum Tok {
     RBracket,
     Comma,
     Dot,
+    At,
     Colon,
     Assign,
     Eq,
@@ -274,6 +275,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         }
                         (',', _) => (Tok::Comma, 1),
                         ('.', _) => (Tok::Dot, 1),
+                        ('@', _) => (Tok::At, 1),
                         (':', _) => (Tok::Colon, 1),
                         ('(', _) => {
                             paren += 1;

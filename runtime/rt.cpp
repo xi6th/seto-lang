@@ -443,6 +443,9 @@ Object *rt_obj_from_rev(const Desc *d, long variant, long n, const long *rev) {
     return o;
 }
 
+// An instance with every field zeroed (null), to be filled in by __init__.
+Object *rt_obj_new(const Desc *d, long variant, long n) { return obj_alloc(d, variant, n); }
+
 Object *rt_obj_clone(Object *o) { return obj_clone(o); }
 long rt_obj_eq(Object *a, Object *b) { return obj_eq(a, b); }
 

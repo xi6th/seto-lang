@@ -1,0 +1,6 @@
+# expect: has no @property getter
+class C:
+    n: i64
+    @v.setter
+    def v(self, x: i64):
+        pass

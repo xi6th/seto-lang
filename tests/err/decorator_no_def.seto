@@ -1,0 +1,5 @@
+# expect: a decorator must be followed by a method
+class C:
+    x: i64
+    @property
+    y: i64

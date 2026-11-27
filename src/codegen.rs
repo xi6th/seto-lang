@@ -86,6 +86,7 @@ struct Cur {
     sym: String,
     ret: Option<Ty>,
     is_main: bool,
+    cls: Option<String>, // inside a @classmethod: the class that `cls` stands for
 }
 
 pub struct Gen {
@@ -99,6 +100,8 @@ pub struct Gen {
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
     types: HashMap<String, TypeDef>,   // classes and enums
+    prop_getters: HashSet<String>,     // "Type.name" of every @property
+    prop_setters: HashSet<String>,     // "Type.name" of every @name.setter
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
@@ -190,7 +193,9 @@ impl Gen {
             loop_borrows: Vec::new(),
             sigs: HashMap::new(),
             types: HashMap::new(),
-            cur: Cur { sym: String::new(), ret: None, is_main: true },
+            prop_getters: HashSet::new(),
+            prop_setters: HashSet::new(),
+            cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None },
             labels: 0,
             depth: 0,
             nslots: 0,
@@ -260,10 +265,13 @@ impl Gen {
             );
         }
 
+        self.register_methods(&prog.funcs)?;
+        self.infer_init_fields(&prog.funcs)?;
+
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], defaults: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        let main = Func { name: "main".into(), params: vec![], defaults: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
         for f in &prog.funcs {
             text.push_str(&self.function(f)?);
@@ -329,7 +337,12 @@ impl Gen {
         self.temps.clear();
         self.back.clear();
         self.brk.clear();
-        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main };
+        let cls = f
+            .decorators
+            .iter()
+            .any(|d| d == "classmethod")
+            .then(|| f.name.split('.').next().unwrap_or("").to_string());
+        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main, cls };
 
         for (name, ty) in &f.params {
             let (kind, inner) = split_ref(ty);
@@ -786,6 +799,12 @@ impl Gen {
                 self.call("rt_list_set");
                 self.flush_temps(false);
             }
+            Stmt::FieldInit(name, ty, val, line) => {
+                self.check_type(ty, *line)?;
+                let this = Expr::Var("self".to_string(), *line);
+                self.field_assign(&this, name, val, *line)?;
+                self.flush_temps(false);
+            }
             Stmt::FieldAssign(obj, name, val, line) => {
                 self.field_assign(obj, name, val, *line)?;
                 self.flush_temps(false);
@@ -1153,7 +1172,8 @@ impl Gen {
             return self.convert(name, args, line).map(Some);
         }
         if self.is_type_name(name) {
-            return self.construct_struct(name, args, line).map(Some);
+            let tn = self.type_name_of(name);
+            return self.construct_struct(&tn, args, line).map(Some);
         }
         let sig = self.lookup(name, line)?;
         let refs: Vec<&Expr> = args.iter().collect();
@@ -1299,6 +1319,7 @@ impl Gen {
         // Type-qualified: Point.origin(), Shape.Circle(2.0)
         if let Expr::Var(tn, _) = recv {
             if self.is_type_name(tn) {
+                let tn = &self.type_name_of(tn);
                 let key = format!("{tn}.{name}");
                 if let Some(sig) = self.sigs.get(&key).cloned() {
                     let refs: Vec<&Expr> = args.iter().collect();

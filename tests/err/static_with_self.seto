@@ -1,0 +1,6 @@
+# expect: a @staticmethod has no 'self'
+class C:
+    n: i64
+    @staticmethod
+    def f(self) -> i64:
+        return 1

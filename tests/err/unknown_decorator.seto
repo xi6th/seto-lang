@@ -1,0 +1,5 @@
+# expect: unknown decorator @memoize
+class C:
+    @memoize
+    def f(self) -> i64:
+        return 1
