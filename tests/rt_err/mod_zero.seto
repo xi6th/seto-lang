@@ -1,0 +1,4 @@
+# expect: integer division or modulo by zero
+a = 9
+z = 0
+print(a % z)

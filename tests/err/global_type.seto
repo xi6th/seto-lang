@@ -1,4 +1,4 @@
-# expect: 'v' is Int, cannot assign Str
+# expect: 'v' is i64, cannot assign str
 v = 1
 def f():
     global v

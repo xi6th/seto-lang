@@ -1,0 +1,3 @@
+# expect: '+' needs both sides to have the same type, found i64 and f64
+x = 1
+print(x + 2.5)

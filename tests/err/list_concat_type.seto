@@ -1,2 +1,2 @@
-# expect: Add needs two numbers
+# expect: list items must all have one type: found f64 after i64
 print([1] + [1.5])

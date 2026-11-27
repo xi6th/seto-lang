@@ -35,12 +35,12 @@ print(total)
 for ch in "hey":
     print(ch)
 
-# (unlike Python) a list of floats converts its Int items: [1, 2.5] is [1.0, 2.5]
+# no implicit conversions: every item of a list[float] is written as a float
 floats = [1.0, 2.5, 3.0]
 print(floats)
-fl: list[float] = [1, 2]
+fl: list[float] = [1.0, 2.0]
 print(fl)
-print(fl[0] / 2)
+print(fl[0] / 2.0)
 
 grid = [[1, 2, 3], [4, 5, 6]]
 print(grid)

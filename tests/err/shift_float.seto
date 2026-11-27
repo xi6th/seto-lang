@@ -1,0 +1,2 @@
+# expect: '<<' needs both sides
+print(1 << 2.0)

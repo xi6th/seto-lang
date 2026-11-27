@@ -1,0 +1,3 @@
+# expect: integer overflow
+a: i64 = 9223372036854775807
+print(a * 2)

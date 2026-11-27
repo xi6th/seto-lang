@@ -1,0 +1,4 @@
+# expect: integer overflow
+a: u8 = 3
+b: u8 = 4
+print(a - b)

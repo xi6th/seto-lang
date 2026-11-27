@@ -1,0 +1,77 @@
+# Rust-style numbers: sized integers, truncating division, no implicit conversions
+a: i32 = -7
+b: i32 = 2
+print(a // b)
+print(a % b)
+print(-7 // 2)
+print(7 // -2)
+print(-7 % 3)
+print(7 % -3)
+
+x = 5                          # i64 by default
+print(x // 2)
+print(f64(x) / 2.0)
+y: u8 = 200
+print(y + 55)                  # the literal takes the type of y
+w: u8 = 1 + 2 * 3              # so does a whole constant expression
+print(w)
+print(0xFF + 1)
+print(0b1010 | 0o7)
+print(1_000_000 // 1_000)
+
+print(6 & 3)
+print(6 | 3)
+print(6 ^ 3)
+print(~5)
+print(1 << 10)
+print(-16 >> 2)
+u: u8 = 0xF0
+print(u >> 4)
+print(~u)
+print(u << 1)                  # bits shifted out are dropped, not an overflow
+big: u64 = 18446744073709551615
+print(big)
+print(big // 2)
+print(big > 5)
+print(f64(big))
+print(str(big) + "!")
+lo: i8 = -128
+print(lo)
+print(lo // 2)
+
+print(i32(3.99))
+print(i32(-3.99))
+print(u8(300))                 # integer casts wrap, like Rust's `as`
+print(i8(200))
+print(u8(-1))
+print(u8(1e10))                # float casts saturate
+print(i64(-1e30))
+n: f64 = 0.0
+print(i32(n / n))              # NaN casts to 0
+print(f64(True) + 0.5)
+
+print(1.0)
+print(0.1 + 0.2)
+print(1e16)
+print(1.5e-7)
+print(100000.0)
+print(-0.0)
+print(1.0 / 0.0)
+print(-1.0 / 0.0)
+print(n / n)
+print(7.5 % 2.0)
+print(-7.5 % 2.0)
+print(n / n == n / n)
+print(2.5 < 3.5)
+total = 0.0
+for i in range(1, 6):
+    total += 1.0 / f64(i)
+print(total)
+
+def mix(p: u16, q: u16) -> u16:
+    return p * 2 + q
+print(mix(100, 5))
+for k in range(250, 255):
+    print(u8(k) + 1)
+for k in range(3, 0, -1):
+    print(k)

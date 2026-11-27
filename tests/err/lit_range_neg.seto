@@ -1,0 +1,2 @@
+# expect: does not fit in i8
+x: i8 = -129

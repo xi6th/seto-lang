@@ -1,2 +1,2 @@
-# expect: Add needs two numbers, found Str and Int (to join text and a number, use str(n))
+# expect: '+' needs both sides to have the same type, found str and i64
 print("a" + 1)

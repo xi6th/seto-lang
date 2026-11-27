@@ -2,7 +2,7 @@
 //! Every expression leaves its result in rax. Each function has its own locals
 //! at [rbp - 8*(slot+1)]; arguments arrive in rdi, rsi, rdx, rcx, r8, r9.
 
-use crate::parser::{Expr, Func, Op, Program, Stmt, Ty};
+use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
@@ -21,12 +21,17 @@ struct Builtin {
 }
 
 const BUILTINS: &[Builtin] = &[
-    Builtin { name: "tcp_open", sym: "rt_tcp_open", params: &[Ty::Str, Ty::Int], ret: Some(Ty::Bool) },
-    Builtin { name: "sleep_ms", sym: "rt_sleep_ms", params: &[Ty::Int], ret: None },
+    Builtin { name: "tcp_open", sym: "rt_tcp_open", params: &[Ty::Str, Ty::INT], ret: Some(Ty::Bool) },
+    Builtin { name: "sleep_ms", sym: "rt_sleep_ms", params: &[Ty::INT], ret: None },
 ];
 
 /// Built-ins that accept several argument types; handled in `convert`.
-const CONVERSIONS: [&str; 4] = ["int", "float", "str", "len"];
+const CONVERSIONS: [&str; 4] = ["float", "f64", "str", "len"];
+
+/// `len`, `str`, `f64(x)` and the integer casts `i32(x)`, `u8(x)`, `int(x)` and so on.
+fn is_conversion(name: &str) -> bool {
+    CONVERSIONS.contains(&name) || IntTy::from_name(name).is_some()
+}
 
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
@@ -45,6 +50,9 @@ pub struct Gen {
     global_decl: HashSet<String>,    // names declared `global` in the current function
     loops: Vec<(String, String)>,    // (continue label, break label) of enclosing loops
     sigs: HashMap<String, Sig>,
+    checked: bool,       // overflow checks on (debug, the default) or wrapping arithmetic (--release)
+    ovf_used: bool,      // the current function jumps to its overflow stub
+    ovf_msg: Option<usize>,
     cur: Cur,
     labels: usize,
     depth: usize, // 8-byte temporaries currently pushed (for 16-byte call alignment)
@@ -64,8 +72,11 @@ fn always_returns(stmts: &[Stmt]) -> bool {
 }
 
 impl Gen {
-    pub fn new() -> Self {
+    pub fn new(checked: bool) -> Self {
         Gen {
+            checked,
+            ovf_used: false,
+            ovf_msg: None,
             body: String::new(),
             strings: Vec::new(),
             vars: HashMap::new(),
@@ -82,7 +93,7 @@ impl Gen {
     pub fn compile(mut self, prog: &Program) -> R<String> {
         // Pass 1: collect signatures so functions can be called before they are defined.
         for f in &prog.funcs {
-            if f.name == "print" || CONVERSIONS.contains(&f.name.as_str()) || BUILTINS.iter().any(|b| b.name == f.name) {
+            if f.name == "print" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             if self.sigs.contains_key(&f.name) {
@@ -151,6 +162,7 @@ impl Gen {
         self.depth = 0;
         self.global_decl.clear();
         self.loops.clear();
+        self.ovf_used = false;
         self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main };
 
         for (name, ty) in &f.params {
@@ -194,6 +206,18 @@ impl Gen {
             out.push_str("    #GLOBALS#\n    xor eax, eax\n");
         }
         out.push_str("    leave\n    ret\n");
+        if self.ovf_used {
+            // Reached by a jump from anywhere in the function, so the stack alignment is unknown.
+            let msg = match self.ovf_msg {
+                Some(m) => m,
+                None => {
+                    let m = self.str_lit("integer overflow");
+                    self.ovf_msg = Some(m);
+                    m
+                }
+            };
+            let _ = writeln!(out, ".Lovf_{sym}:\n    and rsp, -16\n    lea rdi, [rip + .LC{msg}]\n    call rt_die");
+        }
         Ok(out)
     }
 
@@ -230,17 +254,9 @@ impl Gen {
         self.strings.len() - 1
     }
 
-    /// Make the value in rax usable as `want`: identical types pass, an Int widens to a Float.
+    /// Types must match exactly: there are no implicit conversions.
     fn coerce(&mut self, got: &Ty, want: &Ty) -> bool {
-        if got == want {
-            return true;
-        }
-        if *got == Ty::Int && *want == Ty::Float {
-            self.emit("cvtsi2sd xmm0, rax");
-            self.emit("movq rax, xmm0");
-            return true;
-        }
-        false
+        got == want
     }
 
     fn release_rax(&mut self) {
@@ -254,7 +270,7 @@ impl Gen {
 
     /// Hidden compiler-made local (loop counters); the `$` keeps it clear of user names.
     fn hidden(&mut self, tag: String) -> usize {
-        self.hidden_ty(tag, Ty::Int)
+        self.hidden_ty(tag, Ty::INT)
     }
 
     fn hidden_ty(&mut self, tag: String, ty: Ty) -> usize {
@@ -277,7 +293,7 @@ impl Gen {
     /// Store rax into variable `name` of type `got`, declaring it on first assignment.
     /// Top-level variables are globals; in functions they are locals unless declared `global`.
     fn store_var(&mut self, name: &str, mut got: Ty, line: usize) -> R<()> {
-        let mismatch = |want: &Ty, got: &Ty| format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}");
+        let mismatch = |want: &Ty, got: &Ty| format!("line {line}: '{name}' is {want}, cannot assign {got}");
         let loc = if let Some((slot, want)) = self.vars.get(name).cloned() {
             if !self.coerce(&got, &want) {
                 return Err(mismatch(&want, &got));
@@ -353,14 +369,14 @@ impl Gen {
             Stmt::AnnAssign(name, ty, e, line) => {
                 let got = self.expr_hint(e, Some(ty))?;
                 if !self.coerce(&got, ty) {
-                    return Err(format!("line {line}: '{name}' is declared {ty:?}, cannot assign {got:?}"));
+                    return Err(format!("line {line}: '{name}' is declared {ty}, cannot assign {got}"));
                 }
                 self.store_var(name, ty.clone(), *line)?;
             }
             Stmt::IndexAssign(obj, idx, val, line) => {
                 let ot = self.expr(obj)?;
                 let Ty::List(elem) = &ot else {
-                    return Err(format!("line {line}: only list items can be assigned to; {ot:?} values are read-only"));
+                    return Err(format!("line {line}: only list items can be assigned to; {ot} values are read-only"));
                 };
                 self.emit("push rax");
                 self.depth += 1;
@@ -369,7 +385,7 @@ impl Gen {
                 self.depth += 1;
                 let got = self.expr_hint(val, Some(elem))?;
                 if !self.coerce(&got, elem) {
-                    return Err(format!("line {line}: this list holds {elem:?}, cannot store {got:?}"));
+                    return Err(format!("line {line}: this list holds {elem}, cannot store {got}"));
                 }
                 self.emit("mov rdx, rax");
                 self.emit("pop rsi");
@@ -384,7 +400,7 @@ impl Gen {
                 let elem = match &it_ty {
                     Ty::List(t) => (**t).clone(),
                     Ty::Str => Ty::Str,
-                    other => return Err(format!("line {line}: cannot loop over a {other:?}")),
+                    other => return Err(format!("line {line}: cannot loop over a {other}")),
                 };
                 // The loop keeps its own reference to the iterable in a hidden slot (freed with the
                 // function's other locals), plus a hidden index.
@@ -444,13 +460,19 @@ impl Gen {
             }
             Stmt::ForRange(name, start, stop, step, body, line) => {
                 let id = self.label();
-                let bounds_err = format!("line {line}: range bounds must be Ints");
-                if self.expr(start)? != Ty::Int {
+                let bounds_err = format!("line {line}: range bounds must be integers of the same type");
+                // An untyped literal bound takes the type of the other bound.
+                let start_hint = if is_literal_expr(start) && !is_literal_expr(stop) {
+                    Some(self.type_of(stop)?)
+                } else {
+                    None
+                };
+                let Ty::Int(ity) = self.expr_hint(start, start_hint.as_ref())? else {
                     return Err(bounds_err);
-                }
+                };
                 let ctr = self.hidden(format!("$ctr{id}"));
                 self.emit(&format!("mov {}, rax", Self::slot_addr(ctr)));
-                if self.expr(stop)? != Ty::Int {
+                if self.expr_hint(stop, Some(&Ty::Int(ity)))? != Ty::Int(ity) {
                     return Err(bounds_err);
                 }
                 let lim = self.hidden(format!("$lim{id}"));
@@ -458,8 +480,14 @@ impl Gen {
                 self.place(&format!(".Ltop{id}"));
                 self.emit(&format!("mov rax, {}", Self::slot_addr(ctr)));
                 self.emit(&format!("cmp rax, {}", Self::slot_addr(lim)));
-                self.emit(&format!("{} .Lend{id}", if *step > 0 { "jge" } else { "jle" }));
-                self.store_var(name, Ty::Int, *line)?;
+                let exit = match (*step > 0, ity.signed()) {
+                    (true, true) => "jge",
+                    (false, true) => "jle",
+                    (true, false) => "jae",
+                    (false, false) => "jbe",
+                };
+                self.emit(&format!("{exit} .Lend{id}"));
+                self.store_var(name, Ty::Int(ity), *line)?;
                 self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
                 for s in body {
                     self.stmt(s)?;
@@ -479,10 +507,10 @@ impl Gen {
                     (Some(want), Some(e)) => {
                         let got = self.expr_hint(e, Some(&want))?;
                         if !self.coerce(&got, &want) {
-                            return Err(format!("line {line}: function returns {want:?}, found {got:?}"));
+                            return Err(format!("line {line}: function returns {want}, found {got}"));
                         }
                     }
-                    (Some(want), None) => return Err(format!("line {line}: return needs a {want:?} value")),
+                    (Some(want), None) => return Err(format!("line {line}: return needs a {want} value")),
                     (None, Some(_)) => return Err(format!("line {line}: this function returns nothing; add '-> type'")),
                     (None, None) => {}
                 }
@@ -526,7 +554,7 @@ impl Gen {
     fn cond(&mut self, e: &Expr, what: &str, line: usize) -> R<()> {
         let t = self.expr(e)?;
         if t != Ty::Bool {
-            return Err(format!("line {line}: '{what}' condition must be Bool, found {t:?}"));
+            return Err(format!("line {line}: '{what}' condition must be Bool, found {t}"));
         }
         Ok(())
     }
@@ -541,7 +569,8 @@ impl Gen {
                 let t = self.expr(&args[0])?;
                 self.emit("mov rdi, rax");
                 self.call(match t {
-                    Ty::Int => "rt_print_int",
+                    Ty::Int(t) if t.signed() => "rt_print_int",
+                    Ty::Int(_) => "rt_print_uint",
                     Ty::Str => "rt_print_str",
                     Ty::Float => "rt_print_float",
                     Ty::Bool => "rt_print_bool",
@@ -583,32 +612,48 @@ impl Gen {
     }
 
     /// int(x), float(x), str(x): the result type is fixed, the accepted argument types are not.
+    /// Casts and conversions: `i32(x)`, `u8(x)`, `int(x)`, `f64(x)`, `str(x)`, and `len(x)`.
+    /// Integer casts truncate like Rust's `as`; float to integer saturates (NaN gives 0).
     fn convert(&mut self, name: &str, args: &[Expr], line: usize) -> R<Ty> {
         if args.len() != 1 {
             return Err(format!("line {line}: {name} takes 1 argument, got {}", args.len()));
         }
         let t = self.expr(&args[0])?;
-        let (out, call): (Ty, Option<&str>) = match (name, t.clone()) {
-            ("int", Ty::Int | Ty::Bool) | ("float", Ty::Float) | ("str", Ty::Str) => (self.conv_result(name), None),
-            ("len", Ty::Str) => (Ty::Int, Some("rt_str_len")),
-            ("len", Ty::List(_)) => (Ty::Int, Some("rt_list_len")),
-            ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
-            ("int", Ty::Float) => {
-                self.emit("movq xmm0, rax");
-                self.emit("cvttsd2si rax, xmm0");
-                (Ty::Int, None)
+        let cannot = || format!("line {line}: cannot convert a {t} with {name}()");
+        if let Some(to) = IntTy::from_name(name) {
+            match &t {
+                Ty::Int(_) | Ty::Bool => self.canon(to), // truncate or re-extend into the target type
+                Ty::Float => {
+                    self.emit("mov rdi, rax");
+                    self.emit(&format!("mov rsi, {}", to.bits()));
+                    self.emit(&format!("mov rdx, {}", i32::from(to.signed())));
+                    self.call("rt_f2i");
+                }
+                Ty::Str if name == "int" => {
+                    self.emit("mov rdi, rax");
+                    self.call("rt_str_to_int");
+                }
+                _ => return Err(cannot()),
             }
-            ("float", Ty::Int | Ty::Bool) => {
+            return Ok(Ty::Int(to));
+        }
+        let (out, call): (Ty, Option<&str>) = match (name, &t) {
+            ("float" | "f64", Ty::Float) | ("str", Ty::Str) => (t.clone(), None),
+            ("float" | "f64", Ty::Int(IntTy::U64)) => (Ty::Float, Some("rt_u64_to_f64")),
+            ("float" | "f64", Ty::Int(_) | Ty::Bool) => {
                 self.emit("cvtsi2sd xmm0, rax");
                 self.emit("movq rax, xmm0");
                 (Ty::Float, None)
             }
-            ("int", Ty::Str) => (Ty::Int, Some("rt_str_to_int")),
-            ("float", Ty::Str) => (Ty::Float, Some("rt_str_to_float")),
-            ("str", Ty::Int) => (Ty::Str, Some("rt_str_from_int")),
+            ("float" | "f64", Ty::Str) => (Ty::Float, Some("rt_str_to_float")),
+            ("len", Ty::Str) => (Ty::INT, Some("rt_str_len")),
+            ("len", Ty::List(_)) => (Ty::INT, Some("rt_list_len")),
+            ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
+            ("str", Ty::Int(it)) if it.signed() => (Ty::Str, Some("rt_str_from_int")),
+            ("str", Ty::Int(_)) => (Ty::Str, Some("rt_str_from_uint")),
             ("str", Ty::Float) => (Ty::Str, Some("rt_str_from_float")),
             ("str", Ty::Bool) => (Ty::Str, Some("rt_str_from_bool")),
-            _ => return Err(format!("line {line}: cannot convert {t:?} with {name}()")),
+            _ => return Err(cannot()),
         };
         if let Some(sym) = call {
             self.emit("mov rdi, rax");
@@ -617,17 +662,8 @@ impl Gen {
         Ok(out)
     }
 
-    fn conv_result(&self, name: &str) -> Ty {
-        match name {
-            "int" => Ty::Int,
-            "float" => Ty::Float,
-            "len" => Ty::Int,
-            _ => Ty::Str,
-        }
-    }
-
     fn call_named(&mut self, name: &str, args: &[Expr], line: usize) -> R<Option<Ty>> {
-        if CONVERSIONS.contains(&name) {
+        if is_conversion(name) {
             return self.convert(name, args, line).map(Some);
         }
         let sig = self.lookup(name, line)?;
@@ -637,7 +673,7 @@ impl Gen {
         for (a, want) in args.iter().zip(&sig.params) {
             let got = self.expr_hint(a, Some(want))?;
             if !self.coerce(&got, want) {
-                return Err(format!("line {line}: {name} expects {want:?}, got {got:?}"));
+                return Err(format!("line {line}: {name} expects {want}, got {got}"));
             }
             self.emit("push rax");
             self.depth += 1;
@@ -679,7 +715,7 @@ impl Gen {
                         None => elem_ty = Some(got),
                         Some(want) => {
                             if !self.coerce(&got, want) {
-                                return Err(format!("line {line}: list items must all have one type: found {got:?} after {want:?}"));
+                                return Err(format!("line {line}: list items must all have one type: found {got} after {want}"));
                             }
                         }
                     }
@@ -715,16 +751,13 @@ impl Gen {
                         self.call("rt_list_get");
                         Ok(*elem)
                     }
-                    other => Err(format!("line {line}: a {other:?} cannot be indexed")),
+                    other => Err(format!("line {line}: a {other} cannot be indexed")),
                 }
             }
             Expr::Method(recv, name, args, line) => {
                 self.method(recv, name, args, *line)?.ok_or(format!("line {line}: '{name}' returns nothing"))
             }
-            Expr::Int(n) => {
-                self.emit(&format!("mov rax, {n}"));
-                Ok(Ty::Int)
-            }
+            Expr::Int(n) => self.int_literal(*n, hint, 0),
             Expr::Float(x) => {
                 self.emit(&format!("mov rax, {}", x.to_bits() as i64));
                 Ok(Ty::Float)
@@ -748,16 +781,30 @@ impl Gen {
                 self.emit("xor rax, 1");
                 Ok(Ty::Bool)
             }
-            Expr::Neg(inner, line) => match self.expr(inner)? {
-                Ty::Int => {
-                    self.emit("neg rax");
-                    Ok(Ty::Int)
+            Expr::Neg(inner, line) => {
+                if let Expr::Int(n) = &**inner {
+                    return self.int_literal(-*n, hint, *line); // so that -128 fits an i8
                 }
-                Ty::Float => {
-                    self.emit("btc rax, 63"); // flip the sign bit, so -0.0 stays distinct from 0.0
-                    Ok(Ty::Float)
+                match self.expr_hint(inner, hint)? {
+                    Ty::Int(t) if t.signed() => {
+                        self.emit("neg rax");
+                        self.finish_int(t, "o");
+                        Ok(Ty::Int(t))
+                    }
+                    Ty::Float => {
+                        self.emit("btc rax, 63"); // flip the sign bit, so -0.0 stays distinct from 0.0
+                        Ok(Ty::Float)
+                    }
+                    t => Err(format!("line {line}: unary '-' needs a signed number, found {t}")),
                 }
-                t => Err(format!("line {line}: unary '-' needs a number, found {t:?}")),
+            }
+            Expr::Compl(inner, line) => match self.expr_hint(inner, hint)? {
+                Ty::Int(t) => {
+                    self.emit("not rax");
+                    self.canon(t);
+                    Ok(Ty::Int(t))
+                }
+                t => Err(format!("line {line}: '~' needs an integer, found {t}")),
             },
             Expr::Logic(is_and, l, r, line) => {
                 let id = self.label();
@@ -774,10 +821,26 @@ impl Gen {
                 Ok(Ty::Bool)
             }
             Expr::Bin(op, l, r, line) => {
-                let lt = self.expr(l)?;
+                let shift = matches!(op, Op::Shl | Op::Shr);
+                let membership = matches!(op, Op::In | Op::NotIn);
+                let comparison = matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Gt | Op::Le | Op::Ge);
+                // The result type of arithmetic is the operand type, so the expected type flows in.
+                let lhint = if comparison || membership { None } else { hint.cloned() };
+                // An untyped literal on the left takes its type from the right operand.
+                let lt = if !shift && is_literal_expr(l) && !is_literal_expr(r) {
+                    let rty = self.type_of(r)?;
+                    let want = match (&rty, membership) {
+                        (Ty::List(e), true) => (**e).clone(),
+                        _ => rty,
+                    };
+                    self.expr_hint(l, Some(&want))?
+                } else {
+                    self.expr_hint(l, lhint.as_ref())?
+                };
                 self.emit("push rax");
                 self.depth += 1;
-                let rt = self.expr(r)?;
+                let rhint = if shift || membership { None } else { Some(lt.clone()) };
+                let rt = self.expr_hint(r, rhint.as_ref())?;
                 self.emit("mov rcx, rax");
                 self.emit("pop rax");
                 self.depth -= 1;
@@ -811,6 +874,19 @@ impl Gen {
         }
     }
 
+    /// An integer literal takes the integer type the context expects (default i64) and must fit it.
+    fn int_literal(&mut self, n: i128, hint: Option<&Ty>, line: usize) -> R<Ty> {
+        let ty = match hint {
+            Some(Ty::Int(t)) => *t,
+            _ => IntTy::I64,
+        };
+        if n < ty.min() || n > ty.max() {
+            return Err(format!("line {line}: the literal {n} does not fit in {}", ty.name()));
+        }
+        self.emit(&format!("mov rax, {}", n as i64));
+        Ok(Ty::Int(ty))
+    }
+
     /// The type of `e` without keeping any code: compile it, then roll the output back.
     fn type_of(&mut self, e: &Expr) -> R<Ty> {
         let (len, depth) = (self.body.len(), self.depth);
@@ -823,8 +899,8 @@ impl Gen {
     /// Evaluate `e` into rax and require an Int (`what` names the role in the error).
     fn int_operand(&mut self, e: &Expr, what: &str, line: usize) -> R<()> {
         match self.expr(e)? {
-            Ty::Int => Ok(()),
-            t => Err(format!("line {line}: a {what} must be an Int, found {t:?}")),
+            Ty::Int(_) => Ok(()),
+            t => Err(format!("line {line}: a {what} must be an integer, found {t}")),
         }
     }
 
@@ -844,7 +920,7 @@ impl Gen {
                 self.depth += 1;
                 let got = self.expr_hint(&args[0], Some(elem))?;
                 if !self.coerce(&got, elem) {
-                    return Err(format!("line {line}: this list holds {elem:?}, cannot append {got:?}"));
+                    return Err(format!("line {line}: this list holds {elem}, cannot append {got}"));
                 }
                 self.emit("mov rsi, rax");
                 self.emit("pop rdi");
@@ -860,7 +936,7 @@ impl Gen {
                 self.call("rt_list_pop");
                 Ok(Some((**elem).clone()))
             }
-            _ => Err(format!("line {line}: {rt:?} has no method '{name}'")),
+            _ => Err(format!("line {line}: {rt} has no method '{name}'")),
         }
     }
 
@@ -868,8 +944,8 @@ impl Gen {
     fn slice_bound(&mut self, e: Option<&Expr>, default: &str, line: usize) -> R<()> {
         match e {
             Some(e) => {
-                if self.expr(e)? != Ty::Int {
-                    return Err(format!("line {line}: slice bounds must be Ints"));
+                if !matches!(self.expr(e)?, Ty::Int(_)) {
+                    return Err(format!("line {line}: slice bounds must be integers"));
                 }
             }
             None => self.emit(&format!("mov rax, {default}")),
@@ -878,8 +954,8 @@ impl Gen {
     }
 
     fn binop(&mut self, op: Op, lt: Ty, rt: Ty, line: usize) -> R<Ty> {
-        let numeric = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
         let equality = matches!(op, Op::Eq | Op::Ne);
+        let membership = matches!(op, Op::In | Op::NotIn);
         let negate = matches!(op, Op::Ne | Op::NotIn);
         // Operations on heap values: lhs is in rax, rhs in rcx; the runtime consumes both.
         let (sym, result) = match (&lt, &rt, op) {
@@ -893,7 +969,7 @@ impl Gen {
         };
         if !sym.is_empty() {
             // `in` takes the container first.
-            let (first, second) = if matches!(op, Op::In | Op::NotIn) { ("rcx", "rax") } else { ("rax", "rcx") };
+            let (first, second) = if membership { ("rcx", "rax") } else { ("rax", "rcx") };
             self.emit(&format!("mov rdi, {first}"));
             self.emit(&format!("mov rsi, {second}"));
             self.call(sym);
@@ -902,34 +978,36 @@ impl Gen {
             }
             return Ok(result);
         }
+        let sym_of = op_symbol(op);
         match (&lt, &rt) {
-            (Ty::Bool, Ty::Bool) if equality => return Ok(self.int_compare(op)),
-            (l, r) if numeric(l) && numeric(r) && !matches!(op, Op::In | Op::NotIn) => {}
-            _ if matches!(op, Op::In | Op::NotIn) => {
-                return Err(format!("line {line}: 'in' cannot look for a {lt:?} in a {rt:?}"));
+            _ if membership => Err(format!("line {line}: 'in' cannot look for a {lt} in a {rt}")),
+            (Ty::Bool, Ty::Bool) if equality => Ok(self.int_compare(op, false)),
+            (Ty::Int(a), Ty::Int(_)) if matches!(op, Op::Shl | Op::Shr) => Ok(self.int_op(op, *a)),
+            (Ty::Int(_), Ty::Int(_)) if op == Op::TrueDiv => {
+                Err(format!("line {line}: '/' is for floats; use // for integer division"))
             }
-            _ if equality => {
-                return Err(format!("line {line}: == and != need two values of the same type, found {lt:?} and {rt:?}"));
-            }
-            _ => {
-                let hint = if op == Op::Add { " (to join text and a number, use str(n))" } else { "" };
-                return Err(format!("line {line}: {op:?} needs two numbers, found {lt:?} and {rt:?}{hint}"));
-            }
+            (Ty::Int(a), Ty::Int(b)) if a == b => Ok(self.int_op(op, *a)),
+            (Ty::Float, Ty::Float) => self.float_op(op, line),
+            _ if lt == rt => Err(format!("line {line}: '{sym_of}' does not work on {lt} values")),
+            _ => Err(format!(
+                "line {line}: '{sym_of}' needs both sides to have the same type, found {lt} and {rt} \
+                 (there are no implicit conversions: convert one side, e.g. f64(x) or i32(x))"
+            )),
         }
-        if lt == Ty::Int && rt == Ty::Int && op != Op::TrueDiv {
-            return Ok(self.int_op(op));
-        }
-        self.float_op(op, lt, rt)
     }
 
-    fn int_compare(&mut self, op: Op) -> Ty {
-        let cc = match op {
-            Op::Eq => "e",
-            Op::Ne => "ne",
-            Op::Lt => "l",
-            Op::Gt => "g",
-            Op::Le => "le",
-            _ => "ge",
+    fn int_compare(&mut self, op: Op, signed: bool) -> Ty {
+        let cc = match (op, signed) {
+            (Op::Eq, _) => "e",
+            (Op::Ne, _) => "ne",
+            (Op::Lt, true) => "l",
+            (Op::Gt, true) => "g",
+            (Op::Le, true) => "le",
+            (Op::Ge, true) => "ge",
+            (Op::Lt, false) => "b",
+            (Op::Gt, false) => "a",
+            (Op::Le, false) => "be",
+            _ => "ae",
         };
         self.emit("cmp rax, rcx");
         self.emit(&format!("set{cc} al"));
@@ -937,13 +1015,70 @@ impl Gen {
         Ty::Bool
     }
 
-    /// Integer arithmetic. `//` and `%` floor like Python (-7 // 2 == -4, -7 % 3 == 2) and
-    /// stop with an error on a zero divisor instead of faulting.
-    fn int_op(&mut self, op: Op) -> Ty {
+    // ---- sized integers -------------------------------------------------------------------
+    // Values live in 64-bit registers in canonical form: sign-extended for signed types and
+    // zero-extended for unsigned ones. After an operation the result is either checked to still
+    // fit (debug builds, the default: stop with "integer overflow") or wrapped back into range
+    // (--release), as in Rust.
+
+    /// Re-extend rax from the low bits of `ty` (wrap into range).
+    fn canon(&mut self, ty: IntTy) {
+        match (ty.bits(), ty.signed()) {
+            (8, true) => self.emit("movsx rax, al"),
+            (16, true) => self.emit("movsx rax, ax"),
+            (32, true) => self.emit("movsxd rax, eax"),
+            (8, false) => self.emit("movzx eax, al"),
+            (16, false) => self.emit("movzx eax, ax"),
+            (32, false) => self.emit("mov eax, eax"),
+            _ => {}
+        }
+    }
+
+    /// Jump to this function's overflow stub when condition `cc` holds.
+    fn jump_overflow(&mut self, cc: &str) {
+        self.ovf_used = true;
+        let target = format!(".Lovf_{}", self.cur.sym);
+        self.emit(&format!("j{cc} {target}"));
+    }
+
+    /// After a 64-bit operation: check that rax still fits `ty`, or wrap it.
+    fn finish_int(&mut self, ty: IntTy, flag_cc: &str) {
+        if !self.checked {
+            return self.canon(ty);
+        }
+        if ty.bits() == 64 {
+            self.jump_overflow(flag_cc);
+            return;
+        }
+        match (ty.bits(), ty.signed()) {
+            (8, true) => self.emit("movsx rdx, al"),
+            (16, true) => self.emit("movsx rdx, ax"),
+            (32, true) => self.emit("movsxd rdx, eax"),
+            (8, false) => self.emit("movzx edx, al"),
+            (16, false) => self.emit("movzx edx, ax"),
+            _ => self.emit("mov edx, eax"),
+        }
+        self.emit("cmp rdx, rax");
+        self.jump_overflow("ne");
+    }
+
+    /// Integer arithmetic. `//` and `%` truncate toward zero (as in Rust, C, Java and Go) and
+    /// stop with an error on a zero divisor.
+    fn int_op(&mut self, op: Op, ty: IntTy) -> Ty {
+        let signed = ty.signed();
         match op {
-            Op::Add => self.emit("add rax, rcx"),
-            Op::Sub => self.emit("sub rax, rcx"),
-            Op::Mul => self.emit("imul rax, rcx"),
+            Op::Add | Op::Sub => {
+                self.emit(if op == Op::Add { "add rax, rcx" } else { "sub rax, rcx" });
+                self.finish_int(ty, if signed { "o" } else { "c" });
+            }
+            Op::Mul => {
+                if !signed && ty.bits() == 64 && self.checked {
+                    self.emit("mul rcx"); // CF is set when the high half is non-zero
+                } else {
+                    self.emit("imul rax, rcx");
+                }
+                self.finish_int(ty, if signed { "o" } else { "c" });
+            }
             Op::Div | Op::Mod => {
                 let id = self.label();
                 let msg = self.str_lit("integer division or modulo by zero");
@@ -952,66 +1087,96 @@ impl Gen {
                 self.emit(&format!("lea rdi, [rip + .LC{msg}]"));
                 self.call("rt_die");
                 self.place(&format!(".Lnz{id}"));
-                self.emit("cqo");
-                self.emit("idiv rcx");
-                // idiv truncates; when the remainder is non-zero and its sign differs from the
-                // divisor's, move the quotient down by one and the remainder up by the divisor.
-                self.emit("test rdx, rdx");
-                self.emit(&format!("jz .Lfl{id}"));
-                self.emit("mov rsi, rdx");
-                self.emit("xor rsi, rcx");
-                self.emit(&format!("jns .Lfl{id}"));
-                self.emit("dec rax");
-                self.emit("add rdx, rcx");
-                self.place(&format!(".Lfl{id}"));
-                if op == Op::Mod {
-                    self.emit("mov rax, rdx");
+                if signed {
+                    // x / -1 is computed by negation: idiv would fault on MIN / -1.
+                    self.emit("cmp rcx, -1");
+                    self.emit(&format!("jne .Ldv{id}"));
+                    if op == Op::Div {
+                        self.emit("neg rax");
+                        if self.checked && ty.bits() == 64 {
+                            self.jump_overflow("o");
+                        }
+                    } else {
+                        if self.checked {
+                            // Like Rust, MIN % -1 counts as overflow.
+                            if ty.bits() == 64 {
+                                self.emit("mov rdx, -9223372036854775808");
+                                self.emit("cmp rax, rdx");
+                            } else {
+                                self.emit(&format!("cmp rax, {}", ty.min()));
+                            }
+                            self.jump_overflow("e");
+                        }
+                        self.emit("xor eax, eax");
+                    }
+                    self.emit(&format!("jmp .Ldn{id}"));
+                    self.place(&format!(".Ldv{id}"));
+                    self.emit("cqo");
+                    self.emit("idiv rcx");
+                    if op == Op::Mod {
+                        self.emit("mov rax, rdx");
+                    }
+                    self.place(&format!(".Ldn{id}"));
+                    if op == Op::Div && ty.bits() < 64 {
+                        self.finish_int(ty, "o");
+                    }
+                } else {
+                    self.emit("xor edx, edx");
+                    self.emit("div rcx");
+                    if op == Op::Mod {
+                        self.emit("mov rax, rdx");
+                    }
                 }
             }
-            _ => return self.int_compare(op),
+            Op::BitAnd => self.emit("and rax, rcx"),
+            Op::BitOr => self.emit("or rax, rcx"),
+            Op::BitXor => self.emit("xor rax, rcx"),
+            Op::Shl | Op::Shr => {
+                if self.checked {
+                    self.emit(&format!("cmp rcx, {}", ty.bits()));
+                    self.jump_overflow("ae"); // unsigned compare: also catches negative amounts
+                } else {
+                    self.emit(&format!("and rcx, {}", ty.bits() - 1));
+                }
+                if op == Op::Shl {
+                    self.emit("shl rax, cl");
+                    self.canon(ty);
+                } else {
+                    self.emit(if signed { "sar rax, cl" } else { "shr rax, cl" });
+                }
+            }
+            _ => return self.int_compare(op, signed),
         }
-        Ty::Int
+        Ty::Int(ty)
     }
 
-    /// Float arithmetic and comparisons; an Int operand is converted first.
-    fn float_op(&mut self, op: Op, lt: Ty, rt: Ty) -> R<Ty> {
-        for (reg, xmm, ty) in [("rax", "xmm0", lt), ("rcx", "xmm1", rt)] {
-            if ty == Ty::Int {
-                self.emit(&format!("cvtsi2sd {xmm}, {reg}"));
-            } else {
-                self.emit(&format!("movq {xmm}, {reg}"));
-            }
-        }
+    /// f64 arithmetic and comparisons, with IEEE semantics (x / 0.0 is inf or NaN, no error).
+    fn float_op(&mut self, op: Op, line: usize) -> R<Ty> {
+        self.emit("movq xmm0, rax");
+        self.emit("movq xmm1, rcx");
         match op {
-            Op::Add | Op::Sub | Op::Mul => {
-                self.emit(&format!("{}sd xmm0, xmm1", match op { Op::Add => "add", Op::Sub => "sub", _ => "mul" }));
+            Op::Add | Op::Sub | Op::Mul | Op::TrueDiv => {
+                let ins = match op {
+                    Op::Add => "addsd",
+                    Op::Sub => "subsd",
+                    Op::Mul => "mulsd",
+                    _ => "divsd",
+                };
+                self.emit(&format!("{ins} xmm0, xmm1"));
                 self.emit("movq rax, xmm0");
+                Ok(Ty::Float)
             }
-            Op::TrueDiv => {
-                let id = self.label();
-                let msg = self.str_lit("float division by zero");
-                self.emit("xorpd xmm2, xmm2");
-                self.emit("ucomisd xmm1, xmm2");
-                self.emit(&format!("jne .Lnz{id}"));
-                self.emit(&format!("jp .Lnz{id}"));
-                self.emit(&format!("lea rdi, [rip + .LC{msg}]"));
-                self.call("rt_die");
-                self.place(&format!(".Lnz{id}"));
-                self.emit("divsd xmm0, xmm1");
-                self.emit("movq rax, xmm0");
-            }
-            Op::Div | Op::Mod => {
+            Op::Mod => {
                 self.emit("movq rdi, xmm0");
                 self.emit("movq rsi, xmm1");
-                self.call(if op == Op::Div { "rt_float_floordiv" } else { "rt_float_mod" });
-                return Ok(Ty::Float);
+                self.call("rt_float_rem"); // remainder with the sign of the dividend, like C fmod
+                Ok(Ty::Float)
             }
-            Op::In | Op::NotIn => unreachable!("membership is resolved in binop"),
             // Operands are ordered so that NaN makes every comparison false except !=.
-            Op::Lt => self.fcmp("xmm1, xmm0", "a"),
-            Op::Gt => self.fcmp("xmm0, xmm1", "a"),
-            Op::Le => self.fcmp("xmm1, xmm0", "ae"),
-            Op::Ge => self.fcmp("xmm0, xmm1", "ae"),
+            Op::Lt => Ok(self.fcmp("xmm1, xmm0", "a")),
+            Op::Gt => Ok(self.fcmp("xmm0, xmm1", "a")),
+            Op::Le => Ok(self.fcmp("xmm1, xmm0", "ae")),
+            Op::Ge => Ok(self.fcmp("xmm0, xmm1", "ae")),
             Op::Eq | Op::Ne => {
                 self.emit("ucomisd xmm0, xmm1");
                 self.emit("sete al");
@@ -1021,15 +1186,55 @@ impl Gen {
                     self.emit("xor al, 1");
                 }
                 self.emit("movzx rax, al");
-                return Ok(Ty::Bool);
+                Ok(Ty::Bool)
             }
+            _ => Err(format!("line {line}: '{}' does not work on f64 values", op_symbol(op))),
         }
-        Ok(if matches!(op, Op::Add | Op::Sub | Op::Mul | Op::TrueDiv) { Ty::Float } else { Ty::Bool })
     }
 
-    fn fcmp(&mut self, operands: &str, cc: &str) {
+    fn fcmp(&mut self, operands: &str, cc: &str) -> Ty {
         self.emit(&format!("ucomisd {operands}"));
         self.emit(&format!("set{cc} al"));
         self.emit("movzx rax, al");
+        Ty::Bool
+    }
+}
+
+fn op_symbol(op: Op) -> &'static str {
+    match op {
+        Op::Add => "+",
+        Op::Sub => "-",
+        Op::Mul => "*",
+        Op::Div => "//",
+        Op::TrueDiv => "/",
+        Op::Mod => "%",
+        Op::BitAnd => "&",
+        Op::BitOr => "|",
+        Op::BitXor => "^",
+        Op::Shl => "<<",
+        Op::Shr => ">>",
+        Op::Eq => "==",
+        Op::Ne => "!=",
+        Op::Lt => "<",
+        Op::Gt => ">",
+        Op::Le => "<=",
+        Op::Ge => ">=",
+        Op::In => "in",
+        Op::NotIn => "not in",
+    }
+}
+
+/// An expression made only of integer literals: it has no type of its own and takes the type of
+/// whatever it is combined with (like an untyped constant in Go or a literal in Rust).
+fn is_literal_expr(e: &Expr) -> bool {
+    match e {
+        Expr::Int(_) => true,
+        Expr::Neg(x, _) | Expr::Compl(x, _) => is_literal_expr(x),
+        Expr::Bin(op, a, b, _) => {
+            !matches!(op, Op::Eq | Op::Ne | Op::Lt | Op::Gt | Op::Le | Op::Ge | Op::In | Op::NotIn | Op::TrueDiv)
+                && is_literal_expr(a)
+                && is_literal_expr(b)
+        }
+        _ => false,
     }
 }

@@ -3,7 +3,7 @@
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
-    Int(i64),
+    Int(u64),
     Float(f64),
     Str(String),
     Ident(String),
@@ -37,6 +37,17 @@ pub enum Tok {
     Slash,
     SlashEq,
     Percent,
+    Amp,
+    Pipe,
+    Caret,
+    Tilde,
+    Shl,
+    Shr,
+    AmpEq,
+    PipeEq,
+    CaretEq,
+    ShlEq,
+    ShrEq,
     LParen,
     RParen,
     LBracket,
@@ -142,7 +153,24 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 }
                 c if c.is_ascii_digit() => {
                     let start = i;
-                    let digit = |k: usize| chars.get(k).is_some_and(|d| d.is_ascii_digit());
+                    if c == '0' && matches!(chars.get(i + 1), Some('x' | 'X' | 'b' | 'B' | 'o' | 'O')) {
+                        let radix = match chars[i + 1] {
+                            'x' | 'X' => 16,
+                            'b' | 'B' => 2,
+                            _ => 8,
+                        };
+                        i += 2;
+                        let from = i;
+                        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                            i += 1;
+                        }
+                        let digits: String = chars[from..i].iter().filter(|c| **c != '_').collect();
+                        let n = u64::from_str_radix(&digits, radix)
+                            .map_err(|_| format!("line {line}: bad base-{radix} number"))?;
+                        out.push(Token { tok: Tok::Int(n), line });
+                        continue;
+                    }
+                    let digit = |k: usize| chars.get(k).is_some_and(|d| d.is_ascii_digit() || *d == '_');
                     let mut is_float = false;
                     while digit(i) {
                         i += 1;
@@ -164,11 +192,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                             }
                         }
                     }
-                    let text: String = chars[start..i].iter().collect();
+                    let text: String = chars[start..i].iter().filter(|c| **c != '_').collect();
                     let tok = if is_float {
                         Tok::Float(text.parse::<f64>().map_err(|_| format!("line {line}: bad number: {text}"))?)
                     } else {
-                        Tok::Int(text.parse::<i64>().map_err(|_| format!("line {line}: integer too large: {text}"))?)
+                        Tok::Int(text.parse::<u64>().map_err(|_| format!("line {line}: integer literal too large: {text}"))?)
                     };
                     out.push(Token { tok, line });
                 }
@@ -206,8 +234,6 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         ('=', Some('=')) => (Tok::Eq, 2),
                         ('-', Some('>')) => (Tok::Arrow, 2),
                         ('!', Some('=')) => (Tok::Ne, 2),
-                        ('<', Some('=')) => (Tok::Le, 2),
-                        ('>', Some('=')) => (Tok::Ge, 2),
                         ('/', Some('/')) if chars.get(i + 2) == Some(&'=') => (Tok::DSlashEq, 3),
                         ('/', Some('/')) => (Tok::DSlash, 2),
                         ('+', Some('=')) => (Tok::PlusEq, 2),
@@ -217,6 +243,19 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         ('/', Some('=')) => (Tok::SlashEq, 2),
                         ('/', _) => (Tok::Slash, 1),
                         ('=', _) => (Tok::Assign, 1),
+                        ('<', Some('=')) => (Tok::Le, 2),
+                        ('>', Some('=')) => (Tok::Ge, 2),
+                        ('<', Some('<')) if chars.get(i + 2) == Some(&'=') => (Tok::ShlEq, 3),
+                        ('>', Some('>')) if chars.get(i + 2) == Some(&'=') => (Tok::ShrEq, 3),
+                        ('<', Some('<')) => (Tok::Shl, 2),
+                        ('>', Some('>')) => (Tok::Shr, 2),
+                        ('&', Some('=')) => (Tok::AmpEq, 2),
+                        ('|', Some('=')) => (Tok::PipeEq, 2),
+                        ('^', Some('=')) => (Tok::CaretEq, 2),
+                        ('&', _) => (Tok::Amp, 1),
+                        ('|', _) => (Tok::Pipe, 1),
+                        ('^', _) => (Tok::Caret, 1),
+                        ('~', _) => (Tok::Tilde, 1),
                         ('<', _) => (Tok::Lt, 1),
                         ('>', _) => (Tok::Gt, 1),
                         ('+', _) => (Tok::Plus, 1),

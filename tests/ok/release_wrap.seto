@@ -1,0 +1,18 @@
+# flags: --release
+# Without checks (--release) arithmetic wraps, as in a Rust release build.
+x: u8 = 250
+x += 10
+print(x)
+m: i32 = 2147483647
+m += 1
+print(m)
+a: i8 = -128
+print(-a)
+print(a // -1)
+s: i64 = 1
+print(s << 65)
+p: u64 = 18446744073709551615
+print(p * 2)
+q: u32 = 0
+q -= 1
+print(q)

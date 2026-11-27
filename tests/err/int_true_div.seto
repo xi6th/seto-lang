@@ -1,0 +1,2 @@
+# expect: '/' is for floats; use // for integer division
+print(7 / 2)

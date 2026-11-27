@@ -1,0 +1,3 @@
+# expect: integer overflow
+a: i8 = -128
+print(-a)

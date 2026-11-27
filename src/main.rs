@@ -9,14 +9,14 @@ const RT_CPP: &str = include_str!("../runtime/rt.cpp");
 const RT_ASM: &str = include_str!("../runtime/sys.s");
 
 fn usage() -> ! {
-    eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm]");
+    eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm] [--release]");
     exit(2);
 }
 
-fn compile(src: &str) -> Result<String, String> {
+fn compile(src: &str, checked: bool) -> Result<String, String> {
     let toks = lexer::lex(src)?;
     let prog = parser::Parser::new(toks).program()?;
-    codegen::Gen::new().compile(&prog)
+    codegen::Gen::new(checked).compile(&prog)
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
@@ -32,12 +32,14 @@ fn main() {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut emit_asm = false;
+    let mut checked = true; // --release turns the integer overflow checks into wrapping arithmetic
 
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "-o" => output = Some(args.next().unwrap_or_else(|| usage())),
             "--emit-asm" => emit_asm = true,
+            "--release" => checked = false,
             "-h" | "--help" => usage(),
             _ if input.is_none() => input = Some(a),
             _ => usage(),
@@ -49,7 +51,7 @@ fn main() {
         exit(1);
     });
 
-    let asm = compile(&src).unwrap_or_else(|e| {
+    let asm = compile(&src, checked).unwrap_or_else(|e| {
         eprintln!("{input}: error: {e}");
         exit(1);
     });

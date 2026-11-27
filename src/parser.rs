@@ -1,15 +1,92 @@
 use crate::lexer::{Tok, Token};
 
+/// Sized integer types, as in Rust: i8 i16 i32 i64 u8 u16 u32 u64 (`int` is an alias of i64).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntTy {
+    I8,
+    I16,
+    I32,
+    I64,
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl IntTy {
+    pub fn from_name(n: &str) -> Option<IntTy> {
+        Some(match n {
+            "i8" => IntTy::I8,
+            "i16" => IntTy::I16,
+            "i32" => IntTy::I32,
+            "i64" | "int" => IntTy::I64,
+            "u8" => IntTy::U8,
+            "u16" => IntTy::U16,
+            "u32" => IntTy::U32,
+            "u64" => IntTy::U64,
+            _ => return None,
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            IntTy::I8 => "i8",
+            IntTy::I16 => "i16",
+            IntTy::I32 => "i32",
+            IntTy::I64 => "i64",
+            IntTy::U8 => "u8",
+            IntTy::U16 => "u16",
+            IntTy::U32 => "u32",
+            IntTy::U64 => "u64",
+        }
+    }
+
+    pub fn bits(self) -> u32 {
+        match self {
+            IntTy::I8 | IntTy::U8 => 8,
+            IntTy::I16 | IntTy::U16 => 16,
+            IntTy::I32 | IntTy::U32 => 32,
+            IntTy::I64 | IntTy::U64 => 64,
+        }
+    }
+
+    pub fn signed(self) -> bool {
+        matches!(self, IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64)
+    }
+
+    pub fn min(self) -> i128 {
+        if self.signed() { -(1i128 << (self.bits() - 1)) } else { 0 }
+    }
+
+    pub fn max(self) -> i128 {
+        if self.signed() { (1i128 << (self.bits() - 1)) - 1 } else { (1i128 << self.bits()) - 1 }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
-    Int,
+    Int(IntTy),
     Float,
     Str,
     Bool,
     List(Box<Ty>),
 }
 
+impl std::fmt::Display for Ty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ty::Int(t) => f.write_str(t.name()),
+            Ty::Float => f.write_str("f64"),
+            Ty::Str => f.write_str("str"),
+            Ty::Bool => f.write_str("bool"),
+            Ty::List(e) => write!(f, "list[{e}]"),
+        }
+    }
+}
+
 impl Ty {
+    pub const INT: Ty = Ty::Int(IntTy::I64);
+
     /// Heap values are reference counted; the rest are plain 64-bit words.
     pub fn is_heap(&self) -> bool {
         matches!(self, Ty::Str | Ty::List(_))
@@ -18,11 +95,12 @@ impl Ty {
     /// Runtime element tag (must match the Tag enum in rt.cpp).
     pub fn tag(&self) -> i64 {
         match self {
-            Ty::Int => 0,
-            Ty::Float => 1,
-            Ty::Bool => 2,
-            Ty::Str => 3,
-            Ty::List(_) => 4,
+            Ty::Int(t) if t.signed() => 0,
+            Ty::Int(_) => 1,
+            Ty::Float => 2,
+            Ty::Bool => 3,
+            Ty::Str => 4,
+            Ty::List(_) => 5,
         }
     }
 }
@@ -34,6 +112,11 @@ pub enum Op {
     Mul,
     Div, // written //
     TrueDiv, // written /
+    BitAnd,
+    BitOr,
+    BitXor,
+    Shl,
+    Shr,
     In,
     NotIn,
     Mod,
@@ -47,13 +130,14 @@ pub enum Op {
 
 #[derive(Debug, Clone)]
 pub enum Expr {
-    Int(i64),
+    Int(i128),
     Float(f64),
     Str(String),
     Bool(bool),
     Var(String, usize),
     Not(Box<Expr>, usize),
     Neg(Box<Expr>, usize),
+    Compl(Box<Expr>, usize), // ~x
     Logic(bool, Box<Expr>, Box<Expr>, usize), // true = and, false = or (short-circuit)
     Bin(Op, Box<Expr>, Box<Expr>, usize),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
@@ -111,6 +195,11 @@ fn aug_op(t: &Tok) -> Option<Op> {
         Tok::DSlashEq => Op::Div,
         Tok::SlashEq => Op::TrueDiv,
         Tok::PercentEq => Op::Mod,
+        Tok::AmpEq => Op::BitAnd,
+        Tok::PipeEq => Op::BitOr,
+        Tok::CaretEq => Op::BitXor,
+        Tok::ShlEq => Op::Shl,
+        Tok::ShrEq => Op::Shr,
         _ => return None,
     })
 }
@@ -118,7 +207,7 @@ fn aug_op(t: &Tok) -> Option<Op> {
 /// An integer literal, possibly negated.
 fn const_int(e: &Expr) -> Option<i64> {
     match e {
-        Expr::Int(n) => Some(*n),
+        Expr::Int(n) => i64::try_from(*n).ok(),
         Expr::Neg(inner, _) => const_int(inner)?.checked_neg(),
         _ => None,
     }
@@ -175,8 +264,8 @@ impl Parser {
     fn type_name(&mut self) -> R<Ty> {
         let t = self.next();
         match &t.tok {
-            Tok::Ident(n) if n == "int" => Ok(Ty::Int),
-            Tok::Ident(n) if n == "float" => Ok(Ty::Float),
+            Tok::Ident(n) if IntTy::from_name(n).is_some() => Ok(Ty::Int(IntTy::from_name(n).unwrap())),
+            Tok::Ident(n) if n == "float" || n == "f64" => Ok(Ty::Float),
             Tok::Ident(n) if n == "str" => Ok(Ty::Str),
             Tok::Ident(n) if n == "bool" => Ok(Ty::Bool),
             Tok::Ident(n) if n == "list" => {
@@ -185,7 +274,7 @@ impl Parser {
                 self.expect(Tok::RBracket, "']'")?;
                 Ok(Ty::List(Box::new(elem)))
             }
-            other => Err(format!("line {}: expected a type (int, float, str, bool or list[...]), found {other:?}", t.line)),
+            other => Err(format!("line {}: expected a type (i8..i64, u8..u64, int, f64, str, bool or list[...]), found {other:?}", t.line)),
         }
     }
 
@@ -446,7 +535,7 @@ impl Parser {
     }
 
     fn comparison(&mut self) -> R<Expr> {
-        let lhs = self.additive()?;
+        let lhs = self.bit_or()?;
         let line = self.line();
         let op = match self.peek().clone() {
             Tok::In => Op::In,
@@ -463,8 +552,36 @@ impl Parser {
             _ => return Ok(lhs),
         };
         self.next();
-        let rhs = self.additive()?;
+        let rhs = self.bit_or()?;
         Ok(Expr::Bin(op, Box::new(lhs), Box::new(rhs), line))
+    }
+
+    // | < ^ < & < shifts < additive, as in Python and C
+    fn bit_or(&mut self) -> R<Expr> {
+        self.left_assoc(Self::bit_xor, &[(Tok::Pipe, Op::BitOr)])
+    }
+
+    fn bit_xor(&mut self) -> R<Expr> {
+        self.left_assoc(Self::bit_and, &[(Tok::Caret, Op::BitXor)])
+    }
+
+    fn bit_and(&mut self) -> R<Expr> {
+        self.left_assoc(Self::shift, &[(Tok::Amp, Op::BitAnd)])
+    }
+
+    fn shift(&mut self) -> R<Expr> {
+        self.left_assoc(Self::additive, &[(Tok::Shl, Op::Shl), (Tok::Shr, Op::Shr)])
+    }
+
+    fn left_assoc(&mut self, next: fn(&mut Self) -> R<Expr>, ops: &[(Tok, Op)]) -> R<Expr> {
+        let mut lhs = next(self)?;
+        while let Some(&(_, op)) = ops.iter().find(|(t, _)| t == self.peek()) {
+            let line = self.line();
+            self.next();
+            let rhs = next(self)?;
+            lhs = Expr::Bin(op, Box::new(lhs), Box::new(rhs), line);
+        }
+        Ok(lhs)
     }
 
     fn additive(&mut self) -> R<Expr> {
@@ -505,6 +622,11 @@ impl Parser {
             self.next();
             let e = self.unary()?;
             return Ok(Expr::Neg(Box::new(e), line));
+        }
+        if *self.peek() == Tok::Tilde {
+            self.next();
+            let e = self.unary()?;
+            return Ok(Expr::Compl(Box::new(e), line));
         }
         self.postfix()
     }
@@ -567,7 +689,7 @@ impl Parser {
     fn primary(&mut self) -> R<Expr> {
         let t = self.next();
         match t.tok {
-            Tok::Int(n) => Ok(Expr::Int(n)),
+            Tok::Int(n) => Ok(Expr::Int(n as i128)),
             Tok::Float(x) => Ok(Expr::Float(x)),
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::True => Ok(Expr::Bool(true)),

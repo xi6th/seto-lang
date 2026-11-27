@@ -1,2 +1,2 @@
-# expect: 'in' cannot look for a Str in a List(Int)
+# expect: 'in' cannot look for a str in a list[i64]
 print("a" in [1, 2])

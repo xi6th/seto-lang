@@ -1,2 +1,2 @@
-# expect: a index must be an Int, found Str
+# expect: a index must be an integer, found str
 print([1]["a"])

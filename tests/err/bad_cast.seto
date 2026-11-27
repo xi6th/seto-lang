@@ -1,0 +1,2 @@
+# expect: cannot convert a str with i32()
+print(i32("5"))

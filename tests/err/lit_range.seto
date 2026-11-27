@@ -1,0 +1,2 @@
+# expect: does not fit in u8
+x: u8 = 256

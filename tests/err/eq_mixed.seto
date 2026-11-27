@@ -1,2 +1,2 @@
-# expect: == and != need two values of the same type
+# expect: '==' needs both sides to have the same type, found str and i64
 print("a" == 1)

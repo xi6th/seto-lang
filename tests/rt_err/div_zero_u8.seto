@@ -1,0 +1,4 @@
+# expect: integer division or modulo by zero
+a: u8 = 9
+z: u8 = 0
+print(a // z)

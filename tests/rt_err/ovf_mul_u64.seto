@@ -1,0 +1,3 @@
+# expect: integer overflow
+a: u64 = 4294967296
+print(a * a)

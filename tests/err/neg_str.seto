@@ -1,2 +1,2 @@
-# expect: unary '-' needs a number
+# expect: unary '-' needs a signed number, found str
 print(-"a")

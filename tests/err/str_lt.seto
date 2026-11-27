@@ -1,2 +1,2 @@
-# expect: Lt needs two numbers
+# expect: '<' does not work on str values
 print("a" < "b")

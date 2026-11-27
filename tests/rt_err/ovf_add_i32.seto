@@ -1,0 +1,4 @@
+# expect: integer overflow
+a: i32 = 2147483647
+b: i32 = 1
+print(a + b)

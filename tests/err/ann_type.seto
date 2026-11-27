@@ -1,2 +1,2 @@
-# expect: list items must all have one type: found Str after Int
+# expect: list items must all have one type: found str after i64
 xs: list[int] = ["a"]
