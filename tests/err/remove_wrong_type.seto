@@ -1,0 +1,3 @@
+# expect: remove expects ref[i64], got str
+xs = [1]
+xs.remove("a")

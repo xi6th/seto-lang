@@ -1,0 +1,64 @@
+# List methods and builtins (semantics as in Python)
+xs = [3, 1, 2]
+xs.sort()
+print(xs)
+xs.reverse()
+print(xs)
+xs.insert(0, 9)
+xs.insert(2, 7)
+xs.insert(100, 5)
+xs.insert(-1, 6)
+print(xs)
+xs.remove(7)
+print(xs)
+print(xs.index(2))
+print(xs.count(5))
+print(xs.pop(0))
+print(xs.pop(-1))
+print(xs)
+xs.extend([10, 20])
+print(xs)
+ys = xs.copy()
+ys.append(1)
+print(xs)
+print(ys)
+xs.clear()
+print(xs)
+print(len(xs))
+
+names = ["pear", "apple", "fig", "banana"]
+names.sort()
+print(names)
+print(sorted(names))
+print(sorted([3.5, -1.0, 2.25]))
+print(sorted([5, 2, 8]))
+print(min([4, 2, 9]))
+print(max([4, 2, 9]))
+print(min(["b", "a", "c"]))
+print(max(["b", "a", "c"]))
+print(sum([1, 2, 3, 4]))
+print(sum([0.5, 0.25]))
+print(sum([10]))
+nested = [[3, 1], [2]]
+nested[0].sort()
+print(nested)
+lines = ["x", "y"]
+lines.extend(["z"])
+print(lines.index("z"))
+print(lines.count("x"))
+lines.remove("y")
+print(lines)
+words = ["a", "b", "c"]
+print(words.pop(1))
+print(words)
+for i, w in enumerate(words):
+    print(i, w)
+left = [1, 2, 3]
+right = ["x", "y"]
+for a, b in zip(left, right):
+    print(a, b)
+total = 0
+nums = [10, 20, 30]
+for i, n in enumerate(nums):
+    total += i * n
+print(total)

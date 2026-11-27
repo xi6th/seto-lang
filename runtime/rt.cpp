@@ -58,7 +58,13 @@ struct ITEntry { const Desc *proto; void *const *table; };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
 static std::atomic<long> live_objects{0};  // atomic: tasks (threads) allocate and free objects too
-extern "C" long rt_conc_live();           // cores (tasks, channels, atomics) alive, from conc.cpp  // for SETO_DEBUG_LEAKS
+extern "C" long rt_conc_live();           // cores (tasks, channels, atomics) alive, from conc.cpp; for SETO_DEBUG_LEAKS
+
+// Hooks for the standard library's own heap types (dict), defined in stdlib_rt.cpp.
+static void ext_drop(void *obj);
+static long ext_clone(long tag, long v);
+static bool ext_eq(long tag, long a, long b);
+static void ext_repr(std::string &out, long tag, long v);
 
 extern "C" {
 long rt_sys_write(long fd, const char *buf, long len);  // implemented in sys.s
@@ -124,6 +130,7 @@ void rt_drop(void *p) {
             std::free(l->data);
             break;
         }
+        default: ext_drop(o); break;
     }
     live_objects--;
     std::free(o);
@@ -349,7 +356,7 @@ static long clone_val(long tag, long v) {
         case T_STR: return (long)str_clone((const Str *)v);
         case T_LIST: return (long)list_clone((const List *)v);
         case T_OBJ: return (long)obj_clone((const Object *)v);
-        default: return v;
+        default: return ext_clone(tag, v);
     }
 }
 
@@ -369,7 +376,7 @@ static bool val_eq(long tag, long a, long b) {
         }
         case T_LIST: return list_eq((const List *)a, (const List *)b);
         case T_OBJ: return obj_eq((const Object *)a, (const Object *)b);
-        default: return a == b;
+        default: return ext_eq(tag, a, b);
     }
 }
 
@@ -465,6 +472,7 @@ static void repr_val(std::string &out, long tag, long v) {
         case T_STR: repr_str(out, (const Str *)v); break;
         case T_LIST: repr_list(out, (const List *)v); break;
         case T_OBJ: repr_obj(out, (const Object *)v); break;
+        default: ext_repr(out, tag, v); break;
     }
 }
 
@@ -713,3 +721,6 @@ Str *rt_str_from_int(long v) {
 
 void rt_sleep_ms(long ms) { usleep((useconds_t)ms * 1000); }
 }
+
+// The standard library's runtime (string methods, math, I/O, dict).
+#include "stdlib_rt.cpp"

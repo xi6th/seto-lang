@@ -1,0 +1,2 @@
+# expect: dict keys must be integers, bools or strings
+d = {[1]: 2}

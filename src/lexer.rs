@@ -40,6 +40,7 @@ pub enum Tok {
     Slash,
     SlashEq,
     Percent,
+    DStar,
     Amp,
     Pipe,
     Caret,
@@ -54,6 +55,8 @@ pub enum Tok {
     LParen,
     RParen,
     LBracket,
+    LBrace,
+    RBrace,
     RBracket,
     Comma,
     Dot,
@@ -246,6 +249,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         ('/', Some('/')) => (Tok::DSlash, 2),
                         ('+', Some('=')) => (Tok::PlusEq, 2),
                         ('-', Some('=')) => (Tok::MinusEq, 2),
+                        ('*', Some('*')) => (Tok::DStar, 2),
                         ('*', Some('=')) => (Tok::StarEq, 2),
                         ('%', Some('=')) => (Tok::PercentEq, 2),
                         ('/', Some('=')) => (Tok::SlashEq, 2),
@@ -270,6 +274,14 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         ('-', _) => (Tok::Minus, 1),
                         ('*', _) => (Tok::Star, 1),
                         ('%', _) => (Tok::Percent, 1),
+                        ('{', _) => {
+                            paren += 1;
+                            (Tok::LBrace, 1)
+                        }
+                        ('}', _) => {
+                            paren = paren.checked_sub(1).ok_or(format!("line {line}: unmatched '}}'"))?;
+                            (Tok::RBrace, 1)
+                        }
                         ('[', _) => {
                             paren += 1;
                             (Tok::LBracket, 1)

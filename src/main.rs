@@ -10,7 +10,10 @@ use std::process::{exit, Command};
 const RT_CPP: &str = include_str!("../runtime/rt.cpp");
 const RT_ASM: &str = include_str!("../runtime/sys.s");
 const RT_CONC: &str = include_str!("../runtime/conc.cpp");
+const RT_STD: &str = include_str!("../runtime/stdlib_rt.cpp");
+const RT_DICT: &str = include_str!("../runtime/dict_rt.cpp");
 const PRELUDE: &str = include_str!("../runtime/prelude.seto");
+const STDLIB: &str = include_str!("../runtime/stdlib.seto");
 
 const HELP: &str = "\
 setoc: the Seto compiler
@@ -51,8 +54,21 @@ fn compile(path: &Path, src: String, checked: bool) -> Result<(String, Vec<Sourc
         Ok(p) => p,
         Err(e) => return Err(fail(e, files)),
     };
+    // The standard library's Seto side (Option/Result wrappers, generic min/max, dict helpers).
+    let mut stoks = match lexer::lex(STDLIB) {
+        Ok(t) => t,
+        Err(e) => return Err(fail(format!("stdlib: {e}"), files)),
+    };
+    for t in stoks.iter_mut() {
+        t.line += FILE_STRIDE;
+    }
+    let stdlib = match parser::Parser::new(stoks, KNOWN_GENERICS).program() {
+        Ok(p) => p,
+        Err(e) => return Err(fail(e, files)),
+    };
     loaded.program.types.splice(0..0, prelude.types);
     loaded.program.funcs.splice(0..0, prelude.funcs);
+    loaded.program.funcs.splice(0..0, stdlib.funcs);
     match codegen::Gen::new(checked).compile(&loaded.program) {
         Ok(asm) => Ok((asm, files)),
         Err(msg) => Err(fail(msg, files)),
@@ -76,6 +92,42 @@ fn report(input: &str, f: &Fail) {
     }
 }
 
+/// The compiled C++ runtime. It only changes when its sources do, so it is built once and kept in
+/// the temp directory, keyed by a hash of the sources (compiling it takes longer than the rest).
+/// The compiled C++ runtime (the core and standard-library pieces in one object, and the
+/// concurrency runtime in another), cached in the temp directory by a hash of the sources: a
+/// compile then only assembles and links.
+fn runtime_objects(tmp: &Path) -> Result<(PathBuf, PathBuf), String> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (RT_CPP, RT_STD, RT_DICT, RT_CONC).hash(&mut h);
+    let dir = std::env::temp_dir().join(format!("setoc-rt-{:016x}", h.finish()));
+    let (cached_rt, cached_conc) = (dir.join("rt.o"), dir.join("conc.o"));
+    if cached_rt.exists() && cached_conc.exists() {
+        return Ok((cached_rt, cached_conc));
+    }
+    for (name, text) in [("rt.cpp", RT_CPP), ("stdlib_rt.cpp", RT_STD), ("dict_rt.cpp", RT_DICT), ("conc.cpp", RT_CONC)] {
+        std::fs::write(tmp.join(name), text).map_err(|e| e.to_string())?;
+    }
+    let (built_rt, built_conc) = (tmp.join("rt.o"), tmp.join("conc.o"));
+    run(Command::new("g++").args(["-O2", "-c"]).arg(tmp.join("rt.cpp")).arg("-o").arg(&built_rt), "compiling C++ runtime")?;
+    run(
+        Command::new("g++").args(["-O2", "-pthread", "-c"]).arg(tmp.join("conc.cpp")).arg("-o").arg(&built_conc),
+        "compiling the concurrency runtime",
+    )?;
+    // Publish them for the next compile (copy then rename, so a concurrent reader never sees half a file).
+    if std::fs::create_dir_all(&dir).is_ok() {
+        let publish = |from: &Path, to: &Path| -> bool {
+            let part = dir.join(format!("part.{}.{}", std::process::id(), to.file_name().and_then(|n| n.to_str()).unwrap_or("o")));
+            std::fs::copy(from, &part).is_ok() && std::fs::rename(&part, to).is_ok()
+        };
+        if publish(&built_rt, &cached_rt) && publish(&built_conc, &cached_conc) {
+            return Ok((cached_rt, cached_conc));
+        }
+    }
+    Ok((built_rt, built_conc))
+}
+
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     let status = cmd.status().map_err(|e| format!("{what}: could not start ({e})"))?;
     if status.success() {
@@ -93,17 +145,11 @@ fn link(asm: &str, out: &Path) -> Result<(), String> {
     let result = (|| -> Result<(), String> {
         std::fs::write(t("prog.s"), asm).map_err(|e| e.to_string())?;
         std::fs::write(t("sys.s"), RT_ASM).map_err(|e| e.to_string())?;
-        std::fs::write(t("rt.cpp"), RT_CPP).map_err(|e| e.to_string())?;
-        std::fs::write(t("conc.cpp"), RT_CONC).map_err(|e| e.to_string())?;
         run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
         run(Command::new("as").arg(t("sys.s")).arg("-o").arg(t("sys.o")), "assembling runtime")?;
-        run(Command::new("g++").args(["-O2", "-c"]).arg(t("rt.cpp")).arg("-o").arg(t("rt.o")), "compiling C++ runtime")?;
+        let (rt_o, conc_o) = runtime_objects(&tmp)?;
         run(
-            Command::new("g++").args(["-O2", "-pthread", "-c"]).arg(t("conc.cpp")).arg("-o").arg(t("conc.o")),
-            "compiling the concurrency runtime",
-        )?;
-        run(
-            Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(t("rt.o")).arg(t("conc.o")).arg("-pthread").arg("-o").arg(out),
+            Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(&rt_o).arg(&conc_o).arg("-pthread").arg("-o").arg(out),
             "linking",
         )
     })();

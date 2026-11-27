@@ -1,0 +1,5 @@
+# expect: a list of P cannot be sorted
+class P:
+    n: i64
+xs = [P(2), P(1)]
+xs.sort()

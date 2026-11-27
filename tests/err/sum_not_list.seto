@@ -1,0 +1,2 @@
+# expect: sum needs a list, found i64
+print(sum(3))

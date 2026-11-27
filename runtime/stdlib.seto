@@ -1,0 +1,68 @@
+# The standard library's Seto-source part: wrappers that return Option / Result on top of runtime
+# primitives (names starting with _ are the compiler's own).
+
+def parse_int(s: ref[str]) -> Result[i64, str]:
+    if _parse_int_ok(s):
+        return Ok(_parse_int_val(s))
+    return Err("invalid integer: " + s)
+
+def parse_float(s: ref[str]) -> Result[f64, str]:
+    if _parse_float_ok(s):
+        return Ok(_parse_float_val(s))
+    return Err("invalid number: " + s)
+
+def read_line() -> Option[str]:
+    if _rl_next():
+        return Some(_io_take())
+    return None
+
+def input(prompt: ref[str] = "") -> str:
+    print(prompt, end="")
+    if _rl_next():
+        return _io_take()
+    panic("input: end of input")
+
+def read_file(path: ref[str]) -> Result[str, str]:
+    if _file_read(path):
+        return Ok(_io_take())
+    return Err(_io_take())
+
+def write_file(path: ref[str], text: ref[str]) -> Result[i64, str]:
+    if _file_write(path, text):
+        return Ok(len(text))
+    return Err(_io_take())
+
+def env_var(name: ref[str]) -> Option[str]:
+    if _env_get(name):
+        return Some(_io_take())
+    return None
+
+def max[T](a: T, b: T) -> T:
+    if b > a:
+        return b
+    return a
+
+def min[T](a: T, b: T) -> T:
+    if b < a:
+        return b
+    return a
+
+# dict methods that return an Option or touch several entries (d.get(k), d.pop(k), d.update(e))
+def _dict_get[K, V](d: ref[dict[K, V]], k: ref[K]) -> Option[V]:
+    if k in d:
+        return Some(d[k].clone())
+    return None
+
+def _dict_get_or[K, V](d: ref[dict[K, V]], k: ref[K], default: V) -> V:
+    if k in d:
+        return d[k].clone()
+    return default
+
+def _dict_pop[K, V](d: mut[dict[K, V]], k: ref[K]) -> Option[V]:
+    if k in d:
+        return Some(_dict_take(d, k))
+    return None
+
+def _dict_update[K, V](d: mut[dict[K, V]], other: ref[dict[K, V]]):
+    for k in other:
+        d[k] = other[k].clone()

@@ -190,6 +190,12 @@ impl Gen {
                 self.emit("movq rax, xmm0");
                 Ok(Ty::Float)
             }
+            Op::Pow => {
+                self.emit("movq rdi, xmm0");
+                self.emit("movq rsi, xmm1");
+                self.call("rt_pow");
+                Ok(Ty::Float)
+            }
             Op::Mod => {
                 self.emit("movq rdi, xmm0");
                 self.emit("movq rsi, xmm1");
@@ -229,6 +235,7 @@ pub(super) fn op_symbol(op: Op) -> &'static str {
         Op::Add => "+",
         Op::Sub => "-",
         Op::Mul => "*",
+        Op::Pow => "**",
         Op::Div => "//",
         Op::TrueDiv => "/",
         Op::Mod => "%",

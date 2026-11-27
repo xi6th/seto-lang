@@ -1,0 +1,4 @@
+# expect: cannot change 'd': it is a shared borrow
+def f(d: ref[dict[str, i64]]):
+    d["a"] = 1
+f({"a": 0})

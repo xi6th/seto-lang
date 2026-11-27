@@ -1,0 +1,2 @@
+# expect: rand_int: lo is greater than hi
+print(rand_int(5, 1))

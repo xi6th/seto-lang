@@ -733,6 +733,10 @@ impl Rn<'_> {
                 }
             }
             Expr::List(v, _) => v.iter_mut().for_each(|x| self.expr(x)),
+            Expr::Dict(items, _) => items.iter_mut().for_each(|(k, v)| {
+                self.expr(k);
+                self.expr(v);
+            }),
             Expr::Method(r, _, args, _) => {
                 self.expr(r);
                 args.iter_mut().for_each(|a| self.expr(a));

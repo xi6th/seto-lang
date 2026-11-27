@@ -1,0 +1,33 @@
+{'ann': 31, 'bob': 25, 'cy': 40}
+3
+25
+{'ann': 31, 'bob': 26, 'cy': 40, 'dee': 19}
+true
+false
+true
+32
+ann 32
+bob 26
+cy 40
+dee 19
+ann=32
+bob=26
+cy=40
+dee=19
+4 5
+false
+true
+{}
+0
+{'the': 3, 'cat': 1, 'and': 2, 'hat': 1, 'bat': 1}
+8
+two
+{1: 'one', 2: 'two', 3: 'three'}
+yes
+{'a': [1, 2, 9], 'b': [3]}
+[3]
+{'k': 2}
+50
+9801
+false
+true

@@ -1,0 +1,2 @@
+# expect: dict values must all be i64: found str
+d = {"a": 1, "b": "x"}

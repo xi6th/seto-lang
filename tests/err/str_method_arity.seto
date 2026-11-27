@@ -1,0 +1,2 @@
+# expect: str has no method 'split' taking 3 argument(s)
+print("a".split("a", "b", "c"))

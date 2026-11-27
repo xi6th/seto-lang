@@ -1,0 +1,2 @@
+# expect: replace: the text to replace is empty
+print("abc".replace("", "x"))

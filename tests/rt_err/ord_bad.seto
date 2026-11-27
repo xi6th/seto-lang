@@ -1,0 +1,2 @@
+# expect: ord() needs a string of exactly one character
+print(ord("ab"))

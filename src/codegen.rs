@@ -15,8 +15,10 @@
 //!   the statement, everything left at function exit.
 
 mod concurrency;
+mod dict;
 mod generics;
 mod numeric;
+mod stdlib;
 mod types;
 
 use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty, TypeDef};
@@ -141,7 +143,7 @@ fn always_returns(stmts: &[Stmt]) -> bool {
         Some(Stmt::Return(..)) => true,
         Some(Stmt::If(_, t, e, _)) => !e.is_empty() && always_returns(t) && always_returns(e),
         Some(Stmt::Match(_, arms, _)) => !arms.is_empty() && arms.iter().all(|a| always_returns(&a.body)),
-        Some(Stmt::Expr(Expr::Call(name, _, _))) => name == "panic",
+        Some(Stmt::Expr(Expr::Call(name, _, _))) => name == "panic" || name == "exit",
         _ => false,
     }
 }
@@ -160,6 +162,7 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Field(_, _, l)
         | Expr::Kw(_, _, l)
         | Expr::List(_, l)
+        | Expr::Dict(_, l)
         | Expr::Method(_, _, _, l) => *l,
         _ => 0,
     }
@@ -319,7 +322,16 @@ impl Gen {
             if self.types.contains_key(&f.name) || self.generic_types.contains_key(&f.name) {
                 return Err(format!("line {}: '{}' is already a class", f.line, f.name));
             }
-            if f.name == "print" || f.name == "isinstance" || f.name == "move" || f.name == "spawn" || f.name == "defer" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
+            if f.name == "print"
+                || f.name == "isinstance"
+                || f.name == "move"
+                || f.name == "spawn"
+                || f.name == "defer"
+                || stdlib::std_sig(&f.name).is_some()
+                || stdlib::is_std_special(&f.name)
+                || is_conversion(&f.name)
+                || BUILTINS.iter().any(|b| b.name == f.name)
+            {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
@@ -879,6 +891,11 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::IndexAssign(obj, idx, val, line) => {
+                if matches!(self.type_of(obj)?, Ty::Dict(..)) {
+                    self.dict_assign(obj, idx, val, *line)?;
+                    self.flush_temps(false);
+                    return Ok(());
+                }
                 if let Ty::Named(tn) = self.type_of(obj)? {
                     let Some(key) = self.find_method(&tn, "__setitem__") else {
                         return Err(format!("line {line}: a {tn} does not support item assignment: define __setitem__"));
@@ -1069,7 +1086,7 @@ impl Gen {
             Stmt::Expr(e) => {
                 self.expr_stmt(e)?;
                 self.flush_temps(false);
-                if matches!(e, Expr::Call(n, _, _) if n == "panic") {
+                if matches!(e, Expr::Call(n, _, _) if n == "panic" || n == "exit") {
                     self.diverged = true; // panic never returns
                 }
             }
@@ -1080,6 +1097,11 @@ impl Gen {
     /// `for v in <list or str>:` The loop borrows the iterable (an rvalue iterable is owned by the
     /// loop), so items of a list are borrowed and the list cannot be changed while it runs.
     fn for_in(&mut self, var: &str, iter: &Expr, body: &[Stmt], line: usize) -> R<()> {
+        if let Ok(Ty::Dict(..)) = self.type_of(iter) {
+            // for k in d: walk a copy of the keys (so the loop body may change the dict)
+            let keys = Expr::Method(Box::new(iter.clone()), "keys".to_string(), vec![], line);
+            return self.for_in(var, &keys, body, line);
+        }
         let id = self.label();
         let before = self.moved.clone();
         self.push_scope(); // holds the hidden iterable slot
@@ -1171,8 +1193,8 @@ impl Gen {
     fn expr_stmt(&mut self, e: &Expr) -> R<()> {
         if let Expr::Call(name, args, line) = e {
             if name == "print" {
-                if args.len() != 1 {
-                    return Err(format!("line {line}: print takes 1 argument"));
+                if args.len() != 1 || matches!(args[0], Expr::Kw(..)) {
+                    return self.print_call(args, *line);
                 }
                 let t = self.expr_ref(&args[0])?; // printing only borrows
                 self.emit("mov rdi, rax");
@@ -1183,6 +1205,7 @@ impl Gen {
                     Ty::Float => "rt_print_float",
                     Ty::Bool => "rt_print_bool",
                     Ty::List(_) => "rt_print_list",
+                    Ty::Dict(..) => "rt_print_dict",
                     Ty::Named(_) => "rt_print_obj",
                     Ty::Ref(_) | Ty::MutRef(_) | Ty::Param(_) | Ty::App(..) => unreachable!("not a value type"),
                 });
@@ -1218,6 +1241,9 @@ impl Gen {
         }
         if let Some(sig) = self.conc_builtin(name) {
             return Ok(sig);
+        }
+        if let Some(s) = stdlib::std_sig(name) {
+            return Ok(s);
         }
         BUILTINS
             .iter()
@@ -1285,6 +1311,8 @@ impl Gen {
             ("float" | "f64", Ty::Str) => (Ty::Float, Some("rt_str_to_float")),
             ("len", Ty::Str) => (Ty::INT, Some("rt_str_len")),
             ("len", Ty::List(_)) => (Ty::INT, Some("rt_list_len")),
+            ("len", Ty::Dict(..)) => (Ty::INT, Some("rt_dict_len")),
+            ("str", Ty::Dict(..)) => (Ty::Str, Some("rt_str_from_dict")),
             ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
             ("str", Ty::Named(_)) => (Ty::Str, Some("rt_str_from_obj")),
             ("str", Ty::Int(it)) if it.signed() => (Ty::Str, Some("rt_str_from_int")),
@@ -1335,6 +1363,9 @@ impl Gen {
                 return Err(format!("line {line}: move takes 1 argument"));
             };
             return self.expr_hint(arg, hint).map(Some);
+        }
+        if let Some(r) = self.std_special_call(name, args, line)? {
+            return Ok(r);
         }
         // Some(x), Ok(x), Err(e): shorthand for Option.Some(x), Result.Ok(x), Result.Err(e).
         if matches!(name, "Some" | "Ok" | "Err") && !self.sigs.contains_key(name) && !self.types.contains_key(name) {
@@ -1535,6 +1566,9 @@ impl Gen {
         if name == "try_" && args.is_empty() {
             return self.try_expr(recv, line).map(Some);
         }
+        if let Some(r) = self.std_method(recv, name, args, line)? {
+            return Ok(r);
+        }
         // super().method(...): the parent's implementation, called directly on this object.
         if let Expr::Call(f, a, _) = recv {
             if f == "super" && a.is_empty() {
@@ -1625,7 +1659,12 @@ impl Gen {
                 _ => Ok(Some((t, Own::Value))),
             };
         }
-        // Everything else changes the list in place.
+        // Everything else changes a list (or dict) in place.
+        if let Ok(t) = self.type_of(recv) {
+            if !matches!(t, Ty::List(_)) {
+                return Err(format!("line {line}: {t} has no method '{name}'"));
+            }
+        }
         self.require_mut_place(recv, line)?;
         let rt = self.expr_ref(recv)?;
         match (&rt, name) {
@@ -1682,6 +1721,11 @@ impl Gen {
                 if (name == "None" || name == "Nothing") && !self.vars.contains_key(name) && !self.globals.contains_key(name) =>
             {
                 self.field_expr(&Expr::Var("Option".to_string(), *line), "Nothing", *line, hint)
+            }
+            Expr::Var(name, _) if self.std_const(name).is_some() => {
+                let v = self.std_const(name).unwrap();
+                self.emit(&format!("mov rax, {}", v.to_bits() as i64));
+                Ok((Ty::Float, Own::Value))
             }
             Expr::Var(name, line) => self.lower_var(name, *line),
             Expr::Not(inner, line) => {
@@ -1750,6 +1794,7 @@ impl Gen {
                     let rty = self.type_of(r)?;
                     let want = match (&rty, membership) {
                         (Ty::List(e), true) => (**e).clone(),
+                        (Ty::Dict(k, _), true) => (**k).clone(),
                         _ => rty,
                     };
                     self.expr_ref_hint(l, Some(&want))?
@@ -1817,6 +1862,7 @@ impl Gen {
                 }
                 Ok((Ty::List(Box::new(elem_ty)), Own::Owned))
             }
+            Expr::Index(obj, idx, line) if matches!(self.type_of(obj), Ok(Ty::Dict(..))) => self.dict_index(obj, idx, *line),
             Expr::Index(obj, idx, line) if matches!(self.type_of(obj)?, Ty::Named(_)) => {
                 let Ty::Named(tn) = self.type_of(obj)? else { unreachable!() };
                 let Some(key) = self.find_method(&tn, "__getitem__") else {
@@ -1848,6 +1894,7 @@ impl Gen {
                     other => Err(format!("line {line}: a {other} cannot be indexed")),
                 }
             }
+            Expr::Dict(items, line) => self.dict_literal(items, hint, *line),
             Expr::Field(obj, name, line) => self.field_expr(obj, name, *line, hint),
             Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {
@@ -1890,6 +1937,9 @@ impl Gen {
         if let Some(t) = self.try_overload(op, &lt, &rt) {
             return Ok(t);
         }
+        if let Some(t) = self.try_std_binop(op, &lt, &rt) {
+            return Ok(t);
+        }
         let equality = matches!(op, Op::Eq | Op::Ne);
         let membership = matches!(op, Op::In | Op::NotIn);
         let negate = matches!(op, Op::Ne | Op::NotIn);
@@ -1922,6 +1972,7 @@ impl Gen {
             _ if membership => Err(format!("line {line}: 'in' cannot look for a {lt} in a {rt}")),
             (Ty::Bool, Ty::Bool) if equality => Ok(self.int_compare(op, false)),
             (Ty::Int(a), Ty::Int(_)) if matches!(op, Op::Shl | Op::Shr) => Ok(self.int_op(op, *a)),
+            (Ty::Int(a), Ty::Int(_)) if op == Op::Pow => Ok(self.int_pow(*a)),
             (Ty::Int(_), Ty::Int(_)) if op == Op::TrueDiv => {
                 Err(format!("line {line}: '/' is for floats; use // for integer division"))
             }

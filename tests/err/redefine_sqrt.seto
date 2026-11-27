@@ -1,0 +1,3 @@
+# expect: 'sqrt' is a built-in and cannot be redefined
+def sqrt(x: f64) -> f64:
+    return x
