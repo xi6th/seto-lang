@@ -3,3 +3,4 @@
 *.s
 /out/
 !/runtime/*.s
+/.claude/
