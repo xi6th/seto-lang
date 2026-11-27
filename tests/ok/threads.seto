@@ -1,0 +1,153 @@
+# Threads: spawn moves its arguments in; channels, a mutex and an atomic are the shared handles
+def square(n: i64, out: Channel[i64]):
+    out.send(n * n)
+
+def produce(count: i64, ch: Channel[i64]):
+    for i in range(count):
+        ch.send(i)
+    ch.close()
+
+def total_of(ch: Channel[i64], result: Channel[i64]):
+    t = 0
+    while True:
+        match ch.recv():
+            case Some(v):
+                t += v
+            case None:
+                break
+    result.send(t)
+
+def double_stage(inp: Channel[i64], out: Channel[i64]):
+    while True:
+        match inp.recv():
+            case Some(v):
+                out.send(v * 2)
+            case None:
+                break
+    out.close()
+
+def greet(id: i64, out: Channel[str]):
+    out.send("hello from " + str(id))
+    out.send("bye from " + str(id))
+
+def sum_list(xs: list[i64], out: Channel[i64]):
+    t = 0
+    for x in xs:
+        t += x
+    out.send(t)
+
+class Job:
+    def __init__(self, name: str, work: list[i64]):
+        self.name = name
+        self.work = work
+
+def run_job(job: Job, out: Channel[str]):
+    job.work.append(100)                       # the thread owns the job and may change it
+    out.send(job.name + ":" + str(len(job.work)))
+
+def bump_many(m: Mutex[i64], n: i64):
+    for i in range(n):
+        v = m.lock()
+        m.unlock(v + 1)
+
+def add_many(a: Atomic, n: i64):
+    for i in range(n):
+        a.add(1)
+
+# fan out: 4 workers, results in any order, summed
+results = Channel[i64]()
+tasks: list[Task] = []
+for i in range(1, 5):
+    tasks.append(spawn(square, i, results.share()))
+for t in tasks:
+    t.join()
+print(len(results))
+total = 0
+for i in range(4):
+    total += results.recv().unwrap()
+print(total)
+print(results.try_recv().is_none())
+
+# a bounded channel: the producer blocks until the consumer catches up
+pipe = Channel[i64](2)
+answer = Channel[i64]()
+p = spawn(produce, 200, pipe.share())
+c = spawn(total_of, pipe.share(), answer.share())
+p.join()
+c.join()
+print(answer.recv().unwrap())
+
+# a pipeline: produce -> double -> sum
+raw = Channel[i64](4)
+doubled = Channel[i64](4)
+final = Channel[i64]()
+s1 = spawn(produce, 50, raw.share())
+s2 = spawn(double_stage, raw.share(), doubled.share())
+s3 = spawn(total_of, doubled.share(), final.share())
+s1.join()
+s2.join()
+s3.join()
+print(final.recv().unwrap())
+
+# heap values travel through channels and are owned by the receiver
+words: list[Channel[str]] = []
+greeters: list[Task] = []
+for i in range(3):
+    ch = Channel[str]()
+    greeters.append(spawn(greet, i, ch.share()))
+    words.append(ch)
+for g in greeters:
+    g.join()
+for w in words:
+    print(w.recv().unwrap())
+    print(w.recv().unwrap())
+
+# lists and objects are moved into threads
+lists_out = Channel[i64]()
+spawn(sum_list, [1, 2, 3, 4], lists_out.share()).join()
+print(lists_out.recv().unwrap())
+job_out = Channel[str]()
+spawn(run_job, Job("build", [1, 2]), job_out.share()).join()
+print(job_out.recv().unwrap())
+
+# a mutex serializes updates; an atomic counts without locking
+counter = mutex(0)
+workers: list[Task] = []
+for i in range(8):
+    workers.append(spawn(bump_many, counter.share(), 100))
+for w in workers:
+    w.join()
+print(counter.lock())
+
+hits = Atomic()
+adders: list[Task] = []
+for i in range(8):
+    adders.append(spawn(add_many, hits.share(), 1000))
+for a in adders:
+    a.join()
+print(hits.get())
+
+# closed channels
+closed = Channel[i64]()
+closed.send(1)
+closed.close()
+print(closed.is_closed())
+print(closed.send(2))
+print(closed.recv().unwrap())
+print(closed.recv().is_none())
+
+# the clone of a handle shares it
+a = Channel[i64]()
+b = a.clone()
+a.send(5)
+print(b.recv().unwrap())
+
+def report(a: ref[Atomic]):
+    print(a.get())
+
+# tasks that are never joined are waited for when main ends
+late = Atomic()
+for i in range(4):
+    spawn(add_many, late.share(), 500)
+defer(report(late))        # runs after main waited for the tasks
+print("main finished")

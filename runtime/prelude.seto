@@ -77,3 +77,95 @@ class Result[T, E](Enum):
                 return v
             case Result.Err(_):
                 return default
+
+# ---- Concurrency ----------------------------------------------------------------------------
+# A value is owned by exactly one thread. spawn() moves its arguments into the new thread; threads
+# communicate through channels (the value moves in on send and out on recv) and share only these
+# handles, which are reference counted: `.share()` (or `.clone()`) takes another reference, and
+# dropping a handle releases it.
+
+class Task:
+    def __init__(self, h: i64):
+        self.h = h
+
+    def join(self):
+        __task_join(self.h)
+
+class Channel[T]:
+    def __init__(self, capacity: i64 = 0, handle: i64 = 0):
+        self.h: i64 = __chan_open(capacity, __is_heap[T](), handle)
+
+    def __del__(self):
+        __chan_release(self.h)
+
+    def __copy__(self) -> Channel[T]:
+        return Channel[T](0, self.h)
+
+    def share(self) -> Channel[T]:
+        return Channel[T](0, self.h)
+
+    def send(self, v: T) -> bool:
+        return __chan_send(self.h, __to_word(v))
+
+    def recv(self) -> Option[T]:
+        if __chan_recv(self.h):
+            return Some(__from_word[T](__chan_word()))
+        return None
+
+    def try_recv(self) -> Option[T]:
+        if __chan_try_recv(self.h):
+            return Some(__from_word[T](__chan_word()))
+        return None
+
+    def close(self):
+        __chan_close(self.h)
+
+    def is_closed(self) -> bool:
+        return __chan_closed(self.h)
+
+    def __len__(self) -> i64:
+        return __chan_len(self.h)
+
+class Mutex[T]:
+    def __init__(self, ch: Channel[T]):
+        self.ch = ch
+
+    def lock(self) -> T:
+        match self.ch.recv():
+            case Some(v):
+                return v
+            case None:
+                panic("the mutex is closed")
+
+    def unlock(self, v: T):
+        self.ch.send(v)
+
+    def share(self) -> Mutex[T]:
+        return Mutex(self.ch.share())
+
+    def __copy__(self) -> Mutex[T]:
+        return Mutex(self.ch.share())
+
+def mutex[T](value: T) -> Mutex[T]:
+    ch = Channel[T](1)
+    ch.send(value)
+    return Mutex(ch)
+
+class Atomic:
+    def __init__(self, init: i64 = 0, handle: i64 = 0):
+        self.h: i64 = __atomic_open(init, handle)
+
+    def __del__(self):
+        __atomic_release(self.h)
+
+    def __copy__(self) -> Atomic:
+        return Atomic(0, self.h)
+
+    def share(self) -> Atomic:
+        return Atomic(0, self.h)
+
+    def add(self, n: i64) -> i64:
+        return __atomic_add(self.h, n)
+
+    def get(self) -> i64:
+        return __atomic_get(self.h)

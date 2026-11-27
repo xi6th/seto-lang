@@ -1,0 +1,6 @@
+# expect: use of moved value 's'
+def work(s: str):
+    print(s)
+s = "a" + "b"
+spawn(work, s)
+print(s)

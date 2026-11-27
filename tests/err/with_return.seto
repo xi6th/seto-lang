@@ -1,0 +1,10 @@
+# expect: a with body cannot return, break or continue
+class R:
+    n: i64
+    def __exit__(self):
+        pass
+def f() -> i64:
+    with R(1):
+        return 5
+    return 0
+print(f())

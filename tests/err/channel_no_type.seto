@@ -1,0 +1,4 @@
+# expect: cannot infer the type parameter T of Channel
+def work(s: str):
+    print(s)
+ch = Channel()

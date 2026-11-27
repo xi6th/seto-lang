@@ -1,0 +1,33 @@
+body
+second deferred
+first deferred
+x is 2
+n=1
+cleanup
+1
+not early
+cleanup
+2
+working
+moved in!
+before
+deferred string
+using a and b
+close b
+close a
+body done
+only when flag
+body done
+result cleanup
+Result[i64, str].Ok(6)
+result cleanup
+Result[i64, str].Err('negative')
+failing cleanup
+Result[i64, str].Err('boom')
+inside with w
+exit w
+after with
+anonymous resource
+exit anon
+end of main
+main deferred

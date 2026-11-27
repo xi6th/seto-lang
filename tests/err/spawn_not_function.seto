@@ -1,0 +1,2 @@
+# expect: spawn needs a (non-generic) function; 'nope' is not one
+spawn(nope)

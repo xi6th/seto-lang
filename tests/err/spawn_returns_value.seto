@@ -1,0 +1,4 @@
+# expect: a spawned function cannot return a value; send results through a Channel
+def f() -> i64:
+    return 1
+spawn(f)

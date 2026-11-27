@@ -1,0 +1,4 @@
+# expect: borrows a parameter (ref[str])
+def look(s: ref[str]):
+    print(s)
+spawn(look, "x")
