@@ -1,0 +1,17 @@
+# Strings: + (join), len, slicing s[lo:hi], ==, !=, str(n)
+def is_ssh(banner: str) -> bool:
+    return banner[:4] == "SSH-"
+
+def version(banner: str) -> str:
+    # "SSH-2.0-OpenSSH_9.6" -> "OpenSSH_9.6"
+    return banner[8:]
+
+b = "SSH-2.0-OpenSSH_9.6"
+print(len(b))
+print(is_ssh(b))
+print(is_ssh("HTTP/1.1 200 OK"))
+print(version(b))
+print("port " + str(22) + "/tcp: " + b[0:3])
+print(b[-3:])
+print(b[100:] == "")
+print(b != "SSH-2.0-OpenSSH_9.6")

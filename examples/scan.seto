@@ -1,0 +1,12 @@
+# Minimal TCP connect scanner (only scan hosts you own or are authorised to test)
+host = "127.0.0.1"
+port = 20
+found = 0
+while port <= 25:
+    if tcp_open(host, port):
+        print("open:")
+        print(port)
+        found = found + 1
+    port = port + 1
+print("scan finished")
+print(found)

@@ -1,0 +1,30 @@
+# Functions: typed parameters, return values, recursion, calls before definition
+def fib(n: int) -> int:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+def is_open(host: str, port: int) -> bool:
+    return tcp_open(host, port)
+
+def scan(host: str, lo: int, hi: int) -> int:
+    found = 0
+    p = lo
+    while p <= hi:
+        if is_open(host, p):
+            print(p)
+            found = found + 1
+        p = p + 1
+    return found
+
+def banner(text: str):
+    print("== " )
+    print(text)
+
+banner("results")
+print(fib(20))
+print(scan("127.0.0.1", 8760, 8765))
+print(later(4))
+
+def later(x: int) -> int:
+    return x * x

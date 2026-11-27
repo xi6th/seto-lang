@@ -1,0 +1,2 @@
+# expect: == and != need two values of the same type
+print("a" == 1)

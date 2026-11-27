@@ -1,0 +1,15 @@
+# Arithmetic, variables, loops, conditions
+x = 2 + 3 * 4
+print(x)
+
+i = 0
+while i < 5:
+    if i % 2 == 0 and i != 4:
+        print("even")
+    elif i == 4:
+        print("last")
+    else:
+        print("odd")
+    i = i + 1
+
+print(not (x == 14))

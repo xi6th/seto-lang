@@ -1,0 +1,217 @@
+//! Python-style lexer: significant indentation (INDENT/DEDENT/NEWLINE tokens),
+//! `#` comments, single or double quoted strings, implicit line joining inside () and [].
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tok {
+    Int(i64),
+    Str(String),
+    Ident(String),
+    If,
+    Elif,
+    Else,
+    While,
+    True,
+    False,
+    And,
+    Or,
+    Not,
+    Pass,
+    Def,
+    Return,
+    Arrow,
+    Plus,
+    Minus,
+    Star,
+    DSlash,
+    Percent,
+    LParen,
+    RParen,
+    LBracket,
+    RBracket,
+    Comma,
+    Colon,
+    Assign,
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+    Newline,
+    Indent,
+    Dedent,
+    Eof,
+}
+
+#[derive(Debug, Clone)]
+pub struct Token {
+    pub tok: Tok,
+    pub line: usize,
+}
+
+pub fn lex(src: &str) -> Result<Vec<Token>, String> {
+    let mut out: Vec<Token> = Vec::new();
+    let mut indents: Vec<usize> = vec![0];
+    let mut paren: usize = 0;
+    let mut last_line = 1;
+
+    for (idx, raw) in src.lines().enumerate() {
+        let line = idx + 1;
+        last_line = line;
+        let chars: Vec<char> = raw.chars().collect();
+        let mut i = 0;
+
+        if paren == 0 {
+            let mut width = 0;
+            while i < chars.len() && (chars[i] == ' ' || chars[i] == '\t') {
+                if chars[i] == '\t' {
+                    return Err(format!("line {line}: tabs are not allowed, indent with spaces"));
+                }
+                width += 1;
+                i += 1;
+            }
+            if i >= chars.len() || chars[i] == '#' {
+                continue; // blank or comment-only line
+            }
+            let top = *indents.last().unwrap();
+            if width > top {
+                indents.push(width);
+                out.push(Token { tok: Tok::Indent, line });
+            } else if width < top {
+                while width < *indents.last().unwrap() {
+                    indents.pop();
+                    out.push(Token { tok: Tok::Dedent, line });
+                }
+                if width != *indents.last().unwrap() {
+                    return Err(format!("line {line}: unindent does not match any outer indentation level"));
+                }
+            }
+        }
+
+        while i < chars.len() {
+            let c = chars[i];
+            match c {
+                ' ' | '\t' | '\r' => i += 1,
+                '#' => break,
+                '"' | '\'' => {
+                    let quote = c;
+                    i += 1;
+                    let mut s = String::new();
+                    loop {
+                        match chars.get(i) {
+                            None => return Err(format!("line {line}: unterminated string")),
+                            Some(&q) if q == quote => {
+                                i += 1;
+                                break;
+                            }
+                            Some('\\') => {
+                                i += 1;
+                                match chars.get(i) {
+                                    Some('n') => s.push('\n'),
+                                    Some('t') => s.push('\t'),
+                                    Some('r') => s.push('\r'),
+                                    Some('0') => s.push('\0'),
+                                    Some('"') => s.push('"'),
+                                    Some('\'') => s.push('\''),
+                                    Some('\\') => s.push('\\'),
+                                    other => return Err(format!("line {line}: bad escape {other:?}")),
+                                }
+                                i += 1;
+                            }
+                            Some(&ch) => {
+                                s.push(ch);
+                                i += 1;
+                            }
+                        }
+                    }
+                    out.push(Token { tok: Tok::Str(s), line });
+                }
+                c if c.is_ascii_digit() => {
+                    let start = i;
+                    while i < chars.len() && chars[i].is_ascii_digit() {
+                        i += 1;
+                    }
+                    let text: String = chars[start..i].iter().collect();
+                    let n = text.parse::<i64>().map_err(|_| format!("line {line}: integer too large: {text}"))?;
+                    out.push(Token { tok: Tok::Int(n), line });
+                }
+                c if c.is_alphabetic() || c == '_' => {
+                    let start = i;
+                    while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                        i += 1;
+                    }
+                    let word: String = chars[start..i].iter().collect();
+                    let tok = match word.as_str() {
+                        "if" => Tok::If,
+                        "elif" => Tok::Elif,
+                        "else" => Tok::Else,
+                        "while" => Tok::While,
+                        "True" => Tok::True,
+                        "False" => Tok::False,
+                        "and" => Tok::And,
+                        "or" => Tok::Or,
+                        "not" => Tok::Not,
+                        "pass" => Tok::Pass,
+                        "def" => Tok::Def,
+                        "return" => Tok::Return,
+                        _ => Tok::Ident(word),
+                    };
+                    out.push(Token { tok, line });
+                }
+                _ => {
+                    let next = chars.get(i + 1).copied();
+                    let (tok, len) = match (c, next) {
+                        ('=', Some('=')) => (Tok::Eq, 2),
+                        ('-', Some('>')) => (Tok::Arrow, 2),
+                        ('!', Some('=')) => (Tok::Ne, 2),
+                        ('<', Some('=')) => (Tok::Le, 2),
+                        ('>', Some('=')) => (Tok::Ge, 2),
+                        ('/', Some('/')) => (Tok::DSlash, 2),
+                        ('/', _) => return Err(format!("line {line}: there are no floats yet; use // for integer division")),
+                        ('=', _) => (Tok::Assign, 1),
+                        ('<', _) => (Tok::Lt, 1),
+                        ('>', _) => (Tok::Gt, 1),
+                        ('+', _) => (Tok::Plus, 1),
+                        ('-', _) => (Tok::Minus, 1),
+                        ('*', _) => (Tok::Star, 1),
+                        ('%', _) => (Tok::Percent, 1),
+                        ('[', _) => {
+                            paren += 1;
+                            (Tok::LBracket, 1)
+                        }
+                        (']', _) => {
+                            paren = paren.checked_sub(1).ok_or(format!("line {line}: unmatched ']'"))?;
+                            (Tok::RBracket, 1)
+                        }
+                        (',', _) => (Tok::Comma, 1),
+                        (':', _) => (Tok::Colon, 1),
+                        ('(', _) => {
+                            paren += 1;
+                            (Tok::LParen, 1)
+                        }
+                        (')', _) => {
+                            paren = paren.checked_sub(1).ok_or(format!("line {line}: unmatched ')'"))?;
+                            (Tok::RParen, 1)
+                        }
+                        _ => return Err(format!("line {line}: unexpected character '{c}'")),
+                    };
+                    out.push(Token { tok, line });
+                    i += len;
+                }
+            }
+        }
+        if paren == 0 {
+            out.push(Token { tok: Tok::Newline, line });
+        }
+    }
+
+    if paren != 0 {
+        return Err(format!("line {last_line}: missing ')' or ']'"));
+    }
+    while indents.len() > 1 {
+        indents.pop();
+        out.push(Token { tok: Tok::Dedent, line: last_line });
+    }
+    out.push(Token { tok: Tok::Eof, line: last_line });
+    Ok(out)
+}

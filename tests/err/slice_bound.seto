@@ -1,0 +1,2 @@
+# expect: slice bounds must be Ints
+print("abc"["a":])

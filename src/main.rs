@@ -1,0 +1,89 @@
+mod codegen;
+mod lexer;
+mod parser;
+
+use std::path::{Path, PathBuf};
+use std::process::{exit, Command};
+
+const RT_CPP: &str = include_str!("../runtime/rt.cpp");
+const RT_ASM: &str = include_str!("../runtime/sys.s");
+
+fn usage() -> ! {
+    eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm]");
+    exit(2);
+}
+
+fn compile(src: &str) -> Result<String, String> {
+    let toks = lexer::lex(src)?;
+    let prog = parser::Parser::new(toks).program()?;
+    codegen::Gen::new().compile(&prog)
+}
+
+fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
+    let status = cmd.status().map_err(|e| format!("{what}: could not start ({e})"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{what} failed"))
+    }
+}
+
+fn main() {
+    let mut input: Option<String> = None;
+    let mut output: Option<String> = None;
+    let mut emit_asm = false;
+
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "-o" => output = Some(args.next().unwrap_or_else(|| usage())),
+            "--emit-asm" => emit_asm = true,
+            "-h" | "--help" => usage(),
+            _ if input.is_none() => input = Some(a),
+            _ => usage(),
+        }
+    }
+    let input = input.unwrap_or_else(|| usage());
+    let src = std::fs::read_to_string(&input).unwrap_or_else(|e| {
+        eprintln!("setoc: cannot read {input}: {e}");
+        exit(1);
+    });
+
+    let asm = compile(&src).unwrap_or_else(|e| {
+        eprintln!("{input}: error: {e}");
+        exit(1);
+    });
+
+    let stem = Path::new(&input).file_stem().and_then(|s| s.to_str()).unwrap_or("a").to_string();
+    if emit_asm {
+        let path = output.unwrap_or_else(|| format!("{stem}.s"));
+        std::fs::write(&path, asm).unwrap_or_else(|e| {
+            eprintln!("setoc: cannot write {path}: {e}");
+            exit(1);
+        });
+        return;
+    }
+
+    let out = output.unwrap_or_else(|| stem.clone());
+    let tmp: PathBuf = std::env::temp_dir().join(format!("setoc-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).expect("cannot create temp dir");
+    let t = |n: &str| tmp.join(n);
+
+    let result = (|| -> Result<(), String> {
+        std::fs::write(t("prog.s"), &asm).map_err(|e| e.to_string())?;
+        std::fs::write(t("sys.s"), RT_ASM).map_err(|e| e.to_string())?;
+        std::fs::write(t("rt.cpp"), RT_CPP).map_err(|e| e.to_string())?;
+        run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
+        run(Command::new("as").arg(t("sys.s")).arg("-o").arg(t("sys.o")), "assembling runtime")?;
+        run(Command::new("g++").args(["-O2", "-c"]).arg(t("rt.cpp")).arg("-o").arg(t("rt.o")), "compiling C++ runtime")?;
+        run(
+            Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(t("rt.o")).arg("-o").arg(&out),
+            "linking",
+        )
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    if let Err(e) = result {
+        eprintln!("setoc: {e}");
+        exit(1);
+    }
+}
