@@ -1,0 +1,4 @@
+# expect: a C cannot be indexed: define __getitem__
+class C:
+    n: i64
+print(C(1)[0])

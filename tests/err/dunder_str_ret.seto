@@ -1,0 +1,5 @@
+# expect: __str__ must return a str
+class C:
+    n: i64
+    def __str__(self) -> i64:
+        return 1

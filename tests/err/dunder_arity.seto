@@ -1,0 +1,5 @@
+# expect: __eq__ takes self and 1 more parameter(s)
+class C:
+    n: i64
+    def __eq__(self) -> bool:
+        return True

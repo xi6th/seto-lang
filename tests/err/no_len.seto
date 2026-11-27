@@ -1,0 +1,4 @@
+# expect: a C has no len(): define __len__
+class C:
+    n: i64
+print(len(C(1)))

@@ -1,0 +1,114 @@
+# Special (dunder) methods: printing, comparison, operators, indexing, len, in, and destructors
+class Vec2:
+    def __init__(self, x: f64, y: f64):
+        self.x = x
+        self.y = y
+
+    def __str__(self) -> str:
+        return "(" + str(self.x) + ", " + str(self.y) + ")"
+
+    def __repr__(self) -> str:
+        return "Vec2<" + str(self.x) + "," + str(self.y) + ">"
+
+    def __eq__(self, other: Vec2) -> bool:
+        return self.x == other.x and self.y == other.y
+
+    def __add__(self, other: Vec2) -> Vec2:
+        return Vec2(self.x + other.x, self.y + other.y)
+
+    def __sub__(self, other: Vec2) -> Vec2:
+        return Vec2(self.x - other.x, self.y - other.y)
+
+    def __mul__(self, k: f64) -> Vec2:
+        return Vec2(self.x * k, self.y * k)
+
+    def __rmul__(self, k: f64) -> Vec2:
+        return Vec2(self.x * k, self.y * k)
+
+    def __neg__(self) -> Vec2:
+        return Vec2(-self.x, -self.y)
+
+    def __lt__(self, other: Vec2) -> bool:
+        return self.x * self.x + self.y * self.y < other.x * other.x + other.y * other.y
+
+    def __len__(self) -> i64:
+        return 2
+
+    def __getitem__(self, i: i64) -> f64:
+        if i == 0:
+            return self.x
+        return self.y
+
+    def __contains__(self, v: f64) -> bool:
+        return self.x == v or self.y == v
+
+a = Vec2(1.0, 2.0)
+b = Vec2(3.0, 5.0)
+print(a)                      # __str__
+print(str(b))
+print([a.clone(), b.clone()])   # lists use __repr__
+print(a + b)
+print(b - a)
+print(a * 3.0)
+print(2.0 * b)                # __rmul__
+print(-a)
+print(a == Vec2(1.0, 2.0))
+print(a != b)
+print(a == b)
+print(a < b)
+print(b < a)
+print(a > b)                  # reflected: b < a
+print(len(a))
+print(a[0] + a[1])
+print(2.0 in a)
+print(7.0 in a)
+print(7.0 not in a)
+print(a + b + a)
+print([a.clone(), b.clone()] == [Vec2(1.0, 2.0), Vec2(3.0, 5.0)])
+print(Vec2(0.0, 0.0) in [a.clone(), Vec2(0.0, 0.0)])
+
+class Grid:
+    def __init__(self, n: i64):
+        self.cells: list[i64] = []
+        for i in range(n):
+            self.cells.append(i * 10)
+
+    def __getitem__(self, i: i64) -> i64:
+        return self.cells[i]
+
+    def __setitem__(self, i: i64, v: i64):
+        self.cells[i] = v
+
+    def __len__(self) -> i64:
+        return len(self.cells)
+
+g = Grid(4)
+g[1] = 99
+g[2] += 1
+print(g[0] + g[1] + g[2] + g[3])
+print(len(g))
+
+class Plain:
+    n: i64
+print(Plain(3))
+print(str(Plain(4)))
+
+class Tracker:
+    def __init__(self, name: str):
+        self.name = name
+
+    def __del__(self):
+        print("drop " + self.name)
+
+def scope():
+    t = Tracker("inner")
+    print("in scope")
+
+print("start")
+scope()
+x = Tracker("a")
+x = Tracker("b")              # the old one is dropped here
+print("middle")
+moved = Tracker("m")
+holder = [moved]              # moved into the list
+print("before end")

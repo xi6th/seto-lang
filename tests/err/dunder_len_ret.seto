@@ -1,0 +1,5 @@
+# expect: __len__ must return an integer
+class C:
+    n: i64
+    def __len__(self) -> bool:
+        return True

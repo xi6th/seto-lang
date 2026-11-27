@@ -1,0 +1,5 @@
+# expect: __del__ must return nothing
+class C:
+    n: i64
+    def __del__(self) -> i64:
+        return 1

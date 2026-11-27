@@ -7,8 +7,98 @@
 //! static object.
 
 use super::*;
-use crate::parser::{Arm, Pattern, TypeKind};
+use crate::parser::{Arm, Func, Op, Pattern, TypeKind};
 use numeric::is_literal_expr;
+
+/// What a special method must return.
+#[derive(Clone, Copy)]
+enum Res {
+    Any,
+    Nothing,
+    Str,
+    Bool,
+    Int,
+}
+
+/// The special methods Seto knows: (name, parameters after self, result).
+const SPECIAL: &[(&str, usize, Res)] = &[
+    ("__str__", 0, Res::Str),
+    ("__repr__", 0, Res::Str),
+    ("__eq__", 1, Res::Bool),
+    ("__ne__", 1, Res::Bool),
+    ("__lt__", 1, Res::Bool),
+    ("__le__", 1, Res::Bool),
+    ("__gt__", 1, Res::Bool),
+    ("__ge__", 1, Res::Bool),
+    ("__len__", 0, Res::Int),
+    ("__contains__", 1, Res::Bool),
+    ("__getitem__", 1, Res::Any),
+    ("__setitem__", 2, Res::Nothing),
+    ("__del__", 0, Res::Nothing),
+    ("__neg__", 0, Res::Any),
+    ("__invert__", 0, Res::Any),
+    ("__add__", 1, Res::Any),
+    ("__sub__", 1, Res::Any),
+    ("__mul__", 1, Res::Any),
+    ("__truediv__", 1, Res::Any),
+    ("__floordiv__", 1, Res::Any),
+    ("__mod__", 1, Res::Any),
+    ("__and__", 1, Res::Any),
+    ("__or__", 1, Res::Any),
+    ("__xor__", 1, Res::Any),
+    ("__lshift__", 1, Res::Any),
+    ("__rshift__", 1, Res::Any),
+    ("__radd__", 1, Res::Any),
+    ("__rsub__", 1, Res::Any),
+    ("__rmul__", 1, Res::Any),
+    ("__rtruediv__", 1, Res::Any),
+    ("__rfloordiv__", 1, Res::Any),
+    ("__rmod__", 1, Res::Any),
+    ("__rand__", 1, Res::Any),
+    ("__ror__", 1, Res::Any),
+    ("__rxor__", 1, Res::Any),
+];
+
+/// The special method for a binary operator, and the reflected one tried when only the right
+/// operand is a class (`2.0 * v` calls `v.__rmul__(2.0)`).
+fn op_special(op: Op) -> Option<(&'static str, Option<&'static str>)> {
+    Some(match op {
+        Op::Add => ("__add__", Some("__radd__")),
+        Op::Sub => ("__sub__", Some("__rsub__")),
+        Op::Mul => ("__mul__", Some("__rmul__")),
+        Op::TrueDiv => ("__truediv__", Some("__rtruediv__")),
+        Op::Div => ("__floordiv__", Some("__rfloordiv__")),
+        Op::Mod => ("__mod__", Some("__rmod__")),
+        Op::BitAnd => ("__and__", Some("__rand__")),
+        Op::BitOr => ("__or__", Some("__ror__")),
+        Op::BitXor => ("__xor__", Some("__rxor__")),
+        Op::Shl => ("__lshift__", None),
+        Op::Shr => ("__rshift__", None),
+        Op::Lt => ("__lt__", Some("__gt__")),
+        Op::Gt => ("__gt__", Some("__lt__")),
+        Op::Le => ("__le__", Some("__ge__")),
+        Op::Ge => ("__ge__", Some("__le__")),
+        Op::Ne => ("__ne__", None),
+        _ => return None,
+    })
+}
+
+/// In a special method the operands after `self` are only looked at, so a heap-typed `other`
+/// written by value (`def __add__(self, other: Vec)`) is a borrow. (`__setitem__` keeps its value
+/// by-value: it moves into the container.)
+pub(super) fn normalize_special(f: &Func) -> Func {
+    let mut f = f.clone();
+    let method = f.name.split_once('.').map(|x| x.1).unwrap_or("");
+    if SPECIAL.iter().any(|s| s.0 == method) {
+        let borrowed = if method == "__setitem__" { 1 } else { f.params.len() };
+        for p in f.params.iter_mut().skip(1).take(borrowed) {
+            if p.1.is_heap() {
+                p.1 = Ty::Ref(Box::new(p.1.clone()));
+            }
+        }
+    }
+    f
+}
 
 /// (variant name, field names if it has them, payload types)
 type VariantRow = (String, Option<Vec<String>>, Vec<Ty>);
@@ -50,6 +140,34 @@ impl Gen {
     /// Check the decorated methods and remember which are properties.
     pub(super) fn register_methods(&mut self, funcs: &[Func]) -> R<()> {
         for f in funcs {
+            if let Some((_, m)) = f.name.split_once('.') {
+                if m.starts_with("__") && m.ends_with("__") && m != "__init__" {
+                    let Some(&(_, n, res)) = SPECIAL.iter().find(|s| s.0 == m) else {
+                        return Err(format!("line {}: the special method {m} is not supported", f.line));
+                    };
+                    if f.params.len() != n + 1 || f.params.first().is_none_or(|p| p.0 != "self") {
+                        return Err(format!("line {}: {m} takes self and {n} more parameter(s)", f.line));
+                    }
+                    let ok = matches!(
+                        (res, &f.ret),
+                        (Res::Any, Some(_))
+                            | (Res::Nothing, None)
+                            | (Res::Str, Some(Ty::Str))
+                            | (Res::Bool, Some(Ty::Bool))
+                            | (Res::Int, Some(Ty::Int(_)))
+                    );
+                    if !ok {
+                        let want = match res {
+                            Res::Any => "a value",
+                            Res::Nothing => "nothing",
+                            Res::Str => "a str",
+                            Res::Bool => "a bool",
+                            Res::Int => "an integer",
+                        };
+                        return Err(format!("line {}: {m} must return {want}", f.line));
+                    }
+                }
+            }
             let first_is_self = f.params.first().is_some_and(|p| p.0 == "self");
             let owner = f.name.split('.').next().unwrap_or("").to_string();
             for d in &f.decorators {
@@ -227,7 +345,14 @@ impl Gen {
                 }
                 TypeKind::Enum(vs) => (4, vs.iter().map(|(n, t)| (n.clone(), None, t.clone())).collect()),
             };
-            let _ = writeln!(out, ".LD_{tn}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tn}", variants.len());
+            // Special methods the runtime may call (printing, ==, destruction).
+            let hook = |g: &Self, m: &str| g.sigs.get(&format!("{tn}.{m}")).map_or("0".to_string(), |s| s.sym.clone());
+            let (h_str, h_repr, h_eq, h_del) = (hook(self, "__str__"), hook(self, "__repr__"), hook(self, "__eq__"), hook(self, "__del__"));
+            let _ = writeln!(
+                out,
+                ".LD_{tn}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tn}, {h_str}, {h_repr}, {h_eq}, {h_del}",
+                variants.len()
+            );
             let _ = writeln!(out, ".LV_{tn}:");
             for (i, (vn, fnames, tys)) in variants.iter().enumerate() {
                 let vnm = self.str_lit(vn);
@@ -346,6 +471,62 @@ impl Gen {
             }
         }
         Ok(Ty::Named(tn.to_string()))
+    }
+
+    /// `a + b`, `a < b`, `2.0 * v`, `x in c`, `a != b`: call the class's special method when the
+    /// operands call for one. lhs is in rax, rhs in rcx (heap operands are borrowed pointers).
+    pub(super) fn try_overload(&mut self, op: Op, lt: &Ty, rt: &Ty) -> Option<Ty> {
+        if matches!(op, Op::In | Op::NotIn) {
+            let Ty::Named(tn) = rt else { return None };
+            let sig = self.sigs.get(&format!("{tn}.__contains__"))?.clone();
+            if split_ref(&sig.params[1]).1 != *lt {
+                return None;
+            }
+            self.emit("mov rdi, rcx");
+            self.emit("mov rsi, rax");
+            self.call(&sig.sym);
+            if op == Op::NotIn {
+                self.emit("xor rax, 1");
+            }
+            return Some(Ty::Bool);
+        }
+        let (fwd, refl) = op_special(op)?;
+        if let Ty::Named(tn) = lt {
+            if let Some(sig) = self.sigs.get(&format!("{tn}.{fwd}")).cloned() {
+                if split_ref(&sig.params[1]).1 == *rt {
+                    self.emit("mov rdi, rax");
+                    self.emit("mov rsi, rcx");
+                    self.call(&sig.sym);
+                    return sig.ret;
+                }
+            }
+        }
+        if let (Some(r), Ty::Named(tn)) = (refl, rt) {
+            if let Some(sig) = self.sigs.get(&format!("{tn}.{r}")).cloned() {
+                if split_ref(&sig.params[1]).1 == *lt {
+                    self.emit("mov rdi, rcx");
+                    self.emit("mov rsi, rax");
+                    self.call(&sig.sym);
+                    return sig.ret;
+                }
+            }
+        }
+        None
+    }
+
+    /// Does `inner` have a class type that defines `special`?
+    pub(super) fn unary_overload_possible(&mut self, inner: &Expr, special: &str) -> bool {
+        matches!(self.type_of(inner), Ok(Ty::Named(tn)) if self.sigs.contains_key(&format!("{tn}.{special}")))
+    }
+
+    /// `-x` and `~x` on a class with `__neg__` / `__invert__`.
+    pub(super) fn unary_overload(&mut self, inner: &Expr, special: &str) -> R<Option<Ty>> {
+        let Ty::Named(tn) = self.type_of(inner)? else { return Ok(None) };
+        let Some(sig) = self.sigs.get(&format!("{tn}.{special}")).cloned() else { return Ok(None) };
+        self.expr_ref(inner)?;
+        self.emit("mov rdi, rax");
+        self.call(&sig.sym);
+        Ok(sig.ret)
     }
 
     /// `obj.field`: a copy for plain fields, a borrow for heap fields (they cannot be moved out).

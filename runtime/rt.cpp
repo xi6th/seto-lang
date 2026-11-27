@@ -28,6 +28,7 @@ struct Str { long rc; long kind; long len; char data[]; };  // data is also NUL-
 // Field offsets are hard-coded in codegen (len at +16, data pointer at +40): keep in sync.
 struct List { long rc; long kind; long len; long cap; long tag; long *data; };
 
+struct Object;
 // A class or enum. The compiler emits one descriptor per type; a class has exactly one "variant"
 // (its fields). Offsets are hard-coded in codegen: variant at +24, fields from +32.
 struct VDesc {
@@ -41,6 +42,12 @@ struct Desc {
     long kind;  // K_STRUCT or K_ENUM
     long nvariants;
     const VDesc *variants;
+    // Compiled special methods (null when the class does not define them); they follow the C
+    // calling convention, so the runtime can call them directly.
+    Str *(*str_fn)(Object *);
+    Str *(*repr_fn)(Object *);
+    long (*eq_fn)(Object *, Object *);
+    void (*del_fn)(Object *);
 };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
@@ -96,6 +103,7 @@ void rt_drop(void *p) {
         case K_STRUCT:
         case K_ENUM: {
             Object *ob = (Object *)o;
+            if (ob->desc->del_fn) ob->desc->del_fn(ob);  // __del__ runs while the object is still whole
             const VDesc &v = ob->desc->variants[ob->variant];
             for (long i = 0; i < v.nfields; i++)
                 if (tag_heap(v.tags[i])) rt_drop((void *)ob->f[i]);
@@ -372,7 +380,9 @@ static Object *obj_clone(const Object *o) {
 }
 
 static bool obj_eq(const Object *a, const Object *b) {
-    if (a->desc != b->desc || a->variant != b->variant) return false;
+    if (a->desc != b->desc) return false;
+    if (a->desc->eq_fn) return a->desc->eq_fn((Object *)a, (Object *)b) != 0;  // a user-defined __eq__
+    if (a->variant != b->variant) return false;
     const VDesc &v = a->desc->variants[a->variant];
     for (long i = 0; i < v.nfields; i++)
         if (!val_eq(v.tags[i], a->f[i], b->f[i])) return false;
@@ -381,6 +391,12 @@ static bool obj_eq(const Object *a, const Object *b) {
 
 // Point(x=1.0, y=2.0)  /  Shape.Circle(2.0)  /  Shape.Empty
 static void repr_obj(std::string &out, const Object *o) {
+    if (o->desc->repr_fn) {  // a user-defined __repr__
+        Str *s = o->desc->repr_fn((Object *)o);
+        out.append(s->data, (size_t)s->len);
+        rt_drop(s);
+        return;
+    }
     const VDesc &v = o->desc->variants[o->variant];
     out += o->desc->name;
     if (o->desc->kind == K_ENUM) { out += '.'; out += v.name; }
@@ -449,16 +465,27 @@ Object *rt_obj_new(const Desc *d, long variant, long n) { return obj_alloc(d, va
 Object *rt_obj_clone(Object *o) { return obj_clone(o); }
 long rt_obj_eq(Object *a, Object *b) { return obj_eq(a, b); }
 
+// print() and str() use __str__ when there is one, else the representation.
+static void str_obj(std::string &out, const Object *o) {
+    if (o->desc->str_fn) {
+        Str *s = o->desc->str_fn((Object *)o);
+        out.append(s->data, (size_t)s->len);
+        rt_drop(s);
+    } else {
+        repr_obj(out, o);
+    }
+}
+
 void rt_print_obj(Object *o) {
     std::string s;
-    repr_obj(s, o);
+    str_obj(s, o);
     s += '\n';
     rt_sys_write(1, s.data(), (long)s.size());
 }
 
 Str *rt_str_from_obj(Object *o) {
     std::string s;
-    repr_obj(s, o);
+    str_obj(s, o);
     Str *r = str_alloc((long)s.size());
     std::memcpy(r->data, s.data(), s.size());
     return r;

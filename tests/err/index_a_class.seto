@@ -1,4 +1,4 @@
-# expect: line 12: only list items can be assigned to
+# expect: line 12: a C does not support item assignment: define __setitem__
 class Shape(Enum):
     Circle: f64
     Rect: tuple[f64, f64]

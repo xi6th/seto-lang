@@ -1,0 +1,5 @@
+# expect: the special method __hash__ is not supported
+class C:
+    n: i64
+    def __hash__(self) -> i64:
+        return 1

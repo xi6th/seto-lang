@@ -1,0 +1,6 @@
+# expect: '+' needs both sides to have the same type, found C and i64
+class C:
+    n: i64
+    def __add__(self, other: C) -> C:
+        return C(self.n + other.n)
+print(C(1) + 2)

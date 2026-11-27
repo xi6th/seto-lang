@@ -95,6 +95,7 @@ pub struct Gen {
     vars: HashMap<String, Var>,        // variables visible right now
     scopes: Vec<Vec<String>>,          // names declared per open block (scopes[0] = function level)
     globals: BTreeMap<String, Ty>,     // top-level variables of main, stored in .bss
+    global_order: Vec<String>,         // ... in the order they were first assigned (dropped in reverse)
     global_decl: HashSet<String>,      // names declared `global` in the current function
     loops: Vec<(String, String)>,      // (continue label, break label) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
@@ -188,6 +189,7 @@ impl Gen {
             vars: HashMap::new(),
             scopes: Vec::new(),
             globals: BTreeMap::new(),
+            global_order: Vec::new(),
             global_decl: HashSet::new(),
             loops: Vec::new(),
             loop_borrows: Vec::new(),
@@ -232,7 +234,8 @@ impl Gen {
             }
         }
         // Pass 1b: collect signatures so functions can be called before they are defined.
-        for f in &prog.funcs {
+        let funcs: Vec<Func> = prog.funcs.iter().map(types::normalize_special).collect();
+        for f in &funcs {
             if self.types.contains_key(&f.name) {
                 return Err(format!("line {}: '{}' is already a class", f.line, f.name));
             }
@@ -265,23 +268,25 @@ impl Gen {
             );
         }
 
-        self.register_methods(&prog.funcs)?;
-        self.infer_init_fields(&prog.funcs)?;
+        self.register_methods(&funcs)?;
+        self.infer_init_fields(&funcs)?;
 
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
         let main = Func { name: "main".into(), params: vec![], defaults: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
-        for f in &prog.funcs {
+        for f in &funcs {
             text.push_str(&self.function(f)?);
         }
 
+        // Top-level variables are dropped in reverse order of declaration, like locals.
         let drops: String = self
-            .globals
+            .global_order
             .iter()
-            .filter(|(_, t)| t.is_heap())
-            .map(|(n, _)| format!("    mov rdi, [rip + {}]\n    call rt_drop\n", Self::global_sym(n)))
+            .rev()
+            .filter(|n| self.globals[*n].is_heap())
+            .map(|n| format!("    mov rdi, [rip + {}]\n    call rt_drop\n", Self::global_sym(n)))
             .collect();
         let text = text.replace("    #GLOBALS#\n", &drops);
         let descriptors = self.descriptor_text();
@@ -547,6 +552,7 @@ impl Gen {
                 Some(_) => {}
                 None => {
                     self.globals.insert(name.to_string(), ty.clone());
+                    self.global_order.push(name.to_string());
                 }
             }
             format!("[rip + {}]", Self::global_sym(name))
@@ -777,6 +783,15 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::IndexAssign(obj, idx, val, line) => {
+                if let Ty::Named(tn) = self.type_of(obj)? {
+                    let key = format!("{tn}.__setitem__");
+                    let Some(sig) = self.sigs.get(&key).cloned() else {
+                        return Err(format!("line {line}: a {tn} does not support item assignment: define __setitem__"));
+                    };
+                    self.call_sig(&sig, &key, &[obj, idx, val], *line)?;
+                    self.flush_temps(false);
+                    return Ok(());
+                }
                 self.require_mut_place(obj, *line)?;
                 let ot = self.expr_ref(obj)?;
                 let Ty::List(elem) = &ot else {
@@ -1123,6 +1138,14 @@ impl Gen {
         }
         let t = self.expr_ref(&args[0])?;
         let cannot = || format!("line {line}: cannot convert a {t} with {name}()");
+        if let ("len", Ty::Named(tn)) = (name, &t) {
+            let Some(sig) = self.sigs.get(&format!("{tn}.__len__")).cloned() else {
+                return Err(format!("line {line}: a {t} has no len(): define __len__"));
+            };
+            self.emit("mov rdi, rax");
+            self.call(&sig.sym);
+            return Ok(sig.ret.unwrap_or(Ty::INT));
+        }
         if let Some(to) = IntTy::from_name(name) {
             match &t {
                 Ty::Int(_) | Ty::Bool => self.canon(to), // truncate or re-extend into the target type
@@ -1432,6 +1455,11 @@ impl Gen {
                 Ok((Ty::Bool, Own::Value))
             }
             Expr::Neg(inner, line) => {
+                if !matches!(&**inner, Expr::Int(_)) {
+                    if let Some(t) = self.unary_overload(inner, "__neg__")? {
+                        return Ok(fresh(t));
+                    }
+                }
                 if let Expr::Int(n) = &**inner {
                     return Ok((self.int_literal(-*n, hint, *line)?, Own::Value)); // so that -128 fits an i8
                 }
@@ -1447,6 +1475,10 @@ impl Gen {
                     }
                     t => Err(format!("line {line}: unary '-' needs a signed number, found {t}")),
                 }
+            }
+            Expr::Compl(inner, _) if self.unary_overload_possible(inner, "__invert__") => {
+                let t = self.unary_overload(inner, "__invert__")?.expect("checked");
+                Ok(fresh(t))
             }
             Expr::Compl(inner, line) => match self.expr_hint(inner, hint)? {
                 Ty::Int(t) => {
@@ -1548,6 +1580,15 @@ impl Gen {
                 }
                 Ok((Ty::List(Box::new(elem_ty)), Own::Owned))
             }
+            Expr::Index(obj, idx, line) if matches!(self.type_of(obj)?, Ty::Named(_)) => {
+                let Ty::Named(tn) = self.type_of(obj)? else { unreachable!() };
+                let key = format!("{tn}.__getitem__");
+                let Some(sig) = self.sigs.get(&key).cloned() else {
+                    return Err(format!("line {line}: a {tn} cannot be indexed: define __getitem__"));
+                };
+                let t = self.call_sig(&sig, &key, &[&**obj, &**idx], *line)?.expect("__getitem__ returns a value");
+                Ok(fresh(t))
+            }
             Expr::Index(obj, idx, line) => {
                 let ot = self.expr_ref(obj)?;
                 self.emit("push rax");
@@ -1609,6 +1650,9 @@ impl Gen {
     /// Binary operators. Heap operands are only borrowed: the runtime reads them and returns a
     /// fresh value (or a bool), so nothing needs to be dropped here.
     fn binop(&mut self, op: Op, lt: Ty, rt: Ty, line: usize) -> R<Ty> {
+        if let Some(t) = self.try_overload(op, &lt, &rt) {
+            return Ok(t);
+        }
         let equality = matches!(op, Op::Eq | Op::Ne);
         let membership = matches!(op, Op::In | Op::NotIn);
         let negate = matches!(op, Op::Ne | Op::NotIn);

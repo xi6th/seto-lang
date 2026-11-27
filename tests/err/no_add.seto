@@ -1,0 +1,4 @@
+# expect: '+' does not work on C values
+class C:
+    n: i64
+print(C(1) + C(2))

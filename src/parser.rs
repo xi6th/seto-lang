@@ -395,6 +395,10 @@ impl Parser {
                 }
                 if pname == "cls" && params.is_empty() && is_classmethod && *self.peek() != Tok::Colon {
                     // `cls` is the class itself; it is not passed at run time.
+                } else if pname == "other" && owner.is_some() && name.contains(".__") && *self.peek() != Tok::Colon {
+                    // `def __eq__(self, other)`: the other operand is a borrowed object of the same class.
+                    params.push((pname, Ty::Ref(Box::new(Ty::Named(owner.unwrap().to_string())))));
+                    defaults.push(None);
                 } else if pname == "self" && params.is_empty() && *self.peek() != Tok::Colon {
                     // A bare `self` borrows the object (use `self: mut[T]` to change it, `self: T` to consume it);
                     // in `__init__` and the setter it is the object being built or changed.
@@ -402,7 +406,7 @@ impl Parser {
                         return Err(format!("line {pline}: 'self' is only for methods inside a class"));
                     };
                     let this = Box::new(Ty::Named(o.to_string()));
-                    let mutating = name.ends_with(".__init__") || name.ends_with("__set");
+                    let mutating = name.ends_with(".__init__") || name.ends_with("__set") || name.ends_with(".__setitem__");
                     params.push((pname, if mutating { Ty::MutRef(this) } else { Ty::Ref(this) }));
                     defaults.push(None);
                 } else {
