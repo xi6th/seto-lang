@@ -1,0 +1,8 @@
+# expect: loud: T = Mute does not implement Speaker: missing speak
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+def loud[T: Speaker](x: ref[T]) -> str:
+    return "x"
+print(loud(Mute(1)))

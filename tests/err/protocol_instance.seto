@@ -1,0 +1,6 @@
+# expect: is a protocol
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+x = Speaker()

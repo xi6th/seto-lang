@@ -1,3 +1,0 @@
-# expect: bounds on type parameters
-def f[T: Printable](x: T):
-    pass

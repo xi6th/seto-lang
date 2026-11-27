@@ -31,6 +31,7 @@ struct Sig {
     defaults: Vec<Option<Expr>>,
     ret: Option<Ty>,
     vslot: Option<usize>, // call through this vtable slot instead of directly
+    islot: Option<(String, usize)>, // call through a protocol's method table: (protocol, slot)
 }
 
 struct Builtin {
@@ -114,6 +115,7 @@ pub struct Gen {
     generic_funcs: HashMap<String, Func>,      // templates: def first[T](...)
     generic_methods: HashMap<String, Vec<Func>>, // the methods of each generic class
     pending: Vec<Func>,                // instantiated functions still to compile
+    required: HashSet<String>,         // "Proto.method" of protocol methods without a body
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
@@ -216,6 +218,7 @@ impl Gen {
             generic_funcs: HashMap::new(),
             generic_methods: HashMap::new(),
             pending: Vec::new(),
+            required: HashSet::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None },
             labels: 0,
             depth: 0,
@@ -278,9 +281,11 @@ impl Gen {
                     }
                     crate::parser::TypeKind::Enum(out)
                 }
+                crate::parser::TypeKind::Protocol(m) => crate::parser::TypeKind::Protocol(m.clone()),
             };
             self.types.get_mut(&td.name).unwrap().kind = kind;
         }
+        self.resolve_bases(&mut concrete)?;
         self.check_hierarchy(&concrete)?;
         for td in &concrete {
             if td.defaults.iter().flatten().any(|d| !self.is_const_default(d)) {
@@ -289,6 +294,7 @@ impl Gen {
             let tys: Vec<Ty> = match &self.types[&td.name].kind {
                 crate::parser::TypeKind::Struct(f) => f.iter().map(|f| f.1.clone()).collect(),
                 crate::parser::TypeKind::Enum(vs) => vs.iter().flat_map(|v| v.1.iter().cloned()).collect(),
+                crate::parser::TypeKind::Protocol(_) => Vec::new(),
             };
             for t in &tys {
                 self.check_type(t, td.line)?;
@@ -312,18 +318,25 @@ impl Gen {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
+            if f.decorators.iter().any(|d| d == "required") {
+                self.required.insert(f.name.clone());
+            }
         }
 
         self.register_methods(&funcs)?;
         self.prepare_classes(&funcs)?;
         self.build_vtables(&funcs)?;
+        self.check_declared_traits()?;
 
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
         for f in &funcs {
+            if self.required.contains(&f.name) {
+                continue; // a protocol's required method has no body
+            }
             text.push_str(&self.function(f)?);
         }
         while let Some(f) = self.pending.pop() {
@@ -1194,6 +1207,7 @@ impl Gen {
                 defaults: b.params.iter().map(|_| None).collect(),
                 ret: b.ret.clone(),
                 vslot: None,
+                islot: None,
             })
             .ok_or(format!("line {line}: unknown function '{name}'"))
     }
@@ -1272,12 +1286,12 @@ impl Gen {
             }
             let ot = self.expr_ref(obj)?;
             match &ot {
-                Ty::Named(o) if self.is_subclass(tn, o) || self.is_subclass(o, tn) => {}
+                Ty::Named(o) if self.is_subclass(tn, o) || self.is_subclass(o, tn) || self.is_protocol(tn) || self.is_protocol(o) => {}
                 _ => return Err(format!("line {line}: a {ot} can never be a {tn}")),
             }
             self.emit("mov rdi, rax");
             self.emit(&format!("lea rsi, [rip + .LD_{}]", generics::mangle(tn)));
-            self.call("rt_isinstance");
+            self.call(if self.is_protocol(tn) { "rt_implements" } else { "rt_isinstance" });
             return Ok(Some(Ty::Bool));
         }
         // move(x): use a variable by value, so a match can consume it.
@@ -1359,9 +1373,25 @@ impl Gen {
             self.emit("push rax");
             self.depth += 1;
         }
+        // A call through a protocol value: find the object's table first (the receiver is the
+        // first argument pushed), keeping the target in r11 across the pops.
+        let through_protocol = if let Some((proto, slot)) = &sig.islot {
+            self.emit(&format!("mov rdi, [rsp + {}]", 8 * (bound.len() - 1)));
+            self.emit("mov rdi, [rdi + 16]");
+            self.emit(&format!("lea rsi, [rip + .LD_{}]", generics::mangle(proto)));
+            self.call("rt_itable");
+            self.emit(&format!("mov r11, [rax + {}]", 8 * slot));
+            true
+        } else {
+            false
+        };
         for i in (0..bound.len()).rev() {
             self.emit(&format!("pop {}", ARG_REGS[i]));
             self.depth -= 1;
+        }
+        if through_protocol {
+            self.call_reg("r11");
+            return Ok(sig.ret.clone());
         }
         match sig.vslot {
             Some(slot) => {
@@ -1523,6 +1553,10 @@ impl Gen {
                     // A method of a class that has subclasses is looked up in the object's own class.
                     if self.has_children.contains(&tn) {
                         sig.vslot = self.vt_layout.get(&tn).and_then(|l| l.iter().position(|m| m == name));
+                    }
+                    // On a protocol value the object's own class decides which method runs.
+                    if self.is_protocol(&tn) {
+                        sig.islot = self.proto_methods(&tn).iter().position(|m| m == name).map(|i| (tn.clone(), i));
                     }
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter());

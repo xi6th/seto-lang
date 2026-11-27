@@ -1,0 +1,8 @@
+# expect: speak (it has a different signature)
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+class Wrong(Speaker):
+    def speak(self) -> i64:
+        return 1

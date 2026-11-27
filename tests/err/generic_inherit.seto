@@ -1,4 +1,4 @@
-# expect: a generic class cannot inherit yet
+# expect: a generic class cannot inherit or declare protocols yet
 class Base:
     x: i64
 class G[T](Base):

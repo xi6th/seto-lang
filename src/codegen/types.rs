@@ -209,6 +209,7 @@ impl Gen {
                 match self.types.get(p).map(|t| &t.kind) {
                     None => return Err(format!("line {}: the base class '{p}' of '{}' is not defined", td.line, td.name)),
                     Some(TypeKind::Enum(_)) => return Err(format!("line {}: '{}' cannot inherit from the enum '{p}'", td.line, td.name)),
+                    Some(TypeKind::Protocol(_)) => return Err(format!("line {}: '{p}' is a protocol, not a base class", td.line)),
                     Some(TypeKind::Struct(_)) => {}
                 }
                 self.has_children.insert(p.clone());
@@ -236,7 +237,7 @@ impl Gen {
     }
 
     /// The signature key (`Owner.name`) of method `m` as seen from class `tn`: its own or inherited.
-    pub(super) fn find_method(&self, tn: &str, m: &str) -> Option<String> {
+    pub(super) fn chain_method(&self, tn: &str, m: &str) -> Option<String> {
         let mut c = tn.to_string();
         loop {
             let key = format!("{c}.{m}");
@@ -245,6 +246,138 @@ impl Gen {
             }
             c = self.types.get(&c)?.parent.clone()?;
         }
+    }
+
+    /// Like `chain_method`, then the default methods of the protocols the class declares.
+    pub(super) fn find_method(&self, tn: &str, m: &str) -> Option<String> {
+        if let Some(k) = self.chain_method(tn, m) {
+            return Some(k);
+        }
+        let mut c = tn.to_string();
+        loop {
+            for tr in &self.types.get(&c)?.traits {
+                let key = format!("{tr}.{m}");
+                if self.sigs.contains_key(&key) && !self.required.contains(&key) {
+                    return Some(key);
+                }
+            }
+            c = self.types.get(&c)?.parent.clone()?;
+        }
+    }
+
+    // ---- protocols (traits) ----------------------------------------------------------------
+
+    pub(super) fn is_protocol(&self, name: &str) -> bool {
+        matches!(self.types.get(name).map(|t| &t.kind), Some(TypeKind::Protocol(_)))
+    }
+
+    pub(super) fn proto_methods(&self, p: &str) -> Vec<String> {
+        match self.types.get(p).map(|t| &t.kind) {
+            Some(TypeKind::Protocol(m)) => m.clone(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn same_sig(a: &Sig, b: &Sig) -> bool {
+        a.params.len() == b.params.len()
+            && !a.params.is_empty()
+            && split_ref(&a.params[0]).0 == split_ref(&b.params[0]).0
+            && a.params[1..] == b.params[1..]
+            && a.ret == b.ret
+    }
+
+    /// The required methods of `proto` that `class` lacks (or has with another signature).
+    pub(super) fn missing_methods(&self, class: &str, proto: &str) -> Vec<String> {
+        let mut missing = Vec::new();
+        for m in self.proto_methods(proto) {
+            let pkey = format!("{proto}.{m}");
+            if !self.required.contains(&pkey) {
+                continue;
+            }
+            match self.chain_method(class, &m) {
+                Some(ck) if Self::same_sig(&self.sigs[&ck], &self.sigs[&pkey]) => {}
+                Some(_) => missing.push(format!("{m} (it has a different signature)")),
+                None => missing.push(m),
+            }
+        }
+        missing
+    }
+
+    /// Does the class satisfy the protocol? (By having its required methods, as in Go.)
+    pub(super) fn implements(&self, class: &str, proto: &str) -> bool {
+        self.is_protocol(proto) && !self.is_protocol(class) && self.missing_methods(class, proto).is_empty()
+    }
+
+    /// Sort the bases of each class into its parent class and the protocols it declares.
+    pub(super) fn resolve_bases(&mut self, concrete: &mut [TypeDef]) -> R<()> {
+        for td in concrete.iter_mut() {
+            let (mut parent, mut traits) = (None, Vec::new());
+            for b in &td.bases {
+                match self.types.get(b).map(|t| &t.kind) {
+                    Some(TypeKind::Protocol(_)) => traits.push(b.clone()),
+                    Some(TypeKind::Struct(_)) if parent.is_none() => parent = Some(b.clone()),
+                    Some(TypeKind::Struct(_)) => {
+                        return Err(format!("line {}: a class can have only one base class (the others must be protocols)", td.line))
+                    }
+                    Some(TypeKind::Enum(_)) => return Err(format!("line {}: '{}' cannot inherit from the enum '{b}'", td.line, td.name)),
+                    None => return Err(format!("line {}: the base '{b}' of '{}' is not defined", td.line, td.name)),
+                }
+            }
+            td.parent = parent.clone();
+            td.traits = traits.clone();
+            let entry = self.types.get_mut(&td.name).unwrap();
+            entry.parent = parent;
+            entry.traits = traits;
+        }
+        Ok(())
+    }
+
+    /// A class that declares a protocol must really implement it.
+    pub(super) fn check_declared_traits(&self) -> R<()> {
+        let mut names: Vec<&String> = self.types.keys().collect();
+        names.sort();
+        for n in names {
+            for tr in &self.types[n].traits {
+                let missing = self.missing_methods(n, tr);
+                if !missing.is_empty() {
+                    return Err(format!("line {}: {n} does not implement {tr}: missing {}", self.types[n].line, missing.join(", ")));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `T: Trait` bounds: every type argument must implement its protocols.
+    pub(super) fn check_bounds(&self, bounds: &[(String, Vec<String>)], generics: &[String], args: &[Ty], what: &str, line: usize) -> R<()> {
+        for (param, traits) in bounds {
+            let Some(i) = generics.iter().position(|g| g == param) else { continue };
+            for tr in traits {
+                if !self.is_protocol(tr) {
+                    return Err(format!("line {line}: the bound '{tr}' on {param} is not a protocol"));
+                }
+                let ok = matches!(&args[i], Ty::Named(c) if c == tr || self.implements(c, tr));
+                if !ok {
+                    let why = match &args[i] {
+                        Ty::Named(c) if self.types.contains_key(c) => format!(": missing {}", self.missing_methods(c, tr).join(", ")),
+                        _ => " (only classes can implement a protocol)".to_string(),
+                    };
+                    return Err(format!("line {line}: {what}: {param} = {} does not implement {tr}{why}", args[i]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The function a class's method table holds for protocol method `m`: the class's own method
+    /// if it has one with the right signature, otherwise the protocol's default.
+    fn itable_sym(&self, class: &str, proto: &str, m: &str) -> String {
+        let pkey = format!("{proto}.{m}");
+        if let Some(ck) = self.chain_method(class, m) {
+            if Self::same_sig(&self.sigs[&ck], &self.sigs[&pkey]) {
+                return self.sigs[&ck].sym.clone();
+            }
+        }
+        self.sigs[&pkey].sym.clone()
     }
 
     pub(super) fn method_sig(&self, tn: &str, m: &str) -> Option<Sig> {
@@ -279,7 +412,8 @@ impl Gen {
 
     /// Can a value of type `got` be used where `want` is expected? Same type, or a subclass.
     pub(super) fn compatible(&self, got: &Ty, want: &Ty) -> bool {
-        got == want || matches!((got, want), (Ty::Named(g), Ty::Named(w)) if self.is_subclass(g, w))
+        got == want
+            || matches!((got, want), (Ty::Named(g), Ty::Named(w)) if self.is_subclass(g, w) || self.implements(g, w))
     }
 
     /// Lay out each class's fields (parent's first, so a subclass object works as its parent),
@@ -289,7 +423,7 @@ impl Gen {
             if let Some(p) = self.types[&cname].parent.clone() {
                 let (pfields, pdefs) = match &self.types[&p].kind {
                     TypeKind::Struct(f) => (f.clone(), self.types[&p].defaults.clone()),
-                    TypeKind::Enum(_) => unreachable!("checked in check_hierarchy"),
+                    TypeKind::Enum(_) | TypeKind::Protocol(_) => unreachable!("checked in check_hierarchy"),
                 };
                 let td = self.types.get_mut(&cname).unwrap();
                 let TypeKind::Struct(own) = &td.kind else { continue };
@@ -471,7 +605,7 @@ impl Gen {
     fn struct_fields(&self, name: &str) -> Option<Vec<(String, Ty)>> {
         match &self.types.get(name)?.kind {
             TypeKind::Struct(f) => Some(f.clone()),
-            TypeKind::Enum(_) => None,
+            TypeKind::Enum(_) | TypeKind::Protocol(_) => None,
         }
     }
 
@@ -479,7 +613,7 @@ impl Gen {
     fn variant_info(&self, ty: &str, variant: &str) -> Option<(usize, Vec<Ty>)> {
         match &self.types.get(ty)?.kind {
             TypeKind::Enum(vs) => vs.iter().position(|(n, _)| n == variant).map(|i| (i, vs[i].1.clone())),
-            TypeKind::Struct(_) => None,
+            TypeKind::Struct(_) | TypeKind::Protocol(_) => None,
         }
     }
 
@@ -492,12 +626,18 @@ impl Gen {
             let td = self.types[&tn].clone();
             let tl = mangle(&tn);
             let nm = self.str_lit(&tn);
+            if matches!(td.kind, TypeKind::Protocol(_)) {
+                // A protocol's descriptor is only an identity to look method tables up by.
+                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0");
+                continue;
+            }
             // (variant name, field names when it has them, payload types)
             let (kind, variants): (i64, Vec<VariantRow>) = match &td.kind {
                 TypeKind::Struct(fields) => {
                     (3, vec![(tn.clone(), Some(fields.iter().map(|f| f.0.clone()).collect()), fields.iter().map(|f| f.1.clone()).collect())])
                 }
                 TypeKind::Enum(vs) => (4, vs.iter().map(|(n, t)| (n.clone(), None, t.clone())).collect()),
+                TypeKind::Protocol(_) => unreachable!("handled above"),
             };
             // Special methods the runtime may call (printing, ==, destruction).
             let parent = td.parent.as_ref().map_or("0".to_string(), |p| format!(".LD_{}", mangle(p)));
@@ -505,7 +645,7 @@ impl Gen {
             let (h_str, h_repr, h_eq, h_del) = (hook(self, "__str__"), hook(self, "__repr__"), hook(self, "__eq__"), hook(self, "__del__"));
             let _ = writeln!(
                 out,
-                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}",
+                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}",
                 variants.len()
             );
             // The vtable: this class's implementation of each virtual method, by slot.
@@ -514,6 +654,25 @@ impl Gen {
                 let sym = self.method_sig(&tn, &m).map(|s| s.sym).unwrap_or_default();
                 let _ = writeln!(out, "    .quad {sym}");
             }
+            // The protocols this class implements, each with its table of method implementations.
+            let protos: Vec<String> = {
+                let mut v: Vec<String> = self.types.iter().filter(|(_, t)| matches!(t.kind, TypeKind::Protocol(_))).map(|(n, _)| n.clone()).collect();
+                v.sort();
+                v
+            };
+            let implemented: Vec<String> = protos.into_iter().filter(|p| self.implements(&tn, p)).collect();
+            for p in &implemented {
+                let pl = mangle(p);
+                let _ = writeln!(out, ".LIT_{tl}_{pl}:");
+                for m in self.proto_methods(p) {
+                    let _ = writeln!(out, "    .quad {}", self.itable_sym(&tn, p, &m));
+                }
+            }
+            let _ = writeln!(out, ".LIL_{tl}:");
+            for p in &implemented {
+                let _ = writeln!(out, "    .quad .LD_{}, .LIT_{tl}_{}", mangle(p), mangle(p));
+            }
+            let _ = writeln!(out, "    .quad 0, 0");
             let _ = writeln!(out, ".LV_{tl}:");
             for (i, (vn, fnames, tys)) in variants.iter().enumerate() {
                 let vnm = self.str_lit(vn);
@@ -578,6 +737,9 @@ impl Gen {
     /// `Point(1.0, 2.0)`
     pub(super) fn construct_struct(&mut self, name: &str, args: &[Expr], line: usize) -> R<Ty> {
         let Some(fields) = self.struct_fields(name) else {
+            if self.is_protocol(name) {
+                return Err(format!("line {line}: '{name}' is a protocol and cannot be created; make a class that implements it"));
+            }
             return Err(format!("line {line}: '{name}' is an enum: build a value with {name}.Variant(...)"));
         };
         if let Some(init_key) = self.find_method(name, "__init__") {
@@ -1017,7 +1179,7 @@ impl Gen {
                 let tn_inst = self.pattern_type_name(tn, ty);
                 let tn = &tn_inst;
                 let narrowing =
-                    matches!(ty, Ty::Named(s) if s != tn && variant.is_none() && self.is_subclass(tn, s));
+                    matches!(ty, Ty::Named(s) if s != tn && variant.is_none() && (self.is_subclass(tn, s) || self.implements(tn, s)));
                 if narrowing {
                     // A subclass pattern is a checked downcast: test the object's class first.
                     self.emit(&format!("mov rdi, {val}"));
@@ -1129,6 +1291,7 @@ impl Gen {
                     .map(|(v, _)| format!("{tn}.{v}"))
                     .collect(),
                 TypeKind::Struct(_) => vec![format!("{tn}(...)")],
+                TypeKind::Protocol(_) => vec!["other values".to_string()],
             },
             Ty::Bool => [true, false]
                 .into_iter()

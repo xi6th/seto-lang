@@ -1,0 +1,84 @@
+# Protocols (traits): structural and declared, default methods, dynamic dispatch, generic bounds
+class Speaker(Protocol):
+    def speak(self) -> str: ...                  # required
+
+    def shout(self) -> str:                      # a default method
+        return self.speak() + "!"
+
+class Counter(Protocol):
+    def bump(self: mut[Counter]) -> i64: ...
+
+class Dog:                                       # satisfies Speaker just by having speak()
+    def __init__(self, name: str):
+        self.name = name
+    def speak(self) -> str:
+        return self.name + " woofs"
+
+class Cat(Speaker):                              # declares it, so it also gets shout()
+    def __init__(self):
+        self.lives = 9
+    def speak(self) -> str:
+        return "meow"
+
+class Robot(Speaker):
+    def __init__(self):
+        self.id = 7
+    def speak(self) -> str:
+        return "beep"
+    def shout(self) -> str:                      # overrides the default
+        return "BEEP BEEP"
+
+class Tally:
+    def __init__(self):
+        self.n = 0
+    def bump(self: mut[Tally]) -> i64:
+        self.n += 1
+        return self.n
+
+def talk(s: ref[Speaker]) -> str:                # any implementor
+    return s.speak() + " / " + s.shout()
+
+def loud_all[T: Speaker](xs: ref[list[T]]) -> list[str]:
+    out: list[str] = []
+    for x in xs:
+        out.append(x.shout())
+    return out
+
+def twice(c: mut[Counter]) -> i64:
+    c.bump()
+    return c.bump()
+
+print(talk(Dog("rex")))
+print(talk(Cat()))
+print(talk(Robot()))
+
+crowd: list[Speaker] = [Dog("a"), Cat(), Robot()]
+for s in crowd:
+    print(s.speak())
+print(Cat().shout())                              # a default through the concrete class
+print(Robot().shout())
+print(loud_all([Cat(), Cat()]))
+print(loud_all[Robot]([Robot()]))
+
+t = Tally()
+print(twice(t))
+print(twice(t))
+
+def kind(s: ref[Speaker]) -> str:
+    match s:
+        case Dog(n):
+            return "dog " + n
+        case Cat(_):
+            return "cat"
+        case _:
+            return "other"
+
+print(kind(Dog("fido")))
+print(kind(Cat()))
+print(kind(Robot()))
+print(isinstance(crowd[0], Dog))
+print(isinstance(crowd[1], Dog))
+print(isinstance(crowd[1], Speaker))
+print(isinstance(Tally(), Counter))
+owned: Speaker = Robot()
+print(owned.shout())

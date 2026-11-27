@@ -1,0 +1,6 @@
+# expect: 'x' is declared Speaker, cannot assign Mute
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+x: Speaker = Mute(1)

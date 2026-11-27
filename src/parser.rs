@@ -222,6 +222,8 @@ pub enum TypeKind {
     Struct(Vec<(String, Ty)>),
     /// Variants with their payload types (none for a unit variant).
     Enum(Vec<(String, Vec<Ty>)>),
+    /// `class P(Protocol)`: the method names, in order (their signatures are ordinary functions `P.m`).
+    Protocol(Vec<String>),
 }
 
 #[derive(Debug, Clone)]
@@ -230,10 +232,16 @@ pub struct TypeDef {
     pub kind: TypeKind,
     /// Type parameters of `class Box[T]`.
     pub generics: Vec<String>,
+    /// `T: Trait` bounds of the type parameters.
+    pub bounds: Vec<(String, Vec<String>)>,
     /// For an instance of a generic class: the generic's name and the type arguments.
     pub origin: Option<(String, Vec<Ty>)>,
+    /// The bases written in `class Dog(Animal, Speaker)` (the compiler sorts them into a parent class and traits).
+    pub bases: Vec<String>,
     /// The base class of `class Dog(Animal)`.
     pub parent: Option<String>,
+    /// The protocols the class declares it implements.
+    pub traits: Vec<String>,
     /// Default of each field of a class (same length as its fields; empty for an enum).
     pub defaults: Vec<Option<Expr>>,
     pub line: usize,
@@ -247,6 +255,8 @@ pub struct Func {
     pub defaults: Vec<Option<Expr>>,
     /// Type parameters of `def first[T](...)` (a method of a generic class carries the class's).
     pub generics: Vec<String>,
+    /// `T: Trait` bounds of the type parameters.
+    pub bounds: Vec<(String, Vec<String>)>,
     /// Decorators: "staticmethod", "classmethod", "property", "setter:NAME".
     pub decorators: Vec<String>,
     pub ret: Option<Ty>,
@@ -271,6 +281,9 @@ pub struct Parser {
 }
 
 type R<T> = Result<T, String>;
+
+/// Type parameter names and their `T: Trait` bounds.
+type GenericParams = (Vec<String>, Vec<(String, Vec<String>)>);
 
 /// The operator of an augmented assignment token (`+=` and friends).
 fn aug_op(t: &Tok) -> Option<Op> {
@@ -312,8 +325,9 @@ impl Parser {
     }
 
     /// `[T, U]` after a class or function name; the names stay in scope until `pop_tparams`.
-    fn generic_params(&mut self) -> R<Vec<String>> {
+    fn generic_params(&mut self) -> R<GenericParams> {
         let mut names = Vec::new();
+        let mut bounds: Vec<(String, Vec<String>)> = Vec::new();
         if *self.peek() == Tok::LBracket {
             let line = self.line();
             self.next();
@@ -323,7 +337,30 @@ impl Parser {
                     t => return Err(format!("line {line}: expected a type parameter name, found {t:?}")),
                 }
                 if *self.peek() == Tok::Colon {
-                    return Err(format!("line {line}: bounds on type parameters (T: Trait) need traits, which are not supported yet"));
+                    // T: Trait   or   T: (TraitA, TraitB)   (all of them)
+                    self.next();
+                    let mut traits = Vec::new();
+                    if *self.peek() == Tok::LParen {
+                        self.next();
+                        loop {
+                            match self.next().tok {
+                                Tok::Ident(t) => traits.push(t),
+                                other => return Err(format!("line {line}: expected a trait name, found {other:?}")),
+                            }
+                            if *self.peek() == Tok::Comma {
+                                self.next();
+                            } else {
+                                break;
+                            }
+                        }
+                        self.expect(Tok::RParen, "')'")?;
+                    } else {
+                        match self.next().tok {
+                            Tok::Ident(t) => traits.push(t),
+                            other => return Err(format!("line {line}: expected a trait name, found {other:?}")),
+                        }
+                    }
+                    bounds.push((names.last().cloned().unwrap(), traits));
                 }
                 if *self.peek() == Tok::Comma {
                     self.next();
@@ -334,7 +371,7 @@ impl Parser {
             self.expect(Tok::RBracket, "']'")?;
         }
         self.tparams.extend(names.iter().cloned());
-        Ok(names)
+        Ok((names, bounds))
     }
 
     fn pop_tparams(&mut self, n: usize) {
@@ -450,8 +487,9 @@ impl Parser {
             t => return Err(format!("line {line}: expected function name, found {t:?}")),
         };
         let is_classmethod = decos.iter().any(|d| d == "classmethod");
-        let own_generics = self.generic_params()?;
+        let (own_generics, own_bounds) = self.generic_params()?;
         let generics = if owner.is_some() { self.tparams.clone() } else { own_generics.clone() };
+        let bounds = if owner.is_some() { Vec::new() } else { own_bounds };
         let name = match (owner, decos.iter().find_map(|d| d.strip_prefix("setter:"))) {
             (Some(o), Some(prop)) if prop == name => format!("{o}.{name}__set"),
             (Some(_), Some(prop)) => return Err(format!("line {line}: @{prop}.setter must decorate a method named '{prop}'")),
@@ -520,7 +558,7 @@ impl Parser {
         };
         let body = self.block()?;
         self.pop_tparams(own_generics.len());
-        Ok(Func { name, params, defaults, generics, decorators: decos, ret, body, line })
+        Ok(Func { name, params, defaults, generics, bounds, decorators: decos, ret, body, line })
     }
 
     /// `@name` lines before a def or class. Known: dataclass, staticmethod, classmethod, property,
@@ -560,20 +598,29 @@ impl Parser {
             Tok::Ident(n) => n,
             t => return Err(format!("line {line}: expected a class name, found {t:?}")),
         };
-        let generics = self.generic_params()?;
+        let (generics, bounds) = self.generic_params()?;
         let mut is_enum = false;
-        let mut parent = None;
+        let mut is_protocol = false;
+        let mut bases: Vec<String> = Vec::new();
         if *self.peek() == Tok::LParen {
             self.next();
-            match self.next().tok {
-                Tok::Ident(b) if b == "Enum" => is_enum = true,
-                Tok::Ident(b) => parent = Some(b),
-                _ => return Err(format!("line {line}: expected a base class name")),
-            }
-            if *self.peek() == Tok::Comma {
-                return Err(format!("line {line}: a class can have only one base class"));
+            loop {
+                match self.next().tok {
+                    Tok::Ident(b) if b == "Enum" => is_enum = true,
+                    Tok::Ident(b) if b == "Protocol" => is_protocol = true,
+                    Tok::Ident(b) => bases.push(b),
+                    _ => return Err(format!("line {line}: expected a base class name")),
+                }
+                if *self.peek() == Tok::Comma {
+                    self.next();
+                } else {
+                    break;
+                }
             }
             self.expect(Tok::RParen, "')'")?;
+            if (is_enum || is_protocol) && (!bases.is_empty() || (is_enum && is_protocol)) {
+                return Err(format!("line {line}: an Enum or Protocol cannot have other base classes"));
+            }
         }
         self.expect(Tok::Colon, "':'")?;
         self.expect(Tok::Newline, "a new line after ':'")?;
@@ -584,10 +631,12 @@ impl Parser {
         let mut fields: Vec<(String, Ty)> = Vec::new();
         let mut field_defaults: Vec<Option<Expr>> = Vec::new();
         let mut variants: Vec<(String, Vec<Ty>)> = Vec::new();
+        let mut proto_methods: Vec<String> = Vec::new();
+        let funcs_before = funcs.len();
         while *self.peek() != Tok::Dedent && *self.peek() != Tok::Eof {
             let iline = self.line();
             match self.peek().clone() {
-                Tok::Pass => {
+                Tok::Pass | Tok::Ellipsis => {
                     self.next();
                     self.end_of_stmt()?;
                 }
@@ -605,6 +654,9 @@ impl Parser {
                 Tok::Ident(item) if *self.peek_at(1) == Tok::Colon => {
                     self.next();
                     self.next();
+                    if is_protocol {
+                        return Err(format!("line {iline}: a Protocol lists methods, not fields"));
+                    }
                     if is_enum {
                         if variants.iter().any(|(v, _)| *v == item) {
                             return Err(format!("line {iline}: duplicate variant '{item}'"));
@@ -637,8 +689,23 @@ impl Parser {
         if is_enum && variants.is_empty() {
             return Err(format!("line {line}: enum '{name}' needs at least one variant"));
         }
-        let kind = if is_enum { TypeKind::Enum(variants) } else { TypeKind::Struct(fields) };
-        Ok(TypeDef { name, kind, generics, origin: None, parent, defaults: field_defaults, line })
+        if is_protocol {
+            // A method whose body is just `...` or `pass` is required; one with code is a default.
+            for f in funcs[funcs_before..].iter_mut() {
+                proto_methods.push(f.name.split_once('.').map(|x| x.1.to_string()).unwrap_or_default());
+                if matches!(f.body.as_slice(), [Stmt::Pass]) {
+                    f.decorators.push("required".to_string());
+                }
+            }
+        }
+        let kind = if is_protocol {
+            TypeKind::Protocol(proto_methods)
+        } else if is_enum {
+            TypeKind::Enum(variants)
+        } else {
+            TypeKind::Struct(fields)
+        };
+        Ok(TypeDef { name, kind, generics, bounds, origin: None, bases, parent: None, traits: Vec::new(), defaults: field_defaults, line })
     }
 
     /// The type after `Variant:` in an enum: None, one type, or tuple[a, b, ...].
@@ -931,7 +998,7 @@ impl Parser {
                 let body = self.block()?;
                 Ok(Stmt::While(cond, body, line))
             }
-            Tok::Pass => {
+            Tok::Pass | Tok::Ellipsis => {
                 self.next();
                 self.end_of_stmt()?;
                 Ok(Stmt::Pass)

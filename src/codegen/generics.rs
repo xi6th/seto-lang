@@ -275,9 +275,13 @@ impl Gen {
         if gd.generics.len() != args2.len() {
             return Err(format!("line {line}: {base} takes {} type argument(s), got {}", gd.generics.len(), args2.len()));
         }
-        if gd.parent.is_some() {
-            return Err(format!("line {line}: a generic class cannot inherit yet"));
+        if !gd.bases.is_empty() {
+            return Err(format!("line {line}: a generic class cannot inherit or declare protocols yet"));
         }
+        if matches!(gd.kind, TypeKind::Protocol(_)) {
+            return Err(format!("line {line}: a protocol cannot be generic"));
+        }
+        self.check_bounds(&gd.bounds, &gd.generics, &args2, base, line)?;
         let map: HashMap<String, Ty> = gd.generics.iter().cloned().zip(args2.iter().cloned()).collect();
         let mut td = gd.clone();
         td.name = name.clone();
@@ -287,6 +291,7 @@ impl Gen {
         td.kind = match &gd.kind {
             TypeKind::Struct(f) => TypeKind::Struct(f.iter().map(|(n, t)| (n.clone(), sub(t))).collect()),
             TypeKind::Enum(vs) => TypeKind::Enum(vs.iter().map(|(n, ts)| (n.clone(), ts.iter().map(sub).collect())).collect()),
+            TypeKind::Protocol(_) => unreachable!("rejected above"),
         };
         // Register first, so a field that mentions this very instance (a recursive type) finds it.
         self.types.insert(name.clone(), td.clone());
@@ -311,6 +316,7 @@ impl Gen {
                 }
                 TypeKind::Enum(out)
             }
+            TypeKind::Protocol(_) => unreachable!("rejected above"),
         };
         self.types.get_mut(&name).unwrap().kind = resolved_kind;
 
@@ -354,6 +360,7 @@ impl Gen {
         if f.generics.len() != args2.len() {
             return Err(format!("line {line}: {base} takes {} type argument(s), got {}", f.generics.len(), args2.len()));
         }
+        self.check_bounds(&f.bounds, &f.generics, &args2, base, line)?;
         let map: HashMap<String, Ty> = f.generics.iter().cloned().zip(args2.iter().cloned()).collect();
         f.name = name.clone();
         f.generics.clear();
@@ -394,6 +401,7 @@ impl Gen {
                 defaults: f.defaults.clone(),
                 ret: f.ret.clone(),
                 vslot: None,
+                islot: None,
             },
         );
         Ok(())
@@ -512,7 +520,7 @@ impl Gen {
         // The constructor's parameter types: a variant's payload, or a method's parameters.
         let params: Vec<Ty> = match &gd.kind {
             TypeKind::Enum(vs) => vs.iter().find(|v| v.0 == member).map(|v| v.1.clone()).unwrap_or_default(),
-            TypeKind::Struct(_) => Vec::new(),
+            _ => Vec::new(),
         };
         let static_fn = self
             .generic_methods
@@ -573,7 +581,7 @@ impl Gen {
                 d.resize(fields.len(), None);
                 (fields.iter().map(|f| f.0.clone()).collect(), d, fields.iter().map(|f| f.1.clone()).collect())
             }
-            (None, TypeKind::Enum(_)) => return Ok(None),
+            (None, _) => return Ok(None),
         };
         let mut map = HashMap::new();
         self.unify_hint(name, &gd.generics, hint, &mut map);

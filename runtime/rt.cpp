@@ -50,7 +50,9 @@ struct Desc {
     void (*del_fn)(Object *);
     const Desc *parent;       // base class, or null
     void *const *vtable;      // virtual methods by slot (see codegen: vtable at +72)
+    const struct ITEntry *itable;  // protocols this class implements (at +80), ends with a null entry
 };
+struct ITEntry { const Desc *proto; void *const *table; };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
 static long live_objects = 0;  // for SETO_DEBUG_LEAKS
@@ -470,6 +472,20 @@ Object *rt_obj_from_rev(const Desc *d, long variant, long n, const long *rev) {
 
 // An instance with every field zeroed (null), to be filled in by __init__.
 Object *rt_obj_new(const Desc *d, long variant, long n) { return obj_alloc(d, variant, n); }
+
+// The method table of protocol `proto` for an object of class `d` (calls through a protocol value).
+void *const *rt_itable(const Desc *d, const Desc *proto) {
+    for (const ITEntry *e = d->itable; e && e->proto; e++)
+        if (e->proto == proto) return e->table;
+    fatal("internal error: the object does not implement the protocol");
+}
+
+// isinstance(x, P) for a protocol P.
+long rt_implements(Object *o, const Desc *proto) {
+    for (const ITEntry *e = o->desc->itable; e && e->proto; e++)
+        if (e->proto == proto) return 1;
+    return 0;
+}
 
 // isinstance(x, C): is x's class C or a subclass of it?
 long rt_isinstance(Object *o, const Desc *c) {

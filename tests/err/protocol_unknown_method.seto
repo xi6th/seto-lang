@@ -1,0 +1,10 @@
+# expect: has no method 'sing'
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+class S(Speaker):
+    def speak(self) -> str:
+        return "a"
+s: Speaker = S()
+print(s.sing())

@@ -1,0 +1,8 @@
+# expect: T = i64 does not implement Speaker (only classes can implement a protocol)
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+def loud[T: Speaker](x: T) -> str:
+    return "x"
+print(loud(5))

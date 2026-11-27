@@ -1,0 +1,8 @@
+# expect: a protocol cannot be generic
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+class G[T](Protocol):
+    def f(self) -> i64: ...
+x: G[i64] = Mute(1)

@@ -1,0 +1,7 @@
+# expect: a Protocol lists methods, not fields
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+class P2(Protocol):
+    x: i64

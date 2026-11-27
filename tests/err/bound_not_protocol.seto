@@ -1,0 +1,8 @@
+# expect: the bound 'Mute' on T is not a protocol
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+class Mute:
+    n: i64
+def f[T: Mute](x: T) -> i64:
+    return 1
+print(f(Mute(1)))
