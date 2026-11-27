@@ -80,6 +80,8 @@ pub enum Ty {
     Param(String),
     /// A generic type applied to arguments, `Box[i64]`; the compiler turns it into a `Named`.
     App(String, Vec<Ty>),
+    /// `Callable[[A, B], R]`: a function value (a top-level function, lambda or closure); `None` result = no value.
+    Fn(Vec<Ty>, Option<Box<Ty>>),
     /// `ref[T]` / `mut[T]`: a borrowed parameter. Only valid as a function parameter type.
     Ref(Box<Ty>),
     MutRef(Box<Ty>),
@@ -115,6 +117,19 @@ impl std::fmt::Display for Ty {
                 }
                 f.write_str("]")
             }
+            Ty::Fn(ps, ret) => {
+                f.write_str("Callable[[")?;
+                for (i, p) in ps.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{p}")?;
+                }
+                match ret {
+                    Some(r) => write!(f, "], {r}]"),
+                    None => f.write_str("], None]"),
+                }
+            }
             Ty::Ref(e) => write!(f, "ref[{e}]"),
             Ty::MutRef(e) => write!(f, "mut[{e}]"),
         }
@@ -126,7 +141,7 @@ impl Ty {
 
     /// Heap values are reference counted; the rest are plain 64-bit words.
     pub fn is_heap(&self) -> bool {
-        matches!(self, Ty::Str | Ty::List(_) | Ty::Dict(..) | Ty::Named(_) | Ty::Tuple(_))
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Dict(..) | Ty::Named(_) | Ty::Tuple(_) | Ty::Fn(..))
     }
 
     /// Runtime element tag (must match the Tag enum in rt.cpp).
@@ -141,6 +156,7 @@ impl Ty {
             Ty::Tuple(_) => 7,
             Ty::Named(_) => 6,
             Ty::Dict(..) => 40,
+            Ty::Fn(..) => 6,
             Ty::Param(_) | Ty::App(..) => 0,
             Ty::Ref(t) | Ty::MutRef(t) => t.tag(),
         }
@@ -197,6 +213,10 @@ pub enum Expr {
     List(Vec<Expr>, usize),
     Method(Box<Expr>, String, Vec<Expr>, usize),
     Call(String, Vec<Expr>, usize),
+    /// `lambda x, y: body`
+    Lambda(Vec<String>, Box<Expr>, usize),
+    /// Calling the value of an expression: `make_adder(3)(4)`, `(lambda x: x)(1)`, `fs[0](2)`.
+    CallValue(Box<Expr>, Vec<Expr>, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +238,10 @@ pub enum Stmt {
     /// `with resource as name:` body; `resource.__exit__()` runs when the body ends.
     With(Expr, Option<String>, Vec<Stmt>, usize),
     ForIn(String, Expr, Vec<Stmt>, usize),
+    /// `def f(...)` inside a function: a closure bound to the name `f`.
+    NestedDef(Box<Func>, usize),
+    /// `nonlocal n`: the nested function may assign its captured `n`.
+    Nonlocal(Vec<String>, usize),
     Break(usize),
     Continue(usize),
     Global(Vec<String>, usize),
@@ -292,6 +316,8 @@ pub struct Func {
     pub generics: Vec<String>,
     /// `T: Trait` bounds of the type parameters.
     pub bounds: Vec<(String, Vec<String>)>,
+    /// Type parameters of the method itself (`def map[U](self, ...)`), as opposed to its class's.
+    pub method_generics: Vec<String>,
     /// Decorators: "staticmethod", "classmethod", "property", "setter:NAME".
     pub decorators: Vec<String>,
     pub ret: Option<Ty>,
@@ -597,6 +623,31 @@ impl Parser {
                 }
                 Ok(Ty::Tuple(elems))
             }
+            Tok::Ident(n) if n == "Callable" => {
+                self.expect(Tok::LBracket, "'[' after Callable")?;
+                self.expect(Tok::LBracket, "'[' to start the parameter types, e.g. Callable[[i64], bool]")?;
+                let mut ps = Vec::new();
+                if *self.peek() != Tok::RBracket {
+                    loop {
+                        ps.push(self.type_name()?);
+                        if *self.peek() == Tok::Comma {
+                            self.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(Tok::RBracket, "']' after the parameter types")?;
+                self.expect(Tok::Comma, "',' and the result type")?;
+                let ret = if matches!(self.peek(), Tok::Ident(n) if n == "None") {
+                    self.next();
+                    None
+                } else {
+                    Some(Box::new(self.type_name()?))
+                };
+                self.expect(Tok::RBracket, "']'")?;
+                Ok(Ty::Fn(ps, ret))
+            }
             Tok::Ident(n) if self.tparams.contains(n) => Ok(Ty::Param(n.clone())),
             Tok::Ident(n) if *self.peek() == Tok::LBracket => {
                 self.next();
@@ -705,8 +756,9 @@ impl Parser {
             None
         };
         let body = self.block()?;
+        let method_generics = if owner.is_some() { own_generics.clone() } else { Vec::new() };
         self.pop_tparams(own_generics.len());
-        Ok(Func { name, params, defaults, generics, bounds, decorators: decos, ret, body, line })
+        Ok(Func { name, params, defaults, generics, bounds, method_generics, decorators: decos, ret, body, line })
     }
 
     /// `@name` lines before a def or class. Known: dataclass, staticmethod, classmethod, property,
@@ -1255,7 +1307,27 @@ impl Parser {
                 self.end_of_stmt()?;
                 Ok(Stmt::Pass)
             }
-            Tok::Def => Err(format!("line {line}: define functions at the top level, not inside blocks")),
+            Tok::Def => {
+                let f = self.funcdef(None, Vec::new())?;
+                Ok(Stmt::NestedDef(Box::new(f), line))
+            }
+            Tok::Nonlocal => {
+                self.next();
+                let mut names = Vec::new();
+                loop {
+                    match self.next().tok {
+                        Tok::Ident(n) => names.push(n),
+                        t => return Err(format!("line {line}: expected a variable name after 'nonlocal', found {t:?}")),
+                    }
+                    if *self.peek() == Tok::Comma {
+                        self.next();
+                    } else {
+                        break;
+                    }
+                }
+                self.end_of_stmt()?;
+                Ok(Stmt::Nonlocal(names, line))
+            }
             Tok::Return => {
                 self.next();
                 let e = if matches!(self.peek(), Tok::Newline | Tok::Eof) { None } else { Some(self.expr_or_tuple()?) };
@@ -1302,6 +1374,27 @@ impl Parser {
 
     // or < and < not < comparison < additive < term < unary < postfix < primary
     fn expr(&mut self) -> R<Expr> {
+        if *self.peek() == Tok::Lambda {
+            let line = self.line();
+            self.next();
+            let mut params = Vec::new();
+            if *self.peek() != Tok::Colon {
+                loop {
+                    match self.next().tok {
+                        Tok::Ident(n) if !params.contains(&n) => params.push(n),
+                        t => return Err(format!("line {line}: expected a distinct parameter name in lambda, found {t:?}")),
+                    }
+                    if *self.peek() == Tok::Comma {
+                        self.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+            self.expect(Tok::Colon, "':' after the lambda's parameters")?;
+            let body = self.expr()?;
+            return Ok(Expr::Lambda(params, Box::new(body), line));
+        }
         let mut lhs = self.and_expr()?;
         while *self.peek() == Tok::Or {
             let line = self.line();
@@ -1455,6 +1548,10 @@ impl Parser {
                     let hi = if *self.peek() == Tok::RBracket { None } else { Some(Box::new(self.expr()?)) };
                     self.expect(Tok::RBracket, "']'")?;
                     e = Expr::Slice(Box::new(e), lo, hi, line);
+                }
+                Tok::LParen => {
+                    let args = self.call_args()?;
+                    e = Expr::CallValue(Box::new(e), args, line);
                 }
                 Tok::Dot => {
                     self.next();

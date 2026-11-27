@@ -36,6 +36,27 @@ class Option[T](Enum):
             case Option.Nothing:
                 return default
 
+    def map[U](self: Option[T], f: Callable[[T], U]) -> Option[U]:
+        match move(self):
+            case Option.Some(v):
+                return Option.Some(f(v))
+            case Option.Nothing:
+                return Option.Nothing
+
+    def and_then[U](self: Option[T], f: Callable[[T], Option[U]]) -> Option[U]:
+        match move(self):
+            case Option.Some(v):
+                return f(v)
+            case Option.Nothing:
+                return Option.Nothing
+
+    def unwrap_or_else(self: Option[T], f: Callable[[], T]) -> T:
+        match move(self):
+            case Option.Some(v):
+                return v
+            case Option.Nothing:
+                return f()
+
 class Result[T, E](Enum):
     Ok: T
     Err: E
@@ -77,6 +98,41 @@ class Result[T, E](Enum):
                 return v
             case Result.Err(_):
                 return default
+
+    def map[U](self: Result[T, E], f: Callable[[T], U]) -> Result[U, E]:
+        match move(self):
+            case Result.Ok(v):
+                return Result.Ok(f(v))
+            case Result.Err(e):
+                return Result.Err(e)
+
+    def map_err[F](self: Result[T, E], f: Callable[[E], F]) -> Result[T, F]:
+        match move(self):
+            case Result.Ok(v):
+                return Result.Ok(v)
+            case Result.Err(e):
+                return Result.Err(f(e))
+
+    def and_then[U](self: Result[T, E], f: Callable[[T], Result[U, E]]) -> Result[U, E]:
+        match move(self):
+            case Result.Ok(v):
+                return f(v)
+            case Result.Err(e):
+                return Result.Err(e)
+
+    def or_else[F](self: Result[T, E], f: Callable[[E], Result[T, F]]) -> Result[T, F]:
+        match move(self):
+            case Result.Ok(v):
+                return Result.Ok(v)
+            case Result.Err(e):
+                return f(e)
+
+    def unwrap_or_else(self: Result[T, E], f: Callable[[E], T]) -> T:
+        match move(self):
+            case Result.Ok(v):
+                return v
+            case Result.Err(e):
+                return f(e)
 
 # ---- Concurrency ----------------------------------------------------------------------------
 # A value is owned by exactly one thread. spawn() moves its arguments into the new thread; threads

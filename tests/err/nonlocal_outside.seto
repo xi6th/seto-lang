@@ -1,0 +1,5 @@
+# expect: nonlocal is only for a nested function
+def f():
+    x = 1
+    nonlocal x
+f()

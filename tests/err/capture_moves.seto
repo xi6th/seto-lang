@@ -1,0 +1,6 @@
+# expect: use of moved value 'data'
+def f() -> i64:
+    data = ["a"]
+    g: Callable[[], i64] = lambda: len(data)
+    return len(data) + g()
+print(f())

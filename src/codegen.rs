@@ -15,6 +15,7 @@
 //!   the statement, everything left at function exit.
 
 mod concurrency;
+mod closures;
 mod dict;
 mod fstring;
 mod generics;
@@ -76,6 +77,11 @@ struct Var {
     slot: usize,
     ty: Ty,
     kind: Kind,
+    /// A variable captured by the closure being compiled: its value lives in the closure's
+    /// environment object (held in `slot`) at this byte offset.
+    env: Option<usize>,
+    /// May the closure assign it (declared `nonlocal`)?
+    assignable: bool,
 }
 
 /// What a lowered expression's result is, ownership-wise.
@@ -97,6 +103,7 @@ struct Cur {
     is_main: bool,
     cls: Option<String>, // inside a @classmethod: the class that `cls` stands for
     owner: Option<String>, // the class a method belongs to (for super())
+    closure: bool,         // compiling the body of a lambda or nested def
 }
 
 pub struct Gen {
@@ -121,6 +128,9 @@ pub struct Gen {
     generic_methods: HashMap<String, Vec<Func>>, // the methods of each generic class
     pending: Vec<Func>,                // instantiated functions still to compile
     required: HashSet<String>,         // "Proto.method" of protocol methods without a body
+    closure_info: HashMap<String, closures::ClosureInfo>, // what each lambda / nested def captures
+    fn_values: std::collections::BTreeSet<String>, // functions used as values (they need a thunk and a static object)
+    closure_borrow: bool,              // the lambda being lowered is a ref[Callable] argument: borrow, do not move
     defers: Vec<concurrency::Deferred>, // `defer`s of the current function, run in its epilogue
     zero_slots: Vec<usize>,            // non-owned slots that must start out as 0 (defer flags)
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
@@ -165,6 +175,8 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Tuple(_, l)
         | Expr::FString(_, l)
         | Expr::Kw(_, _, l)
+        | Expr::Lambda(_, _, l)
+        | Expr::CallValue(_, _, l)
         | Expr::List(_, l)
         | Expr::Dict(_, l)
         | Expr::Method(_, _, _, l) => *l,
@@ -229,9 +241,12 @@ impl Gen {
             generic_methods: HashMap::new(),
             pending: Vec::new(),
             required: HashSet::new(),
+            closure_info: HashMap::new(),
+            fn_values: std::collections::BTreeSet::new(),
+            closure_borrow: false,
             defers: Vec::new(),
             zero_slots: Vec::new(),
-            cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None },
+            cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None, closure: false },
             labels: 0,
             depth: 0,
             nslots: 0,
@@ -267,7 +282,14 @@ impl Gen {
             if f.generics.is_empty() {
                 plain.push(f.clone());
             } else if let Some((owner, _)) = f.name.split_once('.') {
-                self.generic_methods.entry(owner.to_string()).or_default().push(f.clone());
+                if self.generic_types.contains_key(owner) {
+                    self.generic_methods.entry(owner.to_string()).or_default().push(f.clone());
+                } else {
+                    // A method with type parameters of its own, in an ordinary class.
+                    let mut g = f.clone();
+                    g.generics = f.method_generics.clone();
+                    self.generic_funcs.insert(f.name.clone(), g);
+                }
             } else if self.generic_funcs.insert(f.name.clone(), f.clone()).is_some() {
                 return Err(format!("line {}: function '{}' is already defined", f.line, f.name));
             }
@@ -352,7 +374,7 @@ impl Gen {
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], method_generics: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
         for f in &funcs {
             if self.required.contains(&f.name) {
@@ -372,8 +394,10 @@ impl Gen {
             .filter(|n| self.globals[*n].is_heap())
             .map(|n| format!("    mov rdi, [rip + {}]\n    call rt_drop\n", Self::global_sym(n)))
             .collect();
-        let text = text.replace("    #GLOBALS#\n", &drops);
-        let descriptors = self.descriptor_text();
+        let mut text = text.replace("    #GLOBALS#\n", &drops);
+        text.push_str(&self.fn_value_text());
+        let mut descriptors = self.descriptor_text();
+        descriptors.push_str(&self.fn_value_data());
 
         let mut out = String::new();
         out.push_str(".intel_syntax noprefix\n.section .rodata\n");
@@ -434,11 +458,18 @@ impl Gen {
             .any(|d| d == "classmethod")
             .then(|| f.name.split('.').next().unwrap_or("").to_string());
         let owner = f.name.split_once('.').map(|x| x.0.to_string());
-        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main, cls, owner };
+        let closure = self.closure_info.get(&f.name).cloned();
+        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main, cls, owner, closure: closure.is_some() };
 
         for (name, ty) in &f.params {
             let (kind, inner) = split_ref(ty);
             self.declare_var(name, inner, kind);
+        }
+        if let Some(info) = closure {
+            // What the closure captured is read from its environment object (parameter slot 0).
+            for c in info.captures {
+                self.vars.insert(c.name, Var { slot: 0, ty: c.ty, kind: c.kind, env: Some(c.off), assignable: c.assignable });
+            }
         }
         if f.ret.is_some() && !always_returns(&f.body) {
             return Err(format!("line {}: function '{}' may end without returning a value", f.line, f.name));
@@ -586,7 +617,7 @@ impl Gen {
         if kind == Kind::Owned && ty.is_heap() {
             self.owned_slots.push(slot);
         }
-        self.vars.insert(name, Var { slot, ty, kind });
+        self.vars.insert(name, Var { slot, ty, kind, env: None, assignable: true });
         slot
     }
 
@@ -649,6 +680,23 @@ impl Gen {
     /// `global`. The previous value, if any, is dropped.
     fn store_var(&mut self, name: &str, ty: Ty, line: usize) -> R<()> {
         let mismatch = |want: &Ty| format!("line {line}: '{name}' is {want}, cannot assign {ty}");
+        if let Some(v) = self.vars.get(name).cloned() {
+            if let Some(off) = v.env {
+                // Assigning a captured variable of a closure: it lives in the closure's environment.
+                if !v.assignable {
+                    return Err(format!("line {line}: '{name}' is captured from the enclosing function; declare `nonlocal {name}` to assign it"));
+                }
+                if v.ty.is_heap() {
+                    return Err(format!("line {line}: a closure can only reassign captured numbers and bools; change '{name}' in place instead"));
+                }
+                if !self.compatible(&ty, &v.ty) {
+                    return Err(mismatch(&v.ty));
+                }
+                self.emit(&format!("mov rcx, {}", Self::slot_addr(v.slot)));
+                self.emit(&format!("mov [rcx + {off}], rax"));
+                return Ok(());
+            }
+        }
         let loc = if let Some(v) = self.vars.get(name).cloned() {
             if v.kind != Kind::Owned {
                 return Err(format!("line {line}: cannot assign to '{name}': it is a borrowed parameter or loop variable"));
@@ -693,14 +741,27 @@ impl Gen {
         if let Some(at) = self.moved.get(name) {
             return Err(format!("line {line}: use of moved value '{name}' (moved at line {at})"));
         }
+        let env_off = self.vars.get(name).and_then(|v| v.env);
         let (loc, ty, kind, is_local) = if let Some(v) = self.vars.get(name).cloned() {
             (Self::slot_addr(v.slot), v.ty, v.kind, true)
         } else if let Some(ty) = self.globals.get(name).cloned() {
             (format!("[rip + {}]", Self::global_sym(name)), ty, Kind::Owned, false)
         } else {
-            return Err(format!("line {line}: unknown variable '{name}'"));
+            return match self.function_value(name, line)? {
+                Some(r) => Ok(r),
+                None if self.types.contains_key(name) || self.generic_types.contains_key(name) => {
+                    Err(format!("line {line}: '{name}' is a class, not a value; call it to make an instance, e.g. {name}(...)"))
+                }
+                None if self.cur.closure => Err(format!(
+                    "line {line}: unknown variable '{name}' (to assign a variable of the enclosing function, declare `nonlocal {name}` first)"
+                )),
+                None => Err(format!("line {line}: unknown variable '{name}'")),
+            };
         };
         self.emit(&format!("mov rax, {loc}"));
+        if let Some(off) = env_off {
+            self.emit(&format!("mov rax, [rax + {off}]")); // read the captured value from the environment
+        }
         if !ty.is_heap() {
             return Ok((ty, Own::Value));
         }
@@ -944,6 +1005,11 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::Match(scrut, arms, line) => self.match_stmt(scrut, arms, *line)?,
+            Stmt::NestedDef(f, line) => {
+                self.nested_def(f, *line)?;
+                self.flush_temps(false);
+            }
+            Stmt::Nonlocal(names, line) => self.nonlocal_stmt(names, *line)?,
             Stmt::Global(names, line) => {
                 if !self.cur.is_main {
                     for n in names {
@@ -1214,6 +1280,7 @@ impl Gen {
                     Ty::Dict(..) => "rt_print_dict",
                     Ty::Tuple(_) => "rt_print_tuple",
                     Ty::Named(_) => "rt_print_obj",
+                    Ty::Fn(..) => "rt_print_obj",
                     Ty::Ref(_) | Ty::MutRef(_) | Ty::Param(_) | Ty::App(..) => unreachable!("not a value type"),
                 });
                 return Ok(());
@@ -1221,6 +1288,17 @@ impl Gen {
             if let Some(t) = self.call_named(name, args, *line, None)? {
                 if t.is_heap() {
                     self.drop_rax(); // a result nobody uses is dropped right away
+                }
+            }
+            return Ok(());
+        }
+        if let Expr::CallValue(callee, args, line) = e {
+            let Ty::Fn(ps, ret) = self.type_of(callee)? else {
+                return Err(format!("line {line}: only a function value can be called"));
+            };
+            if let Some(t) = self.call_fn_value(callee, args, &ps, ret.as_deref(), *line)? {
+                if t.is_heap() {
+                    self.drop_rax();
                 }
             }
             return Ok(());
@@ -1337,6 +1415,10 @@ impl Gen {
     }
 
     fn call_named(&mut self, name: &str, args: &[Expr], line: usize, hint: Option<&Ty>) -> R<Option<Ty>> {
+        // A variable (or parameter) holding a function value: f(x)
+        if let Some(Ty::Fn(ps, ret)) = self.fn_variable_type(name) {
+            return self.call_fn_value(&Expr::Var(name.to_string(), line), args, &ps, ret.as_deref(), line);
+        }
         if is_conversion(name) {
             return self.convert(name, args, line).map(Some);
         }
@@ -1433,6 +1515,10 @@ impl Gen {
                 }
                 uses.push((root.to_string(), exclusive));
             }
+            self.closure_borrow = kind != Kind::Owned && matches!(inner, Ty::Fn(..)) && matches!(a, Expr::Lambda(..));
+            if self.closure_borrow {
+                self.check_lambda_borrows(a, &mut uses, line)?;
+            }
             let got = match kind {
                 Kind::Owned => self.expr_hint(a, Some(&inner))?,
                 Kind::Ref => self.expr_ref_hint(a, Some(&inner))?,
@@ -1441,6 +1527,7 @@ impl Gen {
                     self.expr_ref_hint(a, Some(&inner))?
                 }
             };
+            self.closure_borrow = false;
             if !self.compatible(&got, &inner) {
                 return Err(format!("line {line}: {name} expects {pty}, got {got}"));
             }
@@ -1640,6 +1727,29 @@ impl Gen {
                     all.extend(args.iter());
                     let t = self.call_sig(&sig, &key, &all, line)?;
                     return Ok(t.map(|t| {
+                        let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                        (t, own)
+                    }));
+                }
+                // A method with type parameters of its own (`Option.map[U]`): infer them, instantiate.
+                let gkey = format!("{tn}.{name}");
+                if self.generic_funcs.contains_key(&gkey) {
+                    let mut all: Vec<&Expr> = vec![recv];
+                    all.extend(args.iter());
+                    if let Some(inst) = self.generic_call(&gkey, &all, hint, line)? {
+                        let sig = self.sigs[&inst].clone();
+                        let t = self.call_sig(&sig, &inst, &all, line)?;
+                        return Ok(t.map(|t| {
+                            let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                            (t, own)
+                        }));
+                    }
+                }
+                // A field holding a function value, called like a method: self.callback(x)
+                if let Some(Ty::Fn(ps, ret)) = self.struct_fields(&tn).and_then(|fs| fs.into_iter().find(|f| f.0 == name)).map(|f| f.1) {
+                    let callee = Expr::Field(Box::new(recv.clone()), name.to_string(), line);
+                    let r = self.call_fn_value(&callee, args, &ps, ret.as_deref(), line)?;
+                    return Ok(r.map(|t| {
                         let own = if t.is_heap() { Own::Owned } else { Own::Value };
                         (t, own)
                     }));
@@ -1912,6 +2022,15 @@ impl Gen {
                 }
             }
             Expr::Dict(items, line) => self.dict_literal(items, hint, *line),
+            Expr::Lambda(params, body, line) => self.lower_lambda(params, body, *line, hint),
+            Expr::CallValue(callee, args, line) => {
+                let Ty::Fn(ps, ret) = self.type_of(callee)? else {
+                    return Err(format!("line {line}: only a function value can be called"));
+                };
+                let t = self.call_fn_value(callee, args, &ps, ret.as_deref(), *line)?;
+                let t = t.ok_or(format!("line {line}: this function value returns nothing"))?;
+                Ok(fresh(t))
+            }
             Expr::Field(obj, name, line) => self.field_expr(obj, name, *line, hint),
             Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {

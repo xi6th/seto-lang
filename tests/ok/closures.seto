@@ -1,0 +1,114 @@
+# Function values, lambdas and closures
+def double(x: i64) -> i64:
+    return x * 2
+
+def apply(f: Callable[[i64], i64], x: i64) -> i64:
+    return f(x)
+
+def apply_ref(f: ref[Callable[[i64], i64]], x: i64) -> i64:
+    return f(x) + f(x + 1)
+
+def make_adder(n: i64) -> Callable[[i64], i64]:
+    return lambda x: x + n                 # n is copied into the closure
+
+def make_counter() -> Callable[[], i64]:
+    count = 0
+    def next() -> i64:
+        nonlocal count                     # the closure's own copy of count
+        count += 1
+        return count
+    return next
+
+def compose(f: Callable[[i64], i64], g: Callable[[i64], i64]) -> Callable[[i64], i64]:
+    return lambda x: g(f(x))               # f and g are moved into the closure
+
+def twice(f: Callable[[i64], i64]) -> Callable[[i64], i64]:
+    return lambda x: f(f(x))
+
+def map_list[T, U](xs: ref[list[T]], f: ref[Callable[[T], U]]) -> list[U]:
+    out: list[U] = []
+    for x in xs:
+        out.append(f(x.clone()))
+    return out
+
+def filter_list[T](xs: ref[list[T]], pred: ref[Callable[[T], bool]]) -> list[T]:
+    out: list[T] = []
+    for x in xs:
+        if pred(x.clone()):
+            out.append(x.clone())
+    return out
+
+def count_allowed(xs: ref[list[i64]], allowed: ref[list[i64]]) -> i64:
+    hits = filter_list(xs, lambda x: x in allowed)     # the lambda borrows `allowed`
+    return len(hits)
+
+def make_greeter(name: str) -> Callable[[str], str]:
+    return lambda greeting: greeting + ", " + name     # name is moved into the closure
+
+def collector() -> Callable[[i64], i64]:
+    seen: list[i64] = []
+    def add(x: i64) -> i64:
+        nonlocal seen
+        seen.append(x)
+        return len(seen)
+    return add
+
+def keep_alive() -> i64:
+    data = ["a", "b", "c"]
+    f: Callable[[], i64] = lambda: len(data)
+    return f()
+
+print(apply(double, 4))
+print(apply(lambda x: x * x, 7))
+add5 = make_adder(5)
+print(add5(1))
+print(add5(10))
+n = 3
+print(apply_ref(lambda x: x * n, 10))
+
+c1 = make_counter()
+c2 = make_counter()
+print(c1())
+print(c1())
+print(c2())
+print(c1())
+
+inc_then_double = compose(lambda x: x + 1, double)
+print(inc_then_double(5))
+t = twice(make_adder(10))
+print(t(1))
+
+nums = [1, 2, 3, 4, 5, 6]
+print(map_list(nums, lambda x: x * x))
+print(filter_list(nums, lambda x: x % 2 == 0))
+words = ["a", "bb", "ccc"]
+print(map_list(words, lambda w: len(w)))
+print(map_list(words, lambda w: w + "!"))
+print(count_allowed(nums, [2, 4, 9]))
+
+g = make_greeter("ada")
+print(g("hello"))
+print(g("bye"))
+
+ops: list[Callable[[i64], i64]] = [double, lambda x: x + 1, make_adder(100)]
+total = 0
+for op in ops:
+    total += op(1)
+print(total)
+
+col = collector()
+print(col(7))
+print(col(8))
+print(keep_alive())
+
+class Button:
+    def __init__(self, label: str, on_click: Callable[[str], i64]):
+        self.label = label
+        self.on_click = on_click
+
+    def click(self) -> i64:
+        return self.on_click(self.label.clone())
+
+b = Button("ok", lambda s: len(s) * 10)
+print(b.click())
+print(b.on_click("xyz"))

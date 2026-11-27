@@ -144,6 +144,47 @@ print(add("1", "2"))
 print(add("1", "x"))
 ```
 
+## Functions as values and closures
+
+A function can be passed, stored and returned. Its type is `Callable[[Args], Ret]`
+(`Callable[[], None]` for no result). A `lambda` is an expression whose types come from
+context, and a nested `def` is a closure over the enclosing function.
+
+```seto
+def double(x: i64) -> i64:
+    return x * 2
+
+def apply(f: Callable[[i64], i64], x: i64) -> i64:
+    return f(x)
+
+def make_adder(n: i64) -> Callable[[i64], i64]:
+    return lambda x: x + n            # n is copied into the closure
+
+def make_counter() -> Callable[[], i64]:
+    count = 0
+    def next() -> i64:
+        nonlocal count                # the closure's own copy of count
+        count += 1
+        return count
+    return next
+
+print(apply(double, 4))
+print(apply(lambda x: x * x, 7))
+add5 = make_adder(5)
+print(add5(10))
+c = make_counter()
+print(c())
+print(c())
+print(Some(4).map(lambda x: x * 10))
+```
+
+A closure is a single-owner heap object. Numbers and bools are copied in, heap values
+(strings, lists, classes) are moved in, and a borrowed variable cannot be captured by value.
+When a lambda is passed straight to a `ref[Callable[...]]` parameter, it borrows what it
+uses instead, so the caller keeps the data. Assigning to a captured name needs `nonlocal`.
+Generic helpers such as `map_list[T, U]` infer `U` from the lambda body, and `Option` and
+`Result` have `map`, `and_then`, `unwrap_or_else`, `map_err` and `or_else`.
+
 ## Traits
 
 A `Protocol` lists methods. A class satisfies it by having them (as in Go), or declares it

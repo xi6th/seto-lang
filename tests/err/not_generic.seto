@@ -1,4 +1,4 @@
-# expect: expected end of line
+# expect: 'P' is a class, not a value
 class P:
     x: i64
 y = P[i64](1)

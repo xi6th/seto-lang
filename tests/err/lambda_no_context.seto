@@ -1,0 +1,2 @@
+# expect: cannot tell the types of this lambda
+f = lambda x: x + 1

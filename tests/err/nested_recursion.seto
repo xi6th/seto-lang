@@ -1,0 +1,6 @@
+# expect: a nested function cannot call itself
+def f() -> i64:
+    def loop(n: i64) -> i64:
+        return loop(n)
+    return loop(1)
+print(f())

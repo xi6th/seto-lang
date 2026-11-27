@@ -1,0 +1,4 @@
+# expect: this function value takes 1 argument(s), got 2
+def apply(f: Callable[[i64], i64]) -> i64:
+    return f(1, 2)
+print(apply(lambda x: x))

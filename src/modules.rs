@@ -669,7 +669,25 @@ impl Rn<'_> {
                     self.locals = saved;
                 }
             }
-            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Pass => {}
+            Stmt::NestedDef(f, _) => {
+                let line = f.line;
+                for p in f.params.iter_mut() {
+                    p.1 = self.ty(&p.1.clone(), line);
+                }
+                f.ret = f.ret.clone().map(|r| self.ty(&r, line));
+                let saved = self.locals.clone();
+                let mut own: HashSet<String> = f.params.iter().map(|p| p.0.clone()).collect();
+                let mut globals = HashSet::new();
+                assigned(&f.body, &mut own, &mut globals);
+                for g in &globals {
+                    own.remove(g);
+                    self.locals.remove(g);
+                }
+                self.locals.extend(own);
+                self.block(&mut f.body);
+                self.locals = saved;
+            }
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Nonlocal(..) | Stmt::Pass => {}
         }
     }
 
@@ -755,6 +773,18 @@ impl Rn<'_> {
                 self.expr(r);
                 args.iter_mut().for_each(|a| self.expr(a));
             }
+            Expr::CallValue(f, args, _) => {
+                self.expr(f);
+                for a in args.iter_mut() {
+                    self.expr(a);
+                }
+            }
+            Expr::Lambda(params, body, _) => {
+                let saved = self.locals.clone();
+                self.locals.extend(params.iter().cloned());
+                self.expr(body);
+                self.locals = saved;
+            }
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
         }
     }
@@ -792,6 +822,16 @@ fn assigned(body: &[Stmt], locals: &mut HashSet<String>, globals: &mut HashSet<S
                     captures(&a.pat, locals);
                     assigned(&a.body, locals, globals);
                 }
+            }
+            Stmt::With(_, name, b, _) => {
+                if let Some(n) = name {
+                    locals.insert(n.clone());
+                }
+                assigned(b, locals, globals);
+            }
+            Stmt::NestedDef(f, _) => {
+                // The def binds its name here; its own body's locals are its own.
+                locals.insert(f.name.clone());
             }
             Stmt::Global(names, _) => globals.extend(names.iter().cloned()),
             _ => {}

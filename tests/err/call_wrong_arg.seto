@@ -1,0 +1,4 @@
+# expect: this function value expects i64, got str
+def apply(f: Callable[[i64], i64]) -> i64:
+    return f("a")
+print(apply(lambda x: x))
