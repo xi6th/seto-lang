@@ -1,0 +1,3 @@
+# expect: must be a method call
+xs = [1]
+print(xs.len)

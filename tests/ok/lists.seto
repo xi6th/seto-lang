@@ -1,0 +1,109 @@
+# lists: literals, indexing, slicing, mutation, iteration, nesting, equality, membership
+xs = [3, 1, 4, 1, 5]
+print(xs)
+print(len(xs))
+print(xs[0] + xs[-1])
+print(xs[1:3])
+print(xs[:2] + xs[3:])
+print(xs[:])
+xs.append(9)
+xs[0] = 30
+xs[-1] += 1
+xs[1] *= 7
+print(xs)
+print(xs.pop())
+print(xs.pop())
+print(xs)
+
+names: list[str] = []
+names.append("ada")
+names.append("grace")
+names += ["linus"]
+for n in names:
+    print(n + "!")
+print(names)
+print("grace" in names)
+print("bob" in names)
+print("bob" not in names)
+print(2 in [1, 2, 3])
+
+total = 0
+for x in [10, 20, 30]:
+    total += x
+print(total)
+
+for ch in "hey":
+    print(ch)
+
+# (unlike Python) a list of floats converts its Int items: [1, 2.5] is [1.0, 2.5]
+floats = [1.0, 2.5, 3.0]
+print(floats)
+fl: list[float] = [1, 2]
+print(fl)
+print(fl[0] / 2)
+
+grid = [[1, 2, 3], [4, 5, 6]]
+print(grid)
+print(grid[1][2])
+grid[0][1] = 20
+print(grid)
+for row in grid:
+    s = 0
+    for v in row:
+        s += v
+    print(s)
+
+empty: list[list[int]] = []
+empty.append([])
+empty[0].append(7)
+print(empty)
+print([[], [1]])
+
+a = [1, 2]
+b = a
+b.append(3)
+print(a)
+print(a == [1, 2, 3])
+print(a != [1, 2, 3])
+print([1, 2] == [1, 2, 4])
+print(["a", "b"] == ["a", "b"])
+print(len(a))
+
+def squares(n: int) -> list[int]:
+    out: list[int] = []
+    for i in range(n):
+        out.append(i * i)
+    return out
+
+def total_of(v: list[int]) -> int:
+    t = 0
+    for x in v:
+        t += x
+    return t
+
+def first_or(v: list[str], d: str) -> str:
+    if len(v) == 0:
+        return d
+    return v[0]
+
+def build() -> list[str]:
+    return []
+
+print(squares(6))
+print(total_of(squares(10)))
+print(first_or([], "none"))
+print(first_or(["x", "y"], "none"))
+print(len(build()))
+print(["it's", 'say "hi"', "tab\t"])
+print(str([1, 2]) + "!")
+
+words = ["b", "a"]
+words2 = words[:]
+words2[0] = "z"
+print(words)
+print(words2)
+i = 0
+while i < len(words):
+    words[i] = words[i] + words[i]
+    i += 1
+print(words)

@@ -1,0 +1,2 @@
+# expect: cannot tell what an empty list holds
+xs = []

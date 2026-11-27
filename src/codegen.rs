@@ -22,12 +22,11 @@ struct Builtin {
 
 const BUILTINS: &[Builtin] = &[
     Builtin { name: "tcp_open", sym: "rt_tcp_open", params: &[Ty::Str, Ty::Int], ret: Some(Ty::Bool) },
-    Builtin { name: "len", sym: "rt_str_len", params: &[Ty::Str], ret: Some(Ty::Int) },
     Builtin { name: "sleep_ms", sym: "rt_sleep_ms", params: &[Ty::Int], ret: None },
 ];
 
-/// Conversion functions that accept several argument types; handled in `convert`.
-const CONVERSIONS: [&str; 3] = ["int", "float", "str"];
+/// Built-ins that accept several argument types; handled in `convert`.
+const CONVERSIONS: [&str; 4] = ["int", "float", "str", "len"];
 
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
@@ -53,10 +52,8 @@ pub struct Gen {
 
 type R<T> = Result<T, String>;
 
-/// Heap values are reference counted: every expression of a heap type yields an owned reference.
-fn is_heap(t: Ty) -> bool {
-    matches!(t, Ty::Str)
-}
+// Heap values (Ty::is_heap) are reference counted: every expression of a heap type yields an
+// owned reference, and calls consume the heap arguments they are given.
 
 fn always_returns(stmts: &[Stmt]) -> bool {
     match stmts.last() {
@@ -96,7 +93,7 @@ impl Gen {
             }
             self.sigs.insert(
                 f.name.clone(),
-                Sig { sym: format!("seto_{}", f.name), params: f.params.iter().map(|p| p.1).collect(), ret: f.ret },
+                Sig { sym: format!("seto_{}", f.name), params: f.params.iter().map(|p| p.1.clone()).collect(), ret: f.ret.clone() },
             );
         }
 
@@ -112,7 +109,7 @@ impl Gen {
         let releases: String = self
             .globals
             .iter()
-            .filter(|(_, t)| is_heap(**t))
+            .filter(|(_, t)| t.is_heap())
             .map(|(n, _)| format!("    mov rdi, [rip + {}]\n    call rt_release\n", Self::global_sym(n)))
             .collect();
         let text = text.replace("    #GLOBALS#\n", &releases);
@@ -154,11 +151,11 @@ impl Gen {
         self.depth = 0;
         self.global_decl.clear();
         self.loops.clear();
-        self.cur = Cur { sym: sym.to_string(), ret: f.ret, is_main };
+        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main };
 
         for (name, ty) in &f.params {
             let slot = self.vars.len();
-            self.vars.insert(name.clone(), (slot, *ty));
+            self.vars.insert(name.clone(), (slot, ty.clone()));
         }
         if f.ret.is_some() && !always_returns(&f.body) {
             return Err(format!("line {}: function '{}' may end without returning a value", f.line, f.name));
@@ -168,7 +165,7 @@ impl Gen {
         }
 
         // Heap locals (including parameters, which the callee owns) are released on return.
-        let mut heap_slots: Vec<usize> = self.vars.values().filter(|v| is_heap(v.1)).map(|v| v.0).collect();
+        let mut heap_slots: Vec<usize> = self.vars.values().filter(|v| v.1.is_heap()).map(|v| v.0).collect();
         heap_slots.sort_unstable();
         let ret_slot = if heap_slots.is_empty() { None } else { Some(self.hidden("$ret".into())) };
 
@@ -234,11 +231,11 @@ impl Gen {
     }
 
     /// Make the value in rax usable as `want`: identical types pass, an Int widens to a Float.
-    fn coerce(&mut self, got: Ty, want: Ty) -> bool {
+    fn coerce(&mut self, got: &Ty, want: &Ty) -> bool {
         if got == want {
             return true;
         }
-        if got == Ty::Int && want == Ty::Float {
+        if *got == Ty::Int && *want == Ty::Float {
             self.emit("cvtsi2sd xmm0, rax");
             self.emit("movq rax, xmm0");
             return true;
@@ -257,40 +254,55 @@ impl Gen {
 
     /// Hidden compiler-made local (loop counters); the `$` keeps it clear of user names.
     fn hidden(&mut self, tag: String) -> usize {
+        self.hidden_ty(tag, Ty::Int)
+    }
+
+    fn hidden_ty(&mut self, tag: String, ty: Ty) -> usize {
         let slot = self.vars.len();
-        self.vars.insert(tag, (slot, Ty::Int));
+        self.vars.insert(tag, (slot, ty));
         slot
+    }
+
+    /// The declared type of `name` if assigning to it would write an existing variable.
+    fn target_type(&self, name: &str) -> Option<Ty> {
+        if let Some((_, t)) = self.vars.get(name) {
+            return Some(t.clone());
+        }
+        if (self.cur.is_main && !name.starts_with('$')) || self.global_decl.contains(name) {
+            return self.globals.get(name).cloned();
+        }
+        None
     }
 
     /// Store rax into variable `name` of type `got`, declaring it on first assignment.
     /// Top-level variables are globals; in functions they are locals unless declared `global`.
     fn store_var(&mut self, name: &str, mut got: Ty, line: usize) -> R<()> {
-        let mismatch = |want: Ty, got: Ty| format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}");
-        let loc = if let Some(&(slot, want)) = self.vars.get(name) {
-            if !self.coerce(got, want) {
-                return Err(mismatch(want, got));
+        let mismatch = |want: &Ty, got: &Ty| format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}");
+        let loc = if let Some((slot, want)) = self.vars.get(name).cloned() {
+            if !self.coerce(&got, &want) {
+                return Err(mismatch(&want, &got));
             }
             got = want;
             Self::slot_addr(slot)
         } else if (self.cur.is_main && !name.starts_with('$')) || self.global_decl.contains(name) {
-            match self.globals.get(name).copied() {
+            match self.globals.get(name).cloned() {
                 Some(want) => {
-                    if !self.coerce(got, want) {
-                        return Err(mismatch(want, got));
+                    if !self.coerce(&got, &want) {
+                        return Err(mismatch(&want, &got));
                     }
                     got = want;
                 }
                 None => {
-                    self.globals.insert(name.to_string(), got);
+                    self.globals.insert(name.to_string(), got.clone());
                 }
             }
             format!("[rip + {}]", Self::global_sym(name))
         } else {
             let slot = self.vars.len();
-            self.vars.insert(name.to_string(), (slot, got));
+            self.vars.insert(name.to_string(), (slot, got.clone()));
             Self::slot_addr(slot)
         };
-        if is_heap(got) {
+        if got.is_heap() {
             // The variable owns its value: drop the old one (null before the first assignment).
             self.emit("push rax");
             self.depth += 1;
@@ -304,15 +316,15 @@ impl Gen {
     }
 
     fn load_var(&mut self, name: &str, line: usize) -> R<Ty> {
-        let (loc, ty) = if let Some(&(slot, ty)) = self.vars.get(name) {
+        let (loc, ty) = if let Some((slot, ty)) = self.vars.get(name).cloned() {
             (Self::slot_addr(slot), ty)
-        } else if let Some(&ty) = self.globals.get(name) {
+        } else if let Some(ty) = self.globals.get(name).cloned() {
             (format!("[rip + {}]", Self::global_sym(name)), ty)
         } else {
             return Err(format!("line {line}: unknown variable '{name}'"));
         };
         self.emit(&format!("mov rax, {loc}"));
-        if is_heap(ty) {
+        if ty.is_heap() {
             // Reading a heap variable yields a new owned reference; null means never assigned.
             let id = self.label();
             let msg = self.str_lit(&format!("variable '{name}' used before assignment"));
@@ -334,8 +346,84 @@ impl Gen {
     fn stmt(&mut self, s: &Stmt) -> R<()> {
         match s {
             Stmt::Assign(name, e, line) => {
-                let got = self.expr(e)?;
+                let hint = self.target_type(name);
+                let got = self.expr_hint(e, hint.as_ref())?;
                 self.store_var(name, got, *line)?;
+            }
+            Stmt::AnnAssign(name, ty, e, line) => {
+                let got = self.expr_hint(e, Some(ty))?;
+                if !self.coerce(&got, ty) {
+                    return Err(format!("line {line}: '{name}' is declared {ty:?}, cannot assign {got:?}"));
+                }
+                self.store_var(name, ty.clone(), *line)?;
+            }
+            Stmt::IndexAssign(obj, idx, val, line) => {
+                let ot = self.expr(obj)?;
+                let Ty::List(elem) = &ot else {
+                    return Err(format!("line {line}: only list items can be assigned to; {ot:?} values are read-only"));
+                };
+                self.emit("push rax");
+                self.depth += 1;
+                self.int_operand(idx, "index", *line)?;
+                self.emit("push rax");
+                self.depth += 1;
+                let got = self.expr_hint(val, Some(elem))?;
+                if !self.coerce(&got, elem) {
+                    return Err(format!("line {line}: this list holds {elem:?}, cannot store {got:?}"));
+                }
+                self.emit("mov rdx, rax");
+                self.emit("pop rsi");
+                self.emit("pop rdi");
+                self.depth -= 2;
+                self.emit(&format!("mov rcx, {line}"));
+                self.call("rt_list_set");
+            }
+            Stmt::ForIn(var, iter, body, line) => {
+                let id = self.label();
+                let it_ty = self.expr(iter)?;
+                let elem = match &it_ty {
+                    Ty::List(t) => (**t).clone(),
+                    Ty::Str => Ty::Str,
+                    other => return Err(format!("line {line}: cannot loop over a {other:?}")),
+                };
+                // The loop keeps its own reference to the iterable in a hidden slot (freed with the
+                // function's other locals), plus a hidden index.
+                let it = format!("$it{id}");
+                let it_slot = self.hidden_ty(it.clone(), it_ty.clone());
+                self.store_var(&it, it_ty.clone(), *line)?;
+                let ctr = self.hidden(format!("$ctr{id}"));
+                self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(ctr)));
+                self.place(&format!(".Ltop{id}"));
+                self.emit(&format!("mov rax, {}", Self::slot_addr(it_slot)));
+                self.emit("mov rcx, [rax + 16]"); // length: same offset in strings and lists
+                self.emit(&format!("mov rdx, {}", Self::slot_addr(ctr)));
+                self.emit("cmp rdx, rcx");
+                self.emit(&format!("jge .Lend{id}"));
+                if it_ty == Ty::Str {
+                    self.emit("mov rdi, rax");
+                    self.call("rt_retain");
+                    self.emit("mov rdi, rax");
+                    self.emit(&format!("mov rsi, {}", Self::slot_addr(ctr))); // rdx did not survive the call
+                    self.emit(&format!("mov rdx, {line}"));
+                    self.call("rt_str_index");
+                } else {
+                    self.emit("mov rax, [rax + 40]"); // list data pointer
+                    self.emit("mov rax, [rax + rdx*8]");
+                    if elem.is_heap() {
+                        self.emit("mov rdi, rax");
+                        self.call("rt_retain");
+                    }
+                }
+                self.store_var(var, elem, *line)?;
+                self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
+                for s in body {
+                    self.stmt(s)?;
+                }
+                self.loops.pop();
+                self.place(&format!(".Lcont{id}"));
+                self.emit(&format!("add qword ptr {}, 1", Self::slot_addr(ctr)));
+                self.emit(&format!("jmp .Ltop{id}"));
+                self.place(&format!(".Lend{id}"));
             }
             Stmt::Global(names, line) => {
                 if !self.cur.is_main {
@@ -387,10 +475,10 @@ impl Gen {
                 if self.cur.is_main {
                     return Err(format!("line {line}: 'return' outside a function"));
                 }
-                match (self.cur.ret, e) {
+                match (self.cur.ret.clone(), e) {
                     (Some(want), Some(e)) => {
-                        let got = self.expr(e)?;
-                        if !self.coerce(got, want) {
+                        let got = self.expr_hint(e, Some(&want))?;
+                        if !self.coerce(&got, &want) {
                             return Err(format!("line {line}: function returns {want:?}, found {got:?}"));
                         }
                     }
@@ -457,18 +545,27 @@ impl Gen {
                     Ty::Str => "rt_print_str",
                     Ty::Float => "rt_print_float",
                     Ty::Bool => "rt_print_bool",
+                    Ty::List(_) => "rt_print_list",
                 });
                 return Ok(());
             }
             if let Some(t) = self.call_named(name, args, *line)? {
-                if is_heap(t) {
+                if t.is_heap() {
+                    self.release_rax();
+                }
+            }
+            return Ok(());
+        }
+        if let Expr::Method(recv, name, args, line) = e {
+            if let Some(t) = self.method(recv, name, args, *line)? {
+                if t.is_heap() {
                     self.release_rax();
                 }
             }
             return Ok(());
         }
         let t = self.expr(e)?;
-        if is_heap(t) {
+        if t.is_heap() {
             self.release_rax();
         }
         Ok(())
@@ -481,7 +578,7 @@ impl Gen {
         BUILTINS
             .iter()
             .find(|b| b.name == name)
-            .map(|b| Sig { sym: b.sym.to_string(), params: b.params.to_vec(), ret: b.ret })
+            .map(|b| Sig { sym: b.sym.to_string(), params: b.params.to_vec(), ret: b.ret.clone() })
             .ok_or(format!("line {line}: unknown function '{name}'"))
     }
 
@@ -491,8 +588,11 @@ impl Gen {
             return Err(format!("line {line}: {name} takes 1 argument, got {}", args.len()));
         }
         let t = self.expr(&args[0])?;
-        let (out, call): (Ty, Option<&str>) = match (name, t) {
+        let (out, call): (Ty, Option<&str>) = match (name, t.clone()) {
             ("int", Ty::Int | Ty::Bool) | ("float", Ty::Float) | ("str", Ty::Str) => (self.conv_result(name), None),
+            ("len", Ty::Str) => (Ty::Int, Some("rt_str_len")),
+            ("len", Ty::List(_)) => (Ty::Int, Some("rt_list_len")),
+            ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
             ("int", Ty::Float) => {
                 self.emit("movq xmm0, rax");
                 self.emit("cvttsd2si rax, xmm0");
@@ -521,6 +621,7 @@ impl Gen {
         match name {
             "int" => Ty::Int,
             "float" => Ty::Float,
+            "len" => Ty::Int,
             _ => Ty::Str,
         }
     }
@@ -534,8 +635,8 @@ impl Gen {
             return Err(format!("line {line}: {name} takes {} argument(s), got {}", sig.params.len(), args.len()));
         }
         for (a, want) in args.iter().zip(&sig.params) {
-            let got = self.expr(a)?;
-            if !self.coerce(got, *want) {
+            let got = self.expr_hint(a, Some(want))?;
+            if !self.coerce(&got, want) {
                 return Err(format!("line {line}: {name} expects {want:?}, got {got:?}"));
             }
             self.emit("push rax");
@@ -550,7 +651,76 @@ impl Gen {
     }
 
     fn expr(&mut self, e: &Expr) -> R<Ty> {
+        self.expr_hint(e, None)
+    }
+
+    /// Evaluate `e` into rax. `hint` is the type the context expects; only an empty list `[]`
+    /// needs it (to learn its element type).
+    fn expr_hint(&mut self, e: &Expr, hint: Option<&Ty>) -> R<Ty> {
         match e {
+            Expr::List(elems, line) => {
+                let mut elem_ty = match hint {
+                    Some(Ty::List(t)) => Some((**t).clone()),
+                    _ => None,
+                };
+                if elem_ty.is_none() {
+                    // No expected type: take it from the first item whose type can be determined
+                    // on its own (so `[[], [1]]` works even though `[]` alone cannot be typed).
+                    elem_ty = elems.iter().find_map(|el| self.type_of(el).ok());
+                }
+                if elem_ty.is_none() {
+                    return Err(format!("line {line}: cannot tell what an empty list holds; write e.g. xs: list[int] = []"));
+                }
+                // Evaluate every element (each an owned value) onto the stack, then build the list
+                // from them in one runtime call.
+                for el in elems {
+                    let got = self.expr_hint(el, elem_ty.as_ref())?;
+                    match &elem_ty {
+                        None => elem_ty = Some(got),
+                        Some(want) => {
+                            if !self.coerce(&got, want) {
+                                return Err(format!("line {line}: list items must all have one type: found {got:?} after {want:?}"));
+                            }
+                        }
+                    }
+                    self.emit("push rax");
+                    self.depth += 1;
+                }
+                let elem_ty = elem_ty.unwrap();
+                self.emit(&format!("mov rdi, {}", elems.len()));
+                self.emit(&format!("mov rsi, {}", elem_ty.tag()));
+                self.emit("mov rdx, rsp");
+                self.call("rt_list_from_rev");
+                if !elems.is_empty() {
+                    self.emit(&format!("add rsp, {}", 8 * elems.len()));
+                    self.depth -= elems.len();
+                }
+                Ok(Ty::List(Box::new(elem_ty)))
+            }
+            Expr::Index(obj, idx, line) => {
+                let ot = self.expr(obj)?;
+                self.emit("push rax");
+                self.depth += 1;
+                self.int_operand(idx, "index", *line)?;
+                self.emit("mov rsi, rax");
+                self.emit("pop rdi");
+                self.depth -= 1;
+                self.emit(&format!("mov rdx, {line}"));
+                match ot {
+                    Ty::Str => {
+                        self.call("rt_str_index");
+                        Ok(Ty::Str)
+                    }
+                    Ty::List(elem) => {
+                        self.call("rt_list_get");
+                        Ok(*elem)
+                    }
+                    other => Err(format!("line {line}: a {other:?} cannot be indexed")),
+                }
+            }
+            Expr::Method(recv, name, args, line) => {
+                self.method(recv, name, args, *line)?.ok_or(format!("line {line}: '{name}' returns nothing"))
+            }
             Expr::Int(n) => {
                 self.emit(&format!("mov rax, {n}"));
                 Ok(Ty::Int)
@@ -614,8 +784,9 @@ impl Gen {
                 self.binop(*op, lt, rt, *line)
             }
             Expr::Slice(s, lo, hi, line) => {
-                if self.expr(s)? != Ty::Str {
-                    return Err(format!("line {line}: only strings can be sliced"));
+                let st = self.expr(s)?;
+                if !matches!(st, Ty::Str | Ty::List(_)) {
+                    return Err(format!("line {line}: only strings and lists can be sliced"));
                 }
                 self.emit("push rax");
                 self.depth += 1;
@@ -627,8 +798,8 @@ impl Gen {
                 self.emit("pop rsi");
                 self.emit("pop rdi");
                 self.depth -= 2;
-                self.call("rt_str_slice");
-                Ok(Ty::Str)
+                self.call(if st == Ty::Str { "rt_str_slice" } else { "rt_list_slice" });
+                Ok(st)
             }
             Expr::Call(name, args, line) => {
                 if name == "print" {
@@ -637,6 +808,59 @@ impl Gen {
                 self.call_named(name, args, *line)?
                     .ok_or(format!("line {line}: '{name}' returns nothing"))
             }
+        }
+    }
+
+    /// The type of `e` without keeping any code: compile it, then roll the output back.
+    fn type_of(&mut self, e: &Expr) -> R<Ty> {
+        let (len, depth) = (self.body.len(), self.depth);
+        let t = self.expr(e);
+        self.body.truncate(len);
+        self.depth = depth;
+        t
+    }
+
+    /// Evaluate `e` into rax and require an Int (`what` names the role in the error).
+    fn int_operand(&mut self, e: &Expr, what: &str, line: usize) -> R<()> {
+        match self.expr(e)? {
+            Ty::Int => Ok(()),
+            t => Err(format!("line {line}: a {what} must be an Int, found {t:?}")),
+        }
+    }
+
+    /// Method call on a value. Returns the result type, or None for methods that return nothing.
+    fn method(&mut self, recv: &Expr, name: &str, args: &[Expr], line: usize) -> R<Option<Ty>> {
+        let rt = self.expr(recv)?;
+        let want_args = |n: usize| -> R<()> {
+            if args.len() != n {
+                return Err(format!("line {line}: .{name}() takes {n} argument(s), got {}", args.len()));
+            }
+            Ok(())
+        };
+        match (&rt, name) {
+            (Ty::List(elem), "append") => {
+                want_args(1)?;
+                self.emit("push rax");
+                self.depth += 1;
+                let got = self.expr_hint(&args[0], Some(elem))?;
+                if !self.coerce(&got, elem) {
+                    return Err(format!("line {line}: this list holds {elem:?}, cannot append {got:?}"));
+                }
+                self.emit("mov rsi, rax");
+                self.emit("pop rdi");
+                self.depth -= 1;
+                self.call("rt_list_append"); // borrows the list and returns it: drop our reference
+                self.release_rax();
+                Ok(None)
+            }
+            (Ty::List(elem), "pop") => {
+                want_args(0)?;
+                self.emit("mov rdi, rax");
+                self.emit(&format!("mov rsi, {line}"));
+                self.call("rt_list_pop");
+                Ok(Some((**elem).clone()))
+            }
+            _ => Err(format!("line {line}: {rt:?} has no method '{name}'")),
         }
     }
 
@@ -654,26 +878,36 @@ impl Gen {
     }
 
     fn binop(&mut self, op: Op, lt: Ty, rt: Ty, line: usize) -> R<Ty> {
-        let numeric = |t: Ty| matches!(t, Ty::Int | Ty::Float);
+        let numeric = |t: &Ty| matches!(t, Ty::Int | Ty::Float);
         let equality = matches!(op, Op::Eq | Op::Ne);
-        match (lt, rt) {
-            (Ty::Str, Ty::Str) if op == Op::Add => {
-                self.emit("mov rdi, rax");
-                self.emit("mov rsi, rcx");
-                self.call("rt_str_concat");
-                return Ok(Ty::Str);
+        let negate = matches!(op, Op::Ne | Op::NotIn);
+        // Operations on heap values: lhs is in rax, rhs in rcx; the runtime consumes both.
+        let (sym, result) = match (&lt, &rt, op) {
+            (Ty::Str, Ty::Str, Op::Add) => ("rt_str_concat", Ty::Str),
+            (Ty::Str, Ty::Str, Op::Eq | Op::Ne) => ("rt_str_eq", Ty::Bool),
+            (Ty::List(a), Ty::List(b), Op::Add) if a == b => ("rt_list_concat", lt.clone()),
+            (Ty::List(a), Ty::List(b), Op::Eq | Op::Ne) if a == b => ("rt_list_eq", Ty::Bool),
+            (Ty::Str, Ty::Str, Op::In | Op::NotIn) => ("rt_str_contains", Ty::Bool),
+            (needle, Ty::List(elem), Op::In | Op::NotIn) if needle == &**elem => ("rt_list_contains", Ty::Bool),
+            _ => ("", Ty::Bool),
+        };
+        if !sym.is_empty() {
+            // `in` takes the container first.
+            let (first, second) = if matches!(op, Op::In | Op::NotIn) { ("rcx", "rax") } else { ("rax", "rcx") };
+            self.emit(&format!("mov rdi, {first}"));
+            self.emit(&format!("mov rsi, {second}"));
+            self.call(sym);
+            if negate {
+                self.emit("xor rax, 1");
             }
-            (Ty::Str, Ty::Str) if equality => {
-                self.emit("mov rdi, rax");
-                self.emit("mov rsi, rcx");
-                self.call("rt_str_eq");
-                if op == Op::Ne {
-                    self.emit("xor rax, 1");
-                }
-                return Ok(Ty::Bool);
-            }
+            return Ok(result);
+        }
+        match (&lt, &rt) {
             (Ty::Bool, Ty::Bool) if equality => return Ok(self.int_compare(op)),
-            (l, r) if numeric(l) && numeric(r) => {}
+            (l, r) if numeric(l) && numeric(r) && !matches!(op, Op::In | Op::NotIn) => {}
+            _ if matches!(op, Op::In | Op::NotIn) => {
+                return Err(format!("line {line}: 'in' cannot look for a {lt:?} in a {rt:?}"));
+            }
             _ if equality => {
                 return Err(format!("line {line}: == and != need two values of the same type, found {lt:?} and {rt:?}"));
             }
@@ -772,6 +1006,7 @@ impl Gen {
                 self.call(if op == Op::Div { "rt_float_floordiv" } else { "rt_float_mod" });
                 return Ok(Ty::Float);
             }
+            Op::In | Op::NotIn => unreachable!("membership is resolved in binop"),
             // Operands are ordered so that NaN makes every comparison false except !=.
             Op::Lt => self.fcmp("xmm1, xmm0", "a"),
             Op::Gt => self.fcmp("xmm0, xmm1", "a"),

@@ -1,0 +1,4 @@
+# expect: line 4: list index out of range
+xs = [1, 2]
+print(len(xs))
+print(xs[2])

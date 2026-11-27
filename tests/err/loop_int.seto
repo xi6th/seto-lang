@@ -1,0 +1,3 @@
+# expect: cannot loop over a Int
+for i in 5:
+    pass

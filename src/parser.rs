@@ -1,11 +1,30 @@
 use crate::lexer::{Tok, Token};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Ty {
     Int,
     Float,
     Str,
     Bool,
+    List(Box<Ty>),
+}
+
+impl Ty {
+    /// Heap values are reference counted; the rest are plain 64-bit words.
+    pub fn is_heap(&self) -> bool {
+        matches!(self, Ty::Str | Ty::List(_))
+    }
+
+    /// Runtime element tag (must match the Tag enum in rt.cpp).
+    pub fn tag(&self) -> i64 {
+        match self {
+            Ty::Int => 0,
+            Ty::Float => 1,
+            Ty::Bool => 2,
+            Ty::Str => 3,
+            Ty::List(_) => 4,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,6 +34,8 @@ pub enum Op {
     Mul,
     Div, // written //
     TrueDiv, // written /
+    In,
+    NotIn,
     Mod,
     Eq,
     Ne,
@@ -36,6 +57,9 @@ pub enum Expr {
     Logic(bool, Box<Expr>, Box<Expr>, usize), // true = and, false = or (short-circuit)
     Bin(Op, Box<Expr>, Box<Expr>, usize),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
+    Index(Box<Expr>, Box<Expr>, usize),
+    List(Vec<Expr>, usize),
+    Method(Box<Expr>, String, Vec<Expr>, usize),
     Call(String, Vec<Expr>, usize),
 }
 
@@ -47,6 +71,9 @@ pub enum Stmt {
     Expr(Expr),
     Return(Option<Expr>, usize),
     ForRange(String, Expr, Expr, i64, Vec<Stmt>, usize), // for v in range(start, stop, literal step)
+    AnnAssign(String, Ty, Expr, usize), // name: type = value
+    IndexAssign(Expr, Expr, Expr, usize), // target[index] = value
+    ForIn(String, Expr, Vec<Stmt>, usize),
     Break(usize),
     Continue(usize),
     Global(Vec<String>, usize),
@@ -74,6 +101,19 @@ pub struct Parser {
 }
 
 type R<T> = Result<T, String>;
+
+/// The operator of an augmented assignment token (`+=` and friends).
+fn aug_op(t: &Tok) -> Option<Op> {
+    Some(match t {
+        Tok::PlusEq => Op::Add,
+        Tok::MinusEq => Op::Sub,
+        Tok::StarEq => Op::Mul,
+        Tok::DSlashEq => Op::Div,
+        Tok::SlashEq => Op::TrueDiv,
+        Tok::PercentEq => Op::Mod,
+        _ => return None,
+    })
+}
 
 /// An integer literal, possibly negated.
 fn const_int(e: &Expr) -> Option<i64> {
@@ -139,7 +179,13 @@ impl Parser {
             Tok::Ident(n) if n == "float" => Ok(Ty::Float),
             Tok::Ident(n) if n == "str" => Ok(Ty::Str),
             Tok::Ident(n) if n == "bool" => Ok(Ty::Bool),
-            other => Err(format!("line {}: expected a type (int, float, str or bool), found {other:?}", t.line)),
+            Tok::Ident(n) if n == "list" => {
+                self.expect(Tok::LBracket, "'[' after 'list', e.g. list[int]")?;
+                let elem = self.type_name()?;
+                self.expect(Tok::RBracket, "']'")?;
+                Ok(Ty::List(Box::new(elem)))
+            }
+            other => Err(format!("line {}: expected a type (int, float, str, bool or list[...]), found {other:?}", t.line)),
         }
     }
 
@@ -238,10 +284,12 @@ impl Parser {
             t => return Err(format!("line {line}: expected a loop variable after 'for', found {t:?}")),
         };
         self.expect(Tok::In, "'in'")?;
-        match self.next().tok {
-            Tok::Ident(n) if n == "range" => {}
-            _ => return Err(format!("line {line}: only 'for {var} in range(...)' is supported so far")),
+        if !(matches!(self.peek(), Tok::Ident(n) if n == "range") && *self.peek_at(1) == Tok::LParen) {
+            let iter = self.expr()?;
+            let body = self.block()?;
+            return Ok(Stmt::ForIn(var, iter, body, line));
         }
+        self.next(); // range
         self.expect(Tok::LParen, "'('")?;
         let mut args = vec![self.expr()?];
         while *self.peek() == Tok::Comma && args.len() < 3 {
@@ -277,21 +325,18 @@ impl Parser {
                 self.end_of_stmt()?;
                 Ok(Stmt::Assign(name, e, line))
             }
-            Tok::Ident(name)
-                if matches!(
-                    self.peek_at(1),
-                    Tok::PlusEq | Tok::MinusEq | Tok::StarEq | Tok::DSlashEq | Tok::SlashEq | Tok::PercentEq
-                ) =>
-            {
+            Tok::Ident(name) if *self.peek_at(1) == Tok::Colon => {
                 self.next();
-                let op = match self.next().tok {
-                    Tok::PlusEq => Op::Add,
-                    Tok::MinusEq => Op::Sub,
-                    Tok::StarEq => Op::Mul,
-                    Tok::DSlashEq => Op::Div,
-                    Tok::SlashEq => Op::TrueDiv,
-                    _ => Op::Mod,
-                };
+                self.next();
+                let ty = self.type_name()?;
+                self.expect(Tok::Assign, "'=' (a declaration needs a value)")?;
+                let e = self.expr()?;
+                self.end_of_stmt()?;
+                Ok(Stmt::AnnAssign(name, ty, e, line))
+            }
+            Tok::Ident(name) if aug_op(self.peek_at(1)).is_some() => {
+                self.next();
+                let op = aug_op(&self.next().tok).unwrap();
                 let rhs = self.expr()?;
                 self.end_of_stmt()?;
                 let cur = Expr::Var(name.clone(), line);
@@ -347,8 +392,23 @@ impl Parser {
             }
             _ => {
                 let e = self.expr()?;
+                let op = aug_op(self.peek());
+                if *self.peek() != Tok::Assign && op.is_none() {
+                    self.end_of_stmt()?;
+                    return Ok(Stmt::Expr(e));
+                }
+                let Expr::Index(obj, idx, _) = e else {
+                    return Err(format!("line {line}: only a variable or an item (x[i]) can be assigned to"));
+                };
+                self.next();
+                let mut value = self.expr()?;
                 self.end_of_stmt()?;
-                Ok(Stmt::Expr(e))
+                if let Some(op) = op {
+                    // x[i] += v  ==>  x[i] = x[i] + v   (x and i are evaluated twice)
+                    let cur = Expr::Index(obj.clone(), idx.clone(), line);
+                    value = Expr::Bin(op, Box::new(cur), Box::new(value), line);
+                }
+                Ok(Stmt::IndexAssign(*obj, *idx, value, line))
             }
         }
     }
@@ -388,7 +448,12 @@ impl Parser {
     fn comparison(&mut self) -> R<Expr> {
         let lhs = self.additive()?;
         let line = self.line();
-        let op = match self.peek() {
+        let op = match self.peek().clone() {
+            Tok::In => Op::In,
+            Tok::Not if *self.peek_at(1) == Tok::In => {
+                self.next();
+                Op::NotIn
+            }
             Tok::Eq => Op::Eq,
             Tok::Ne => Op::Ne,
             Tok::Lt => Op::Lt,
@@ -444,22 +509,59 @@ impl Parser {
         self.postfix()
     }
 
-    /// primary ('[' [expr] ':' [expr] ']')*
+    /// primary ( '[' index ']' | '[' [expr] ':' [expr] ']' | '.' name '(' args ')' )*
     fn postfix(&mut self) -> R<Expr> {
         let mut e = self.primary()?;
-        while *self.peek() == Tok::LBracket {
+        loop {
             let line = self.line();
-            self.next();
-            let lo = if *self.peek() == Tok::Colon { None } else { Some(Box::new(self.expr()?)) };
-            if *self.peek() != Tok::Colon {
-                return Err(format!("line {line}: indexing is not supported yet; use a slice such as s[i:i+1]"));
+            match self.peek() {
+                Tok::LBracket => {
+                    self.next();
+                    let lo = if *self.peek() == Tok::Colon { None } else { Some(Box::new(self.expr()?)) };
+                    if *self.peek() != Tok::Colon {
+                        self.expect(Tok::RBracket, "']'")?;
+                        let idx = lo.ok_or(format!("line {line}: empty index"))?;
+                        e = Expr::Index(Box::new(e), idx, line);
+                        continue;
+                    }
+                    self.next();
+                    let hi = if *self.peek() == Tok::RBracket { None } else { Some(Box::new(self.expr()?)) };
+                    self.expect(Tok::RBracket, "']'")?;
+                    e = Expr::Slice(Box::new(e), lo, hi, line);
+                }
+                Tok::Dot => {
+                    self.next();
+                    let name = match self.next().tok {
+                        Tok::Ident(n) => n,
+                        t => return Err(format!("line {line}: expected a method name after '.', found {t:?}")),
+                    };
+                    if *self.peek() != Tok::LParen {
+                        return Err(format!("line {line}: '.{name}' must be a method call, e.g. .{name}()"));
+                    }
+                    let args = self.call_args()?;
+                    e = Expr::Method(Box::new(e), name, args, line);
+                }
+                _ => return Ok(e),
             }
-            self.next();
-            let hi = if *self.peek() == Tok::RBracket { None } else { Some(Box::new(self.expr()?)) };
-            self.expect(Tok::RBracket, "']'")?;
-            e = Expr::Slice(Box::new(e), lo, hi, line);
         }
-        Ok(e)
+    }
+
+    /// '(' [expr (',' expr)*] ')'
+    fn call_args(&mut self) -> R<Vec<Expr>> {
+        self.expect(Tok::LParen, "'('")?;
+        let mut args = Vec::new();
+        if *self.peek() != Tok::RParen {
+            loop {
+                args.push(self.expr()?);
+                if *self.peek() == Tok::Comma {
+                    self.next();
+                } else {
+                    break;
+                }
+            }
+        }
+        self.expect(Tok::RParen, "')'")?;
+        Ok(args)
     }
 
     fn primary(&mut self) -> R<Expr> {
@@ -470,6 +572,21 @@ impl Parser {
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::True => Ok(Expr::Bool(true)),
             Tok::False => Ok(Expr::Bool(false)),
+            Tok::LBracket => {
+                let mut elems = Vec::new();
+                if *self.peek() != Tok::RBracket {
+                    loop {
+                        elems.push(self.expr()?);
+                        if *self.peek() == Tok::Comma {
+                            self.next();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(Tok::RBracket, "']'")?;
+                Ok(Expr::List(elems, t.line))
+            }
             Tok::LParen => {
                 let e = self.expr()?;
                 self.expect(Tok::RParen, "')'")?;
@@ -477,19 +594,7 @@ impl Parser {
             }
             Tok::Ident(name) => {
                 if *self.peek() == Tok::LParen {
-                    self.next();
-                    let mut args = Vec::new();
-                    if *self.peek() != Tok::RParen {
-                        loop {
-                            args.push(self.expr()?);
-                            if *self.peek() == Tok::Comma {
-                                self.next();
-                            } else {
-                                break;
-                            }
-                        }
-                    }
-                    self.expect(Tok::RParen, "')'")?;
+                    let args = self.call_args()?;
                     Ok(Expr::Call(name, args, t.line))
                 } else {
                     Ok(Expr::Var(name, t.line))

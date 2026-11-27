@@ -1,0 +1,2 @@
+# expect: list items must all have one type
+print([1, "a"])

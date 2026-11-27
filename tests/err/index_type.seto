@@ -1,0 +1,2 @@
+# expect: a index must be an Int, found Str
+print([1]["a"])

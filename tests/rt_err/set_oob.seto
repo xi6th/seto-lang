@@ -1,0 +1,4 @@
+# expect: line 4: list assignment index out of range
+xs = [1]
+i = 5
+xs[i] = 2

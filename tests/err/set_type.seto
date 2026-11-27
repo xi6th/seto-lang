@@ -1,0 +1,3 @@
+# expect: this list holds Int, cannot store Str
+xs = [1]
+xs[0] = "a"

@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <fcntl.h>
 #include <netdb.h>
 #include <poll.h>
@@ -15,10 +16,16 @@
 // Heap objects share a header {rc, kind}. rc < 0 marks an immortal object (string literals
 // emitted by the compiler), which retain/release leave alone. Every runtime function that takes a
 // heap argument CONSUMES it (releases it when done) and every heap result is a new owned reference.
-enum Kind : long { K_STR = 1 };
+enum Kind : long { K_STR = 1, K_LIST = 2 };
+// Element tags, stored in each list so release/equality/printing know what the words are.
+// Must match Ty::tag() in parser.rs; tags >= T_STR are heap pointers.
+enum Tag : long { T_INT = 0, T_FLOAT = 1, T_BOOL = 2, T_STR = 3, T_LIST = 4 };
+static bool tag_heap(long t) { return t >= T_STR; }
 
 struct Obj { long rc; long kind; };
 struct Str { long rc; long kind; long len; char data[]; };  // data is also NUL-terminated for C calls
+// Field offsets are hard-coded in codegen (len at +16, data pointer at +40): keep in sync.
+struct List { long rc; long kind; long len; long cap; long tag; long *data; };
 
 static long live_objects = 0;  // for SETO_DEBUG_LEAKS
 
@@ -31,6 +38,12 @@ long rt_sys_write(long fd, const char *buf, long len);  // implemented in sys.s
     rt_sys_write(2, msg, (long)std::strlen(msg));
     rt_sys_write(2, "\n", 1);
     std::exit(1);
+}
+
+[[noreturn]] static void fatal_at(long line, const char *msg) {
+    char buf[96];
+    std::snprintf(buf, sizeof buf, "line %ld: %s", line, msg);
+    fatal(buf);
 }
 
 static void leak_report() {
@@ -69,6 +82,13 @@ void rt_release(void *p) {
     if (--o->rc > 0) return;
     switch (o->kind) {
         case K_STR: break;
+        case K_LIST: {
+            List *l = (List *)o;
+            if (tag_heap(l->tag))
+                for (long i = 0; i < l->len; i++) rt_release((void *)l->data[i]);
+            std::free(l->data);
+            break;
+        }
     }
     live_objects--;
     std::free(o);
@@ -198,6 +218,225 @@ long rt_float_mod(long a, long b) {
     if (y == 0) fatal("float modulo by zero");
     float_divmod(as_double(a), y, &d, &m);
     return as_bits(m);
+}
+
+// ---- lists. Elements are 64-bit words: ints, bool, float bits, or owned heap pointers.
+// Every function consumes its heap arguments unless noted; a stored element is an owned reference.
+static List *list_alloc(long cap, long tag) {
+    List *l = (List *)std::malloc(sizeof(List));
+    if (!l) fatal("out of memory");
+    l->rc = 1;
+    l->kind = K_LIST;
+    l->len = 0;
+    l->cap = cap < 4 ? 4 : cap;
+    l->tag = tag;
+    l->data = (long *)std::malloc((size_t)l->cap * sizeof(long));
+    if (!l->data) fatal("out of memory");
+    live_objects++;
+    return l;
+}
+
+static void list_push(List *l, long v) {  // takes ownership of v
+    if (l->len == l->cap) {
+        l->cap *= 2;
+        l->data = (long *)std::realloc(l->data, (size_t)l->cap * sizeof(long));
+        if (!l->data) fatal("out of memory");
+    }
+    l->data[l->len++] = v;
+}
+
+// Python indexing: negative counts from the end. Returns the real index or stops the program.
+static long norm_index(long i, long n, long line, const char *what) {
+    if (i < 0) i += n;
+    if (i < 0 || i >= n) fatal_at(line, what);
+    return i;
+}
+
+static bool val_eq(long tag, long a, long b);
+
+static bool list_eq(const List *a, const List *b) {
+    if (a->len != b->len) return false;
+    for (long i = 0; i < a->len; i++)
+        if (!val_eq(a->tag, a->data[i], b->data[i])) return false;
+    return true;
+}
+
+static bool val_eq(long tag, long a, long b) {
+    switch (tag) {
+        case T_FLOAT: return as_double(a) == as_double(b);
+        case T_STR: {
+            const Str *x = (const Str *)a, *y = (const Str *)b;
+            return x->len == y->len && std::memcmp(x->data, y->data, (size_t)x->len) == 0;
+        }
+        case T_LIST: return list_eq((const List *)a, (const List *)b);
+        default: return a == b;
+    }
+}
+
+static void repr_str(std::string &out, const Str *s) {
+    bool has_sq = std::memchr(s->data, '\'', (size_t)s->len) != nullptr;
+    bool has_dq = std::memchr(s->data, '"', (size_t)s->len) != nullptr;
+    char q = (has_sq && !has_dq) ? '"' : '\'';
+    out += q;
+    for (long i = 0; i < s->len; i++) {
+        unsigned char c = (unsigned char)s->data[i];
+        if (c == (unsigned char)q || c == '\\') { out += '\\'; out += (char)c; }
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else if (c < 32 || c == 127) { char b[8]; std::snprintf(b, sizeof b, "\\x%02x", c); out += b; }
+        else out += (char)c;
+    }
+    out += q;
+}
+
+static void repr_val(std::string &out, long tag, long v);
+
+static void repr_list(std::string &out, const List *l) {
+    out += '[';
+    for (long i = 0; i < l->len; i++) {
+        if (i) out += ", ";
+        repr_val(out, l->tag, l->data[i]);
+    }
+    out += ']';
+}
+
+static void repr_val(std::string &out, long tag, long v) {
+    char buf[64];
+    switch (tag) {
+        case T_INT: std::snprintf(buf, sizeof buf, "%ld", v); out += buf; break;
+        case T_FLOAT: { int n = fmt_float(as_double(v), buf, sizeof buf); out.append(buf, (size_t)n); break; }
+        case T_BOOL: out += v ? "true" : "false"; break;
+        case T_STR: repr_str(out, (const Str *)v); break;
+        case T_LIST: repr_list(out, (const List *)v); break;
+    }
+}
+
+extern "C" {
+// Build a list from n owned words laid out in REVERSE (they come straight off the machine stack,
+// where the first element was pushed first and so sits at the highest address).
+List *rt_list_from_rev(long n, long tag, const long *rev) {
+    List *l = list_alloc(n, tag);
+    for (long i = n - 1; i >= 0; i--) list_push(l, rev[i]);
+    return l;
+}
+
+// Borrows l (the caller keeps its reference), takes ownership of v, returns l.
+List *rt_list_append(List *l, long v) {
+    list_push(l, v);
+    return l;
+}
+
+long rt_list_len(List *l) {
+    long n = l->len;
+    rt_release(l);
+    return n;
+}
+
+long rt_list_get(List *l, long i, long line) {
+    i = norm_index(i, l->len, line, "list index out of range");
+    long v = l->data[i];
+    if (tag_heap(l->tag)) rt_retain((void *)v);
+    rt_release(l);
+    return v;
+}
+
+void rt_list_set(List *l, long i, long v, long line) {
+    if (i < 0) i += l->len;
+    if (i < 0 || i >= l->len) {
+        if (tag_heap(l->tag)) rt_release((void *)v);
+        rt_release(l);
+        fatal_at(line, "list assignment index out of range");
+    }
+    if (tag_heap(l->tag)) rt_release((void *)l->data[i]);
+    l->data[i] = v;
+    rt_release(l);
+}
+
+long rt_list_pop(List *l, long line) {
+    if (l->len == 0) fatal_at(line, "pop from empty list");
+    long v = l->data[--l->len];  // ownership moves to the caller
+    rt_release(l);
+    return v;
+}
+
+List *rt_list_slice(List *l, long lo, long hi) {
+    long n = l->len;
+    if (lo < 0) lo = (lo + n < 0) ? 0 : lo + n;
+    if (hi < 0) hi = (hi + n < 0) ? 0 : hi + n;
+    if (lo > n) lo = n;
+    if (hi > n) hi = n;
+    if (hi < lo) hi = lo;
+    List *r = list_alloc(hi - lo, l->tag);
+    for (long i = lo; i < hi; i++) {
+        if (tag_heap(l->tag)) rt_retain((void *)l->data[i]);
+        list_push(r, l->data[i]);
+    }
+    rt_release(l);
+    return r;
+}
+
+List *rt_list_concat(List *a, List *b) {
+    List *r = list_alloc(a->len + b->len, a->tag);
+    for (const List *src : {a, b})
+        for (long i = 0; i < src->len; i++) {
+            if (tag_heap(src->tag)) rt_retain((void *)src->data[i]);
+            list_push(r, src->data[i]);
+        }
+    rt_release(a);
+    rt_release(b);
+    return r;
+}
+
+long rt_list_eq(List *a, List *b) {
+    long eq = list_eq(a, b);
+    rt_release(a);
+    rt_release(b);
+    return eq;
+}
+
+// `v in list`; consumes both the list and (when it is a heap value) v.
+long rt_list_contains(List *l, long v) {
+    long found = 0;
+    for (long i = 0; i < l->len && !found; i++) found = val_eq(l->tag, l->data[i], v);
+    if (tag_heap(l->tag)) rt_release((void *)v);
+    rt_release(l);
+    return found;
+}
+
+Str *rt_str_from_list(List *l) {
+    std::string s;
+    repr_list(s, l);
+    Str *r = str_alloc((long)s.size());
+    std::memcpy(r->data, s.data(), s.size());
+    rt_release(l);
+    return r;
+}
+
+void rt_print_list(List *l) {
+    std::string s;
+    repr_list(s, l);
+    s += '\n';
+    rt_sys_write(1, s.data(), (long)s.size());
+    rt_release(l);
+}
+
+Str *rt_str_index(Str *s, long i, long line) {
+    i = norm_index(i, s->len, line, "string index out of range");
+    Str *r = str_alloc(1);
+    r->data[0] = s->data[i];
+    rt_release(s);
+    return r;
+}
+
+// `needle in haystack` for strings; consumes both.
+long rt_str_contains(Str *hay, Str *needle) {
+    bool found = needle->len == 0 ||
+        (hay->len >= needle->len && memmem(hay->data, (size_t)hay->len, needle->data, (size_t)needle->len));
+    rt_release(hay);
+    rt_release(needle);
+    return found;
+}
 }
 
 // ---- strings (binary-safe: the length is stored, NUL bytes are allowed)

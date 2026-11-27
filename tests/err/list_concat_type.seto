@@ -1,0 +1,2 @@
+# expect: Add needs two numbers
+print([1] + [1.5])

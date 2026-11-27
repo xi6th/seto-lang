@@ -1,0 +1,2 @@
+# expect: 'in' cannot look for a Str in a List(Int)
+print("a" in [1, 2])

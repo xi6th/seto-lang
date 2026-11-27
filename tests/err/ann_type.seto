@@ -1,0 +1,2 @@
+# expect: list items must all have one type: found Str after Int
+xs: list[int] = ["a"]

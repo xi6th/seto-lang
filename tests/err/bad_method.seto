@@ -1,0 +1,3 @@
+# expect: has no method 'push'
+xs = [1]
+xs.push(2)

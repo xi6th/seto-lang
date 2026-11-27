@@ -1,0 +1,3 @@
+# expect: read-only
+s = "abc"
+s[0] = "x"

@@ -1,2 +1,0 @@
-# expect: indexing is not supported yet
-print("abc"[1])
