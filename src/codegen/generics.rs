@@ -224,6 +224,21 @@ impl Mapper<'_> {
     }
 }
 
+/// Does the function's body mention `name` (as a variable or a called name)?
+pub(super) fn body_mentions(f: &Func, name: &str) -> bool {
+    let found = std::cell::Cell::new(false);
+    let ty = |t: &Ty| t.clone();
+    let nm = |n: &str| {
+        if n == name {
+            found.set(true);
+        }
+        n.to_string()
+    };
+    let mut body = f.body.clone();
+    Mapper { ty: &ty, name: &nm }.block(&mut body);
+    found.get()
+}
+
 /// Substitute the type parameters in a function's signature and body.
 fn map_func(f: &mut Func, map: &HashMap<String, Ty>, owner: Option<(&str, &str)>) {
     let ty = |t: &Ty| {
@@ -396,16 +411,26 @@ impl Gen {
                 return Err(format!("line {}: the default of '{}' must be a constant", f.line, p.0));
             }
         }
+        let mut params: Vec<Ty> = f.params.iter().map(|p| p.1.clone()).collect();
+        let mut names: Vec<String> = f.params.iter().map(|p| p.0.clone()).collect();
+        let mut defaults = f.defaults.clone();
+        if f.decorators.iter().any(|d| d == "classmethod") {
+            // The class the method was called on arrives as a hidden first argument.
+            params.insert(0, Ty::INT);
+            names.insert(0, "$cls".to_string());
+            defaults.insert(0, None);
+        }
         self.sigs.insert(
             f.name.clone(),
             Sig {
                 sym: format!("seto_{}", mangle(&f.name)),
-                params: f.params.iter().map(|p| p.1.clone()).collect(),
-                names: f.params.iter().map(|p| p.0.clone()).collect(),
-                defaults: f.defaults.clone(),
+                params,
+                names,
+                defaults,
                 ret: f.ret.clone(),
                 vslot: None,
                 islot: None,
+                init_call: false,
             },
         );
         Ok(())

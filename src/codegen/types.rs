@@ -630,7 +630,7 @@ impl Gen {
             let nm = self.str_lit(&crate::modules::display_name(&tn));
             if matches!(td.kind, TypeKind::Protocol(_)) {
                 // A protocol's descriptor is only an identity to look method tables up by.
-                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0");
+                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0");
                 continue;
             }
             // (variant name, field names when it has them, payload types)
@@ -646,9 +646,10 @@ impl Gen {
             let hook = |g: &Self, m: &str| g.method_sig(&tn, m).map_or("0".to_string(), |s| s.sym);
             let (h_str, h_repr, h_eq, h_del) = (hook(self, "__str__"), hook(self, "__repr__"), hook(self, "__eq__"), hook(self, "__del__"));
             let h_copy = hook(self, "__copy__");
+            let h_init = hook(self, "__init__");
             let _ = writeln!(
                 out,
-                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}, {h_copy}",
+                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}, {h_copy}, {h_init}",
                 variants.len()
             );
             // The vtable: this class's implementation of each virtual method, by slot.
@@ -924,6 +925,28 @@ impl Gen {
         self.emit("mov rax, rcx");
         let own = if payload.is_heap() { Own::Owned } else { Own::Value };
         Ok((payload.clone(), own))
+    }
+
+    /// `cls(args)` in a classmethod of `owner`: build an instance of the class the method was called
+    /// on (its descriptor is in the hidden `$cls`) and run that class's own `__init__`.
+    pub(super) fn construct_dynamic(&mut self, owner: &str, args: &[Expr], line: usize) -> R<Ty> {
+        let key = self.find_method(owner, "__init__").expect("checked by the caller");
+        let mut sig = self.sigs[&key].clone();
+        sig.init_call = true;
+        let cls_slot = self.vars["$cls"].slot;
+        self.emit(&format!("mov rdi, {}", Self::slot_addr(cls_slot)));
+        self.call("rt_obj_new_dyn");
+        let id = self.label();
+        let slot_name = format!("$new{id}");
+        let slot = self.hidden_ty(slot_name.clone(), Ty::Named(owner.to_string()), Kind::Owned);
+        self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        let this = Expr::Var(slot_name, line);
+        let mut all: Vec<&Expr> = vec![&this];
+        all.extend(args.iter());
+        self.call_sig(&sig, &key, &all, line)?;
+        self.emit(&format!("mov rax, {}", Self::slot_addr(slot)));
+        self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(slot)));
+        Ok(Ty::Named(owner.to_string()))
     }
 
     /// `obj.field`: a copy for plain fields, a borrow for heap fields (they cannot be moved out).

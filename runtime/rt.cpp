@@ -53,6 +53,7 @@ struct Desc {
     void *const *vtable;      // virtual methods by slot (see codegen: vtable at +72)
     const struct ITEntry *itable;  // protocols this class implements (at +80), ends with a null entry
     Object *(*copy_fn)(Object *);  // __copy__: what .clone() does for this class (at +88), or null
+    void *init_fn;                 // the class's __init__ (at +96), for cls(...) in a classmethod
 };
 struct ITEntry { const Desc *proto; void *const *table; };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
@@ -478,6 +479,9 @@ Object *rt_obj_from_rev(const Desc *d, long variant, long n, const long *rev) {
 
 // An instance with every field zeroed (null), to be filled in by __init__.
 Object *rt_obj_new(const Desc *d, long variant, long n) { return obj_alloc(d, variant, n); }
+
+// An empty instance of the class described by `d` (cls(...) in a classmethod).
+Object *rt_obj_new_dyn(const Desc *d) { return obj_alloc(d, 0, d->variants[0].nfields); }
 
 // The method table of protocol `proto` for an object of class `d` (calls through a protocol value).
 void *const *rt_itable(const Desc *d, const Desc *proto) {

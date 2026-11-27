@@ -60,6 +60,7 @@ impl Gen {
             ret: b.ret.clone(),
             vslot: None,
             islot: None,
+            init_call: false,
         })
     }
 
