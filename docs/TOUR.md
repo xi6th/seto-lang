@@ -1,0 +1,174 @@
+# A tour of Seto
+
+Seto looks like Python and compiles straight to x86-64 machine code. It is statically typed,
+has no garbage collector (values have one owner, as in Rust), and uses Python 3 syntax throughout.
+Every ```` ```seto ```` block below is compiled and run by `tests/check_docs.sh`, so the examples stay true.
+
+## Numbers
+
+Integers are sized (`i8` `i16` `i32` `i64` `u8` `u16` `u32` `u64`; `int` is `i64`) and floats are `f64`.
+Arithmetic traps on overflow (or wraps with `setoc --release`), `//` and `%` truncate toward zero,
+`/` is for floats, and nothing converts implicitly: write `f64(x)`, `i32(x)`, `u8(x)`.
+
+```seto
+a: u8 = 200
+print(a + 55)              # 255; the literal takes the type of a
+print(-7 // 2)             # -3, truncating like Rust and C
+print(f64(7) / 2.0)        # 3.5
+print(0xFF & 0b1010)       # 10
+print(i32(3.99))           # 3: float to int saturates and truncates
+print(u8(300))             # 44: int casts wrap, like Rust's `as`
+```
+
+## Ownership
+
+`str` and `list` values have exactly one owner. Using a variable by value *moves* it; reading it
+(`len`, `print`, `==`, indexing, `ref[...]` parameters) only borrows. `.clone()` copies explicitly.
+
+```seto
+def consume(s: str) -> i64:         # takes ownership
+    return len(s)
+
+def peek(s: ref[str]) -> i64:       # only borrows
+    return len(s)
+
+def grow(xs: mut[list[str]], extra: ref[str]):
+    xs.append(extra.clone())
+
+s = "hello"
+print(peek(s))
+print(consume(s))                   # s is moved here; using it again is a compile error
+names: list[str] = []
+grow(names, "ada")
+grow(names, "grace")
+print(names)
+```
+
+## Classes
+
+A class is a Python-style class with Rust-style semantics: `__init__`, `self.x`, methods, properties,
+keyword and default arguments, dunder methods, decorators and single inheritance.
+
+```seto
+class Account:
+    def __init__(self, owner: str, balance: i64 = 0):
+        self.owner = owner                  # field types come from the parameters
+        self.balance = balance
+
+    def deposit(self: mut[Account], amount: i64):
+        self.balance += amount
+
+    @property
+    def summary(self) -> str:
+        return self.owner + ":" + str(self.balance)
+
+    def __str__(self) -> str:
+        return "Account(" + self.summary + ")"
+
+a = Account("ada", balance=100)
+a.deposit(50)
+print(a)
+print(a.summary)
+```
+
+```seto
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+    def speak(self) -> str:
+        return "..."
+    def intro(self) -> str:
+        return self.name + " says " + self.speak()
+
+class Dog(Animal):
+    def speak(self) -> str:                 # virtual: chosen by the object's real class
+        return "woof"
+
+zoo: list[Animal] = [Animal("generic"), Dog("rex")]
+for a in zoo:
+    print(a.intro())
+```
+
+## Enums and match
+
+```seto
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
+
+    def area(self) -> f64:
+        match self:
+            case Shape.Circle(r):
+                return 3.0 * r * r
+            case Shape.Rect(w, h):
+                return w * h
+            case Shape.Empty:
+                return 0.0
+
+print(Shape.Rect(2.0, 5.0).area())
+```
+
+`match` checks that every case is covered, supports guards (`case Shape.Circle(r) if r > 1.0:`),
+literals, or-patterns and nested patterns, and acts as a safe downcast on class hierarchies.
+
+## Generics, Option and Result
+
+Generics use Python 3.12 syntax and are compiled once per use (no boxing). `Option` and `Result`
+are generic enums; `.try_()` returns early on `Err`/`Nothing`, like Rust's `?`.
+
+```seto
+class Stack[T]:
+    def __init__(self):
+        self.items: list[T] = []
+    def push(self: mut[Stack[T]], x: T):
+        self.items.append(x)
+    def pop(self: mut[Stack[T]]) -> T:
+        return self.items.pop()
+
+def parse_digit(s: ref[str]) -> Result[i64, str]:
+    match s:
+        case "1": return Ok(1)
+        case "2": return Ok(2)
+        case _: return Err("not a digit: " + s)
+
+def add(a: ref[str], b: ref[str]) -> Result[i64, str]:
+    x = parse_digit(a).try_()
+    y = parse_digit(b).try_()
+    return Ok(x + y)
+
+st = Stack[i64]()
+st.push(4)
+print(st.pop())
+print(add("1", "2"))
+print(add("1", "x"))
+```
+
+## Traits
+
+A `Protocol` lists methods. A class satisfies it by having them (as in Go), or declares it
+(`class Cat(Speaker)`) to get its default methods. Protocol values dispatch dynamically, and
+`def f[T: Speaker](...)` bounds a generic.
+
+```seto
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+    def shout(self) -> str:
+        return self.speak() + "!"
+
+class Dog:
+    def speak(self) -> str:
+        return "woof"
+
+class Cat(Speaker):
+    def speak(self) -> str:
+        return "meow"
+
+def talk(s: ref[Speaker]) -> str:
+    return s.speak()
+
+crowd: list[Speaker] = [Dog(), Cat()]
+for s in crowd:
+    print(talk(s))
+print(Cat().shout())
+```

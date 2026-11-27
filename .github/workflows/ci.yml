@@ -1,0 +1,23 @@
+name: ci
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Build
+        run: cargo build
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+      - name: Test suite (compile, run, leak-check every program)
+        run: tests/run.sh
+      - name: Documentation examples
+        run: tests/check_docs.sh
+      - name: AddressSanitizer and UBSan
+        run: tests/asan.sh
