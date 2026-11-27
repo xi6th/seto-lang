@@ -1,0 +1,32 @@
+# flags: --release
+# In --release builds arithmetic wraps; the optimizer may turn x * 2^k into a shift.
+def mul8(x: i64) -> i64:
+    return x * 8
+
+def mul8_u8(x: u8) -> u8:
+    return x * 8
+
+def mul1024_i32(x: i32) -> i32:
+    return x * 1024
+
+def add_i8(x: i8) -> i8:
+    return x + 100
+
+def sub_u16(x: u16) -> u16:
+    return x - 1
+
+print(mul8(5))
+print(mul8(4611686018427387904))         # wraps to 0
+print(mul8(1152921504606846976 + 1))
+print(mul8_u8(40))                        # 320 wraps to 64
+print(mul1024_i32(4194304))               # 2^32 wraps to 0
+print(mul1024_i32(3000000))
+print(add_i8(100))                        # 200 wraps to -56
+print(sub_u16(0))                         # wraps to 65535
+x: i64 = 9223372036854775807
+x += 1
+print(x)
+n = 0
+for i in range(1, 6):
+    n += i * 16 + i // 2 + i % 3
+print(n)

@@ -181,6 +181,22 @@ fn match_at(lines: &[String], i: usize) -> Option<(usize, Vec<String>)> {
         }
     }
 
+    // mov M, rax / mov rcx, M  ==>  mov M, rax / mov rcx, rax   (forward the value just stored)
+    if let Some(m) = cur.strip_prefix("    mov ").and_then(|r| r.strip_suffix(", rax")) {
+        if is_mem(m) && l(1) == Some(&format!("    mov rcx, {m}")) {
+            return Some((2, vec![cur.to_string(), ind("mov rcx, rax")]));
+        }
+    }
+
+    // movq rax, xmm0 / mov rcx, rax / mov rax, IMM / movq xmm0, rax / movq xmm1, rcx
+    //   ==>  movq xmm1, xmm0 / mov rax, IMM / movq xmm0, rax
+    // (the float right operand moves register to register; rcx is scratch and dead afterwards)
+    if cur == "    movq rax, xmm0" && l(1) == Some("    mov rcx, rax") && l(3) == Some("    movq xmm0, rax") && l(4) == Some("    movq xmm1, rcx") {
+        if let Some(imm) = l(2).and_then(|x| x.strip_prefix("    mov rax, ")).filter(|x| int_operand(x).is_some()) {
+            return Some((5, vec![ind("movq xmm1, xmm0"), ind(&format!("mov rax, {imm}")), ind("movq xmm0, rax")]));
+        }
+    }
+
     // push R1 / pop R2  ==>  mov R2, R1
     if let Some(r1) = cur.strip_prefix("    push ") {
         if let Some(r2) = l(1).and_then(|n| n.strip_prefix("    pop ")) {
