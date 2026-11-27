@@ -6,13 +6,14 @@ cargo build -q || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 as runtime/sys.s -o "$tmp/sys.o" || exit 1
 g++ -O1 -g -fsanitize=address,undefined -c runtime/rt.cpp -o "$tmp/rt.o" || exit 1
+g++ -O1 -g -pthread -fsanitize=address,undefined -c runtime/conc.cpp -o "$tmp/conc.o" || exit 1
 fail=0
 for f in tests/ok/*.seto; do
     flags=$(head -1 "$f" | sed -n 's/^# flags: //p')
     # shellcheck disable=SC2086
     if ./target/debug/setoc "$f" $flags --emit-asm -o "$tmp/t.s" 2>"$tmp/err" \
         && as "$tmp/t.s" -o "$tmp/t.o" \
-        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/sys.o" "$tmp/rt.o" -o "$tmp/t" \
+        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/sys.o" "$tmp/rt.o" "$tmp/conc.o" -pthread -o "$tmp/t" \
         && SETO_DEBUG_LEAKS=1 "$tmp/t" >/dev/null 2>"$tmp/err" && [ ! -s "$tmp/err" ]; then
         :
     else
@@ -24,7 +25,7 @@ for d in tests/modules/*/; do
     [ -f "$d/expected.out" ] || continue
     if ./target/debug/setoc "$d/main.seto" --emit-asm -o "$tmp/t.s" 2>"$tmp/err" \
         && as "$tmp/t.s" -o "$tmp/t.o" \
-        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/sys.o" "$tmp/rt.o" -o "$tmp/t" \
+        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/sys.o" "$tmp/rt.o" "$tmp/conc.o" -pthread -o "$tmp/t" \
         && SETO_DEBUG_LEAKS=1 "$tmp/t" >/dev/null 2>"$tmp/err" && [ ! -s "$tmp/err" ]; then
         :
     else
