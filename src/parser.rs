@@ -70,6 +70,8 @@ pub enum Ty {
     Str,
     Bool,
     List(Box<Ty>),
+    /// `tuple[A, B]`: a fixed number of values of different types, one owner like every heap value.
+    Tuple(Vec<Ty>),
     /// A class or enum defined by the program (a generic one is `Named("Box[i64]")` once instantiated).
     Named(String),
     /// A generic type parameter such as `T` inside `class Box[T]` or `def first[T]`.
@@ -89,6 +91,16 @@ impl std::fmt::Display for Ty {
             Ty::Str => f.write_str("str"),
             Ty::Bool => f.write_str("bool"),
             Ty::List(e) => write!(f, "list[{e}]"),
+            Ty::Tuple(ts) => {
+                f.write_str("tuple[")?;
+                for (i, t) in ts.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{t}")?;
+                }
+                f.write_str("]")
+            }
             Ty::Named(n) | Ty::Param(n) => f.write_str(n),
             Ty::App(n, args) => {
                 write!(f, "{n}[")?;
@@ -111,7 +123,7 @@ impl Ty {
 
     /// Heap values are reference counted; the rest are plain 64-bit words.
     pub fn is_heap(&self) -> bool {
-        matches!(self, Ty::Str | Ty::List(_) | Ty::Named(_))
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Named(_) | Ty::Tuple(_))
     }
 
     /// Runtime element tag (must match the Tag enum in rt.cpp).
@@ -123,6 +135,7 @@ impl Ty {
             Ty::Bool => 3,
             Ty::Str => 4,
             Ty::List(_) => 5,
+            Ty::Tuple(_) => 7,
             Ty::Named(_) => 6,
             Ty::Param(_) | Ty::App(..) => 0,
             Ty::Ref(t) | Ty::MutRef(t) => t.tag(),
@@ -168,6 +181,10 @@ pub enum Expr {
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
     Index(Box<Expr>, Box<Expr>, usize),
     Field(Box<Expr>, String, usize),
+    /// `(a, b)`
+    Tuple(Vec<Expr>, usize),
+    /// `f"... {expr:spec} ..."`
+    FString(Vec<FPiece>, usize),
     /// `name=value` inside a call's argument list; not an expression anywhere else.
     Kw(String, Box<Expr>, usize),
     List(Vec<Expr>, usize),
@@ -189,6 +206,8 @@ pub enum Stmt {
     /// `self.field: T = value` in `__init__`: declares the field's type as it assigns it.
     FieldInit(String, Ty, Expr, usize),
     Match(Expr, Vec<Arm>, usize),
+    /// `a, b = value`; the bool marks the hidden unpacking of a `for a, b in ...` loop, which borrows.
+    Unpack(Vec<String>, Expr, bool, usize),
     /// `with resource as name:` body; `resource.__exit__()` runs when the body ends.
     With(Expr, Option<String>, Vec<Stmt>, usize),
     ForIn(String, Expr, Vec<Stmt>, usize),
@@ -196,6 +215,13 @@ pub enum Stmt {
     Continue(usize),
     Global(Vec<String>, usize),
     Pass,
+}
+
+/// One piece of an f-string expression.
+#[derive(Debug, Clone)]
+pub enum FPiece {
+    Lit(String),
+    Val(Expr, String),
 }
 
 /// A pattern in a `case`.
@@ -542,6 +568,19 @@ impl Parser {
                     return Ok(Ty::App(qualified, args));
                 }
                 Ok(Ty::Named(qualified))
+            }
+            Tok::Ident(n) if n == "tuple" && *self.peek() == Tok::LBracket => {
+                self.next();
+                let mut elems = vec![self.type_name()?];
+                while *self.peek() == Tok::Comma {
+                    self.next();
+                    elems.push(self.type_name()?);
+                }
+                self.expect(Tok::RBracket, "']'")?;
+                if elems.len() > 15 {
+                    return Err(format!("line {}: a tuple holds at most 15 values", t.line));
+                }
+                Ok(Ty::Tuple(elems))
             }
             Tok::Ident(n) if self.tparams.contains(n) => Ok(Ty::Param(n.clone())),
             Tok::Ident(n) if *self.peek() == Tok::LBracket => {
@@ -1006,7 +1045,26 @@ impl Parser {
             Tok::Ident(n) => n,
             t => return Err(format!("line {line}: expected a loop variable after 'for', found {t:?}")),
         };
+        let mut unpack = Vec::new();
+        if *self.peek() == Tok::Comma {
+            unpack.push(var.clone());
+            while *self.peek() == Tok::Comma {
+                self.next();
+                match self.next().tok {
+                    Tok::Ident(n) => unpack.push(n),
+                    t => return Err(format!("line {line}: expected a loop variable, found {t:?}")),
+                }
+            }
+        }
         self.expect(Tok::In, "'in'")?;
+        if !unpack.is_empty() {
+            // for a, b in pairs:  ==>  for $t in pairs: (a, b = $t, borrowing) ...
+            let iter = self.expr()?;
+            let mut body = self.block()?;
+            let hidden = format!("$t{}", self.pos);
+            body.insert(0, Stmt::Unpack(unpack, Expr::Var(hidden.clone(), line), true, line));
+            return Ok(Stmt::ForIn(hidden, iter, body, line));
+        }
         if !(matches!(self.peek(), Tok::Ident(n) if n == "range") && *self.peek_at(1) == Tok::LParen) {
             let iter = self.expr()?;
             let body = self.block()?;
@@ -1044,16 +1102,32 @@ impl Parser {
             Tok::Ident(name) if *self.peek_at(1) == Tok::Assign => {
                 self.next();
                 self.next();
-                let e = self.expr()?;
+                let e = self.expr_or_tuple()?;
                 self.end_of_stmt()?;
                 Ok(Stmt::Assign(name, e, line))
+            }
+            Tok::Ident(first) if *self.peek_at(1) == Tok::Comma => {
+                // a, b = value
+                self.next();
+                let mut targets = vec![first];
+                while *self.peek() == Tok::Comma {
+                    self.next();
+                    match self.next().tok {
+                        Tok::Ident(n) => targets.push(n),
+                        t => return Err(format!("line {line}: expected a variable name in the unpacking, found {t:?}")),
+                    }
+                }
+                self.expect(Tok::Assign, "'=' after the names to unpack into")?;
+                let e = self.expr_or_tuple()?;
+                self.end_of_stmt()?;
+                Ok(Stmt::Unpack(targets, e, false, line))
             }
             Tok::Ident(name) if *self.peek_at(1) == Tok::Colon => {
                 self.next();
                 self.next();
                 let ty = self.type_name()?;
                 self.expect(Tok::Assign, "'=' (a declaration needs a value)")?;
-                let e = self.expr()?;
+                let e = self.expr_or_tuple()?;
                 self.end_of_stmt()?;
                 Ok(Stmt::AnnAssign(name, ty, e, line))
             }
@@ -1125,7 +1199,7 @@ impl Parser {
             Tok::Def => Err(format!("line {line}: define functions at the top level, not inside blocks")),
             Tok::Return => {
                 self.next();
-                let e = if matches!(self.peek(), Tok::Newline | Tok::Eof) { None } else { Some(self.expr()?) };
+                let e = if matches!(self.peek(), Tok::Newline | Tok::Eof) { None } else { Some(self.expr_or_tuple()?) };
                 self.end_of_stmt()?;
                 Ok(Stmt::Return(e, line))
             }
@@ -1359,6 +1433,50 @@ impl Parser {
         Ok(args)
     }
 
+    /// `a, b` without parentheses (after `return` or `=`) is a tuple.
+    fn expr_or_tuple(&mut self) -> R<Expr> {
+        let line = self.line();
+        let e = self.expr()?;
+        if *self.peek() != Tok::Comma {
+            return Ok(e);
+        }
+        let mut elems = vec![e];
+        while *self.peek() == Tok::Comma {
+            self.next();
+            if matches!(self.peek(), Tok::Newline | Tok::Eof) {
+                break;
+            }
+            elems.push(self.expr()?);
+        }
+        Ok(Expr::Tuple(elems, line))
+    }
+
+    /// Parse the expressions inside an f-string with the ordinary expression parser.
+    fn fstring(&mut self, parts: Vec<crate::lexer::FPart>, line: usize) -> R<Expr> {
+        let mut pieces = Vec::new();
+        for p in parts {
+            match p {
+                crate::lexer::FPart::Lit(s) => pieces.push(FPiece::Lit(s)),
+                crate::lexer::FPart::Expr { src, spec } => {
+                    let mut toks = crate::lexer::lex(&src).map_err(|e| format!("line {line}: in f-string: {e}"))?;
+                    for t in toks.iter_mut() {
+                        t.line = line;
+                    }
+                    let known: Vec<String> = self.generic_names.iter().cloned().collect();
+                    let known_refs: Vec<&str> = known.iter().map(|s| s.as_str()).collect();
+                    let mut sub = Parser::new(toks, &known_refs);
+                    sub.tparams = self.tparams.clone();
+                    let e = sub.expr().map_err(|e| format!("in f-string: {e}"))?;
+                    if !matches!(sub.peek(), Tok::Newline | Tok::Eof) {
+                        return Err(format!("line {line}: unexpected {:?} in the f-string expression '{src}'", sub.peek()));
+                    }
+                    pieces.push(FPiece::Val(e, spec));
+                }
+            }
+        }
+        Ok(Expr::FString(pieces, line))
+    }
+
     fn primary(&mut self) -> R<Expr> {
         let t = self.next();
         match t.tok {
@@ -1383,10 +1501,27 @@ impl Parser {
                 Ok(Expr::List(elems, t.line))
             }
             Tok::LParen => {
+                if *self.peek() == Tok::RParen {
+                    return Err(format!("line {}: the empty tuple () is not supported", t.line));
+                }
                 let e = self.expr()?;
+                if *self.peek() == Tok::Comma {
+                    // (a, b) or (a,)
+                    let mut elems = vec![e];
+                    while *self.peek() == Tok::Comma {
+                        self.next();
+                        if *self.peek() == Tok::RParen {
+                            break;
+                        }
+                        elems.push(self.expr()?);
+                    }
+                    self.expect(Tok::RParen, "')'")?;
+                    return Ok(Expr::Tuple(elems, t.line));
+                }
                 self.expect(Tok::RParen, "')'")?;
                 Ok(e)
             }
+            Tok::FStr(parts) => self.fstring(parts, t.line),
             Tok::Ident(name) => {
                 // `Box[i64](5)`, `Option[i64].Nothing`: a generic applied to types, spelled as one name.
                 let name = if *self.peek() == Tok::LBracket && self.generic_names.contains(&name) {

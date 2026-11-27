@@ -1,0 +1,4 @@
+# expect: cannot unpack a tuple[i64, i64] into 3 name(s)
+def f() -> tuple[i64, i64]:
+    return 1, 2
+a, b, c = f()

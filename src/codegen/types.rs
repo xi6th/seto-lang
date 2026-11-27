@@ -563,6 +563,8 @@ impl Gen {
                 _ => go(a),
             },
             Expr::List(v, _) => v.first().and_then(go).map(|t| Ty::List(Box::new(t))),
+            Expr::Tuple(v, _) => v.iter().map(go).collect::<Option<Vec<_>>>().map(Ty::Tuple),
+            Expr::FString(..) => Some(Ty::Str),
             Expr::Field(o, f, _) => match &**o {
                 Expr::Var(n, _) if n == "self" => {
                     self.struct_fields(owner)?.into_iter().find(|x| x.0 == *f).map(|x| x.1)
@@ -600,6 +602,7 @@ impl Gen {
         match t {
             Ty::Named(n) if !self.types.contains_key(n) => Err(format!("line {line}: unknown type '{n}'")),
             Ty::List(e) | Ty::Ref(e) | Ty::MutRef(e) => self.check_type(e, line),
+            Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.check_type(t, line)),
             _ => Ok(()),
         }
     }

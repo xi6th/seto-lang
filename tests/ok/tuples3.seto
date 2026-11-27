@@ -1,0 +1,44 @@
+# Tuples with generics, expected types for literals, f-strings and print
+class Box[T]:
+    def __init__(self, v: T):
+        self.v = v
+
+    def get(self) -> T:
+        return self.v.clone()
+
+b = Box((1, "one"))                     # T is inferred as tuple[i64, str]
+print(b.get())
+print(b)
+
+x: tuple[u8, str] = (200, "a")          # the literal 200 takes the type u8 from the declaration
+print(x)
+y: tuple[u8, str] = 250, "b"
+print(y[0] + 5)
+
+def pair_of[A, B](a: A, b: B) -> tuple[A, B]:
+    return a, b
+
+p = pair_of(2.5, "z")
+print(p)
+print(pair_of(1, [1, 2]))
+
+pts: list[tuple[f64, f64]] = [(1.5, 2.5), (3.0, 4.0)]
+sx = 0.0
+for px, py in pts:
+    sx += px * py
+print(sx)
+
+e: list[tuple[i64, str]] = []
+print(e)
+print(len(e))
+
+t3 = (1, 2, 3)
+print(t3 == (1, 2, 3))
+print(f"{t3} and {x} and {len(pts)}")
+print(f"[{x:>20}]")
+print("pair:", x, sep=" ")
+print("tuples", t3, (4, 5), end=".\n")
+
+single = (9,)
+print(single)
+print(single[0])

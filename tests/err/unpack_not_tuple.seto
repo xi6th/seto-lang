@@ -1,0 +1,2 @@
+# expect: cannot unpack a i64: only tuples can be unpacked
+a, b = 5

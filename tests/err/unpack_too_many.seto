@@ -1,0 +1,2 @@
+# expect: cannot unpack 3 value(s) into 2 name(s)
+a, b = (1, 2, 3)

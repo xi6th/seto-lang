@@ -1,0 +1,2 @@
+# expect: an f-string needs an expression between the braces
+print(f"{}")

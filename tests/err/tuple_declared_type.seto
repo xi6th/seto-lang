@@ -1,0 +1,2 @@
+# expect: 'x' is declared tuple[i64, str], cannot assign tuple[i64, i64]
+x: tuple[i64, str] = (1, 2)

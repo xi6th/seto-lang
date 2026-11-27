@@ -1,0 +1,2 @@
+# expect: a positional argument follows a keyword argument
+print("a", sep="-", "b")

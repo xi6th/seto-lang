@@ -1,8 +1,16 @@
 //! Python-style lexer: significant indentation (INDENT/DEDENT/NEWLINE tokens),
 //! `#` comments, single or double quoted strings, implicit line joining inside () and [].
 
+/// A piece of an f-string: literal text, or `{src:spec}`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FPart {
+    Lit(String),
+    Expr { src: String, spec: String },
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
+    FStr(Vec<FPart>),
     Int(u64),
     Float(f64),
     Str(String),
@@ -123,6 +131,11 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             match c {
                 ' ' | '\t' | '\r' => i += 1,
                 '#' => break,
+                'f' | 'F' if matches!(chars.get(i + 1), Some('"' | '\'')) => {
+                    let (parts, next) = lex_fstring(&chars, i + 1, line)?;
+                    i = next;
+                    out.push(Token { tok: Tok::FStr(parts), line });
+                }
                 '"' | '\'' => {
                     let quote = c;
                     i += 1;
@@ -312,4 +325,101 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     }
     out.push(Token { tok: Tok::Eof, line: last_line });
     Ok(out)
+}
+
+/// Lex an f-string whose opening quote is at `start`: `f"hi {name}, {x + 1:>5} {{literal}}"`.
+/// Returns the pieces and the index after the closing quote.
+fn lex_fstring(chars: &[char], start: usize, line: usize) -> Result<(Vec<FPart>, usize), String> {
+    let quote = chars[start];
+    let mut i = start + 1;
+    let mut parts = Vec::new();
+    let mut lit = String::new();
+    loop {
+        match chars.get(i) {
+            None => return Err(format!("line {line}: unterminated f-string")),
+            Some(&q) if q == quote => {
+                i += 1;
+                break;
+            }
+            Some('\\') => {
+                i += 1;
+                match chars.get(i) {
+                    Some('n') => lit.push('\n'),
+                    Some('t') => lit.push('\t'),
+                    Some('r') => lit.push('\r'),
+                    Some('0') => lit.push('\0'),
+                    Some('"') => lit.push('"'),
+                    Some('\'') => lit.push('\''),
+                    Some('\\') => lit.push('\\'),
+                    other => return Err(format!("line {line}: bad escape {other:?}")),
+                }
+                i += 1;
+            }
+            Some('{') if chars.get(i + 1) == Some(&'{') => {
+                lit.push('{');
+                i += 2;
+            }
+            Some('}') if chars.get(i + 1) == Some(&'}') => {
+                lit.push('}');
+                i += 2;
+            }
+            Some('}') => return Err(format!("line {line}: a single '}}' in an f-string must be written '}}}}'")),
+            Some('{') => {
+                if !lit.is_empty() {
+                    parts.push(FPart::Lit(std::mem::take(&mut lit)));
+                }
+                i += 1;
+                // The expression runs to a top-level ':' or '}', skipping brackets and strings.
+                let from = i;
+                let mut depth = 0usize;
+                let mut in_str: Option<char> = None;
+                loop {
+                    let Some(&ch) = chars.get(i) else {
+                        return Err(format!("line {line}: unterminated '{{' in an f-string"));
+                    };
+                    if let Some(q) = in_str {
+                        if ch == q {
+                            in_str = None;
+                        }
+                    } else {
+                        match ch {
+                            '"' | '\'' => in_str = Some(ch),
+                            '(' | '[' | '{' => depth += 1,
+                            ')' | ']' => depth = depth.saturating_sub(1),
+                            '}' if depth > 0 => depth -= 1,
+                            '}' => break,
+                            ':' if depth == 0 => break,
+                            _ => {}
+                        }
+                    }
+                    i += 1;
+                }
+                let src: String = chars[from..i].iter().collect();
+                if src.trim().is_empty() {
+                    return Err(format!("line {line}: an f-string needs an expression between the braces"));
+                }
+                let mut spec = String::new();
+                if chars[i] == ':' {
+                    i += 1;
+                    while chars.get(i).is_some_and(|c| *c != '}') {
+                        spec.push(chars[i]);
+                        i += 1;
+                    }
+                    if chars.get(i).is_none() {
+                        return Err(format!("line {line}: unterminated '{{' in an f-string"));
+                    }
+                }
+                i += 1; // the closing '}'
+                parts.push(FPart::Expr { src, spec });
+            }
+            Some(&ch) => {
+                lit.push(ch);
+                i += 1;
+            }
+        }
+    }
+    if !lit.is_empty() || parts.is_empty() {
+        parts.push(FPart::Lit(lit));
+    }
+    Ok((parts, i))
 }

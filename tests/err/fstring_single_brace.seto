@@ -1,0 +1,2 @@
+# expect: a single '}' in an f-string must be written '}}'
+print(f"a } b")

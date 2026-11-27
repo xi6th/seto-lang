@@ -1,0 +1,4 @@
+# expect: a tuple index must be a constant number
+t = (1, 2)
+i = 0
+print(t[i])

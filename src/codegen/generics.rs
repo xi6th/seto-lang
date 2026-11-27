@@ -8,7 +8,7 @@
 //! C++ templates.
 
 use super::*;
-use crate::parser::{Arm, Pattern, TypeKind};
+use crate::parser::{Arm, FPiece, Pattern, TypeKind};
 
 /// A name safe to use inside an assembler symbol.
 pub(super) fn mangle(name: &str) -> String {
@@ -65,6 +65,7 @@ pub(super) fn parse_ty(s: &str, params: &HashSet<&str>) -> Option<Ty> {
         }
         Some(match (name.as_str(), args.len()) {
             ("list", 1) => Ty::List(Box::new(args.remove(0))),
+            ("tuple", n) if n >= 1 => Ty::Tuple(std::mem::take(&mut args)),
             ("ref", 1) => Ty::Ref(Box::new(args.remove(0))),
             ("mut", 1) => Ty::MutRef(Box::new(args.remove(0))),
             (n, 0) if params.contains(n) => Ty::Param(n.to_string()),
@@ -90,6 +91,7 @@ pub(super) fn subst_ty(t: &Ty, map: &HashMap<String, Ty>) -> Ty {
     match t {
         Ty::Param(p) => map.get(p).cloned().unwrap_or_else(|| t.clone()),
         Ty::List(e) => Ty::List(Box::new(subst_ty(e, map))),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| subst_ty(t, map)).collect()),
         Ty::Ref(e) => Ty::Ref(Box::new(subst_ty(e, map))),
         Ty::MutRef(e) => Ty::MutRef(Box::new(subst_ty(e, map))),
         Ty::App(b, args) => Ty::App(b.clone(), args.iter().map(|a| subst_ty(a, map)).collect()),
@@ -102,6 +104,7 @@ fn rename_owner(t: &Ty, base: &str, inst: &str) -> Ty {
     match t {
         Ty::Named(n) if n == base => Ty::Named(inst.to_string()),
         Ty::List(e) => Ty::List(Box::new(rename_owner(e, base, inst))),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| rename_owner(t, base, inst)).collect()),
         Ty::Ref(e) => Ty::Ref(Box::new(rename_owner(e, base, inst))),
         Ty::MutRef(e) => Ty::MutRef(Box::new(rename_owner(e, base, inst))),
         Ty::App(b, args) => Ty::App(b.clone(), args.iter().map(|a| rename_owner(a, base, inst)).collect()),
@@ -157,7 +160,14 @@ impl Mapper<'_> {
                 lo.iter_mut().for_each(|x| self.expr(x));
                 hi.iter_mut().for_each(|x| self.expr(x));
             }
-            Expr::List(v, _) => v.iter_mut().for_each(|x| self.expr(x)),
+            Expr::List(v, _) | Expr::Tuple(v, _) => v.iter_mut().for_each(|x| self.expr(x)),
+            Expr::FString(pieces, _) => {
+                for p in pieces.iter_mut() {
+                    if let FPiece::Val(e, _) = p {
+                        self.expr(e);
+                    }
+                }
+            }
             Expr::Method(r, _, args, _) => {
                 self.expr(r);
                 args.iter_mut().for_each(|a| self.expr(a));
@@ -178,7 +188,7 @@ impl Mapper<'_> {
 
     fn stmt(&self, s: &mut Stmt) {
         match s {
-            Stmt::Assign(_, e, _) | Stmt::Expr(e) => self.expr(e),
+            Stmt::Assign(_, e, _) | Stmt::Expr(e) | Stmt::Unpack(_, e, _, _) => self.expr(e),
             Stmt::AnnAssign(_, t, e, _) | Stmt::FieldInit(_, t, e, _) => {
                 *t = (self.ty)(t);
                 self.expr(e);
@@ -253,6 +263,13 @@ impl Gen {
                 Ty::Named(self.instantiate_type(base, &resolved, line)?)
             }
             Ty::List(e) => Ty::List(Box::new(self.resolve_ty(e, line)?)),
+            Ty::Tuple(ts) => {
+                let mut out = Vec::new();
+                for t in ts {
+                    out.push(self.resolve_ty(t, line)?);
+                }
+                Ty::Tuple(out)
+            }
             Ty::Ref(e) => Ty::Ref(Box::new(self.resolve_ty(e, line)?)),
             Ty::MutRef(e) => Ty::MutRef(Box::new(self.resolve_ty(e, line)?)),
             Ty::Named(n) if self.generic_types.contains_key(n) => {
@@ -423,6 +440,12 @@ impl Gen {
                 }
             },
             (Ty::List(a), Ty::List(b)) => self.unify(a, b, map, line),
+            (Ty::Tuple(a), Ty::Tuple(b)) if a.len() == b.len() => {
+                for (x, y) in a.iter().zip(b) {
+                    self.unify(x, y, map, line)?;
+                }
+                Ok(())
+            }
             (Ty::Ref(a) | Ty::MutRef(a), g) => self.unify(a, g, map, line),
             (Ty::App(base, pargs), Ty::Named(n)) => {
                 if let Some((ob, oargs)) = self.types.get(n).and_then(|t| t.origin.clone()) {
@@ -442,6 +465,7 @@ impl Gen {
         match t {
             Ty::Param(_) => true,
             Ty::List(e) | Ty::Ref(e) | Ty::MutRef(e) => Self::mentions_param(e),
+            Ty::Tuple(ts) => ts.iter().any(Self::mentions_param),
             Ty::App(_, args) => args.iter().any(Self::mentions_param),
             _ => false,
         }
