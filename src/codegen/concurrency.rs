@@ -111,11 +111,13 @@ impl Gen {
         }
         let refs: Vec<&Expr> = rest.iter().collect();
         let bound = self.bind_args(fname, &sig.names, &sig.defaults, &refs, line)?;
+        let mut held: Vec<usize> = Vec::new();
         for (a, pty) in bound.iter().zip(&sig.params) {
             let got = self.expr_hint(a, Some(pty))?; // moves heap values out of the caller
             if !self.compatible(&got, pty) {
                 return Err(format!("line {line}: {fname} expects {pty}, got {got}"));
             }
+            held.extend(self.hold_owned(pty));
             self.emit("push rax");
             self.depth += 1;
         }
@@ -124,6 +126,7 @@ impl Gen {
         self.emit(&format!("mov rsi, {n}"));
         self.emit("mov rdx, rsp");
         self.call("rt_spawn");
+        self.release_held(&held);
         if n > 0 {
             self.emit(&format!("add rsp, {}", 8 * n));
             self.depth -= n;

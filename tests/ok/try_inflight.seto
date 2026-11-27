@@ -1,0 +1,42 @@
+# try_() inside an argument list must free the owned values already evaluated for the same call.
+class Box:
+    name: str
+    items: list[str]
+
+def make(tag: str) -> Box:
+    return Box("box-" + tag, [tag.clone(), tag + tag])
+
+def fail(flag: bool) -> Result[str, str]:
+    if flag:
+        return Err("failed")
+    return Ok("fine")
+
+def combine(a: Box, b: str, c: list[str]) -> i64:
+    return len(a.name) + len(b) + len(c)
+
+def go(flag: bool) -> Result[i64, str]:
+    # make("x") and the list are in flight when try_() returns early
+    n = combine(make("x"), fail(flag).try_(), ["p", "q"])
+    return Ok(n)
+
+def nested(flag: bool) -> Result[i64, str]:
+    items = [make("a"), make("b"), Box(fail(flag).try_(), ["z"])]
+    return Ok(len(items))
+
+def variant(flag: bool) -> Result[Option[str], str]:
+    return Ok(Some("v" + fail(flag).try_()))
+
+def method_args(flag: bool) -> Result[i64, str]:
+    out: list[str] = []
+    out.append("first" + str(1))
+    out.append(fail(flag).try_())
+    return Ok(len(out))
+
+print(go(False))
+print(go(True))
+print(nested(False))
+print(nested(True))
+print(variant(False))
+print(variant(True))
+print(method_args(False))
+print(method_args(True))

@@ -721,7 +721,8 @@ impl Gen {
     }
 
     /// Lower each argument (it moves into the object) and push it.
-    fn push_payload(&mut self, what: &str, args: &[&Expr], tys: &[Ty], line: usize) -> R<()> {
+    fn push_payload(&mut self, what: &str, args: &[&Expr], tys: &[Ty], line: usize) -> R<Vec<usize>> {
+        let mut held = Vec::new();
         if args.len() != tys.len() {
             return Err(format!("line {line}: {what} takes {} value(s), got {}", tys.len(), args.len()));
         }
@@ -731,10 +732,11 @@ impl Gen {
             if !self.compatible(&got, want) {
                 return Err(format!("line {line}: {what} expects {want}, got {got}"));
             }
+            held.extend(self.hold_owned(want));
             self.emit("push rax");
             self.depth += 1;
         }
-        Ok(())
+        Ok(held)
     }
 
     /// `Point(1.0, 2.0)`
@@ -770,8 +772,9 @@ impl Gen {
         defaults.resize(names.len(), None);
         let refs: Vec<&Expr> = args.iter().collect();
         let bound = self.bind_args(name, &names, &defaults, &refs, line)?;
-        self.push_payload(&format!("{name}()"), &bound, &tys, line)?;
+        let held = self.push_payload(&format!("{name}()"), &bound, &tys, line)?;
         self.emit_obj_new(name, 0, tys.len());
+        self.release_held(&held);
         Ok(Ty::Named(name.to_string()))
     }
 
@@ -788,12 +791,13 @@ impl Gen {
             None => return Err(format!("line {line}: {tn}.{variant} carries {} value(s); write {tn}.{variant}(...)", tys.len())),
             Some(a) => {
                 let refs: Vec<&Expr> = a.iter().collect();
-                self.push_payload(&format!("{tn}.{variant}"), &refs, &tys, line)?;
+                let held = self.push_payload(&format!("{tn}.{variant}"), &refs, &tys, line)?;
                 if tys.is_empty() {
                     self.emit(&format!("lea rax, [rip + .LU_{}_{idx}]", mangle(tn)));
                 } else {
                     self.emit_obj_new(tn, idx, tys.len());
                 }
+                self.release_held(&held);
             }
         }
         Ok(Ty::Named(tn.to_string()))

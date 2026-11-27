@@ -703,6 +703,28 @@ impl Gen {
         Ok((ty, own))
     }
 
+    // ---- values in flight --------------------------------------------------------------------
+
+    /// An owned heap value is about to be pushed on the machine stack while the rest of the
+    /// expression is still being lowered. Keep a second reference to it in a hidden owned slot, so
+    /// that an early exit in the meantime (`try_()`) drops it with the function's other locals.
+    /// `release_held` clears the slots once the value has been handed over.
+    fn hold_owned(&mut self, ty: &Ty) -> Option<usize> {
+        if !ty.is_heap() {
+            return None;
+        }
+        let id = self.label();
+        let slot = self.hidden_ty(format!("$in{id}"), ty.clone(), Kind::Owned);
+        self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        Some(slot)
+    }
+
+    fn release_held(&mut self, slots: &[usize]) {
+        for s in slots {
+            self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(*s)));
+        }
+    }
+
     // ---- temporaries -------------------------------------------------------------------------
 
     /// Keep an owned rvalue alive (and drop it later) when it was only needed by reference.
@@ -1378,6 +1400,7 @@ impl Gen {
         // (variable, exclusive) for every argument rooted in a variable, to reject aliasing like
         // f(xs, xs) when one of them may change or move xs.
         let mut uses: Vec<(String, bool)> = Vec::new();
+        let mut held: Vec<usize> = Vec::new();
         for (a, pty) in bound.iter().zip(&sig.params) {
             let a: &Expr = a;
             let (kind, inner) = split_ref(pty);
@@ -1405,6 +1428,9 @@ impl Gen {
             if !self.compatible(&got, &inner) {
                 return Err(format!("line {line}: {name} expects {pty}, got {got}"));
             }
+            if kind == Kind::Owned {
+                held.extend(self.hold_owned(&inner));
+            }
             self.emit("push rax");
             self.depth += 1;
         }
@@ -1424,6 +1450,7 @@ impl Gen {
             self.emit(&format!("pop {}", ARG_REGS[i]));
             self.depth -= 1;
         }
+        self.release_held(&held); // the callee owns the arguments now
         if through_protocol {
             self.call_reg("r11");
             return Ok(sig.ret.clone());
@@ -1799,11 +1826,13 @@ impl Gen {
                 };
                 // Lower every item (each moves into the list) onto the stack, then build the
                 // list from them in one runtime call.
+                let mut held: Vec<usize> = Vec::new();
                 for el in elems {
                     let got = self.expr_hint(el, Some(&elem_ty))?;
                     if !self.compatible(&got, &elem_ty) {
                         return Err(format!("line {line}: list items must all have one type: found {got} after {elem_ty}"));
                     }
+                    held.extend(self.hold_owned(&elem_ty));
                     self.emit("push rax");
                     self.depth += 1;
                 }
@@ -1811,6 +1840,7 @@ impl Gen {
                 self.emit(&format!("mov rsi, {}", elem_ty.tag()));
                 self.emit("mov rdx, rsp");
                 self.call("rt_list_from_rev");
+                self.release_held(&held);
                 if !elems.is_empty() {
                     self.emit(&format!("add rsp, {}", 8 * elems.len()));
                     self.depth -= elems.len();

@@ -1,0 +1,8 @@
+Result[i64, str].Ok(11)
+Result[i64, str].Err('failed')
+Result[i64, str].Ok(3)
+Result[i64, str].Err('failed')
+Result[Option[str], str].Ok(Option[str].Some('vfine'))
+Result[Option[str], str].Err('failed')
+Result[i64, str].Ok(2)
+Result[i64, str].Err('failed')
