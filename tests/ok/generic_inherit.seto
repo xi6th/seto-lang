@@ -1,0 +1,56 @@
+# Generic classes that inherit (concrete or generic base) and implement protocols
+class Named(Protocol):
+    def label(self) -> str: ...
+
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+    def speak(self) -> str:
+        return "..."
+
+class Kennel[T](Animal):
+    def __init__(self, name: str, item: T):
+        super().__init__(name)
+        self.item = item
+    def speak(self) -> str:
+        return "kennel " + self.name
+
+class Base[T]:
+    def __init__(self, v: T):
+        self.v = v
+    def show(self) -> str:
+        return "base"
+
+class Derived[T](Base[T]):
+    def __init__(self, v: T, w: T):
+        super().__init__(v)
+        self.w = w
+    def show(self) -> str:
+        return "derived"
+
+class Tagged[T](Base[T], Named):
+    def label(self) -> str:
+        return "tagged"
+
+def talk(a: ref[Animal]) -> str:
+    return a.speak()
+
+def show(b: ref[Base[i64]]) -> str:
+    return b.show()
+
+def name_of(n: ref[Named]) -> str:
+    return n.label()
+
+k = Kennel("k1", 5)
+print(talk(k))
+print(k.item)
+d = Derived(1, 2)
+print(show(d))
+print(d.w)
+print(d.v)
+bs: list[Base[i64]] = [Base(1), Derived(2, 3), Tagged[i64](4)]
+for x in bs:
+    print(x.show())
+t = Tagged[str]("s")
+print(name_of(t))
+print(t.show())

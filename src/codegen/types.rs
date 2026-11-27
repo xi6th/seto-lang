@@ -6,7 +6,7 @@
 //! print values without knowing their types. A unit variant (`Shape.Empty`) is a single immortal
 //! static object.
 
-use super::generics::mangle;
+use super::generics::{mangle, parse_ty};
 use super::*;
 use crate::parser::{Arm, Func, Op, Pattern, TypeKind};
 use numeric::is_literal_expr;
@@ -225,8 +225,10 @@ impl Gen {
         let mut remaining: Vec<&TypeDef> = types.iter().collect();
         while !remaining.is_empty() {
             let before = remaining.len();
+            let concrete: HashSet<&str> = types.iter().map(|t| t.name.as_str()).collect();
             remaining.retain(|td| {
-                let ready = td.parent.as_ref().is_none_or(|p| done.contains(p));
+                // A parent that is an instance of a generic class is already set up.
+                let ready = td.parent.as_ref().is_none_or(|p| done.contains(p) || !concrete.contains(p.as_str()));
                 if ready {
                     done.insert(td.name.clone());
                     order.push(td.name.clone());
@@ -317,7 +319,13 @@ impl Gen {
     pub(super) fn resolve_bases(&mut self, concrete: &mut [TypeDef]) -> R<()> {
         for td in concrete.iter_mut() {
             let (mut parent, mut traits) = (None, Vec::new());
-            for b in &td.bases {
+            let bases = td.bases.clone();
+            for b in &bases {
+                // `Base[i64]`: an instance of a generic class.
+                let b = &match parse_ty(b, &HashSet::new()) {
+                    Some(Ty::App(base, args)) => self.instantiate_type(&base, &args, td.line)?,
+                    _ => b.clone(),
+                };
                 match self.types.get(b).map(|t| &t.kind) {
                     Some(TypeKind::Protocol(_)) => traits.push(b.clone()),
                     Some(TypeKind::Struct(_)) if parent.is_none() => parent = Some(b.clone()),
@@ -456,6 +464,7 @@ impl Gen {
             if let Some(f) = funcs.iter().find(|f| f.name == format!("{cname}.__init__")) {
                 self.infer_init(&cname, f)?;
             }
+            self.prepared.insert(cname.clone());
         }
         for key in self.prop_getters.iter().chain(self.prop_setters.iter()) {
             let (owner, name) = key.split_once('.').unwrap();
@@ -522,6 +531,18 @@ impl Gen {
     /// Virtual methods: each class's vtable starts with its parent's, an override keeps its slot.
     pub(super) fn build_vtables(&mut self, funcs: &[Func]) -> R<()> {
         for cname in self.topo.clone() {
+            // An instance of a generic class built its own table when it was instantiated.
+            if self.types[&cname].origin.is_some() && self.vt_layout.contains_key(&cname) {
+                continue;
+            }
+            self.build_vtable_for(&cname, funcs)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn build_vtable_for(&mut self, cname: &str, funcs: &[Func]) -> R<()> {
+        let cname = cname.to_string();
+        {
             let parent = self.types[&cname].parent.clone();
             let mut layout = parent.as_ref().map(|p| self.vt_layout[p].clone()).unwrap_or_default();
             for f in funcs {

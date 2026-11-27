@@ -258,6 +258,8 @@ pub struct Func {
     pub defaults: Vec<Option<Expr>>,
     /// Type parameters of `def first[T](...)` (a method of a generic class carries the class's).
     pub generics: Vec<String>,
+    /// A method's own type parameters, `def map[U](self, ...)` (the class's are in `generics`).
+    pub own_generics: Vec<String>,
     /// `T: Trait` bounds of the type parameters.
     pub bounds: Vec<(String, Vec<String>)>,
     /// Decorators: "staticmethod", "classmethod", "property", "setter:NAME".
@@ -583,8 +585,10 @@ impl Parser {
         };
         let is_classmethod = decos.iter().any(|d| d == "classmethod");
         let (own_generics, own_bounds) = self.generic_params()?;
-        let generics = if owner.is_some() { self.tparams.clone() } else { own_generics.clone() };
-        let bounds = if owner.is_some() { Vec::new() } else { own_bounds };
+        let class_count = self.tparams.len() - own_generics.len();
+        let generics = if owner.is_some() { self.tparams[..class_count].to_vec() } else { own_generics.clone() };
+        let method_generics = if owner.is_some() { own_generics.clone() } else { Vec::new() };
+        let bounds = own_bounds;
         let name = match (owner, decos.iter().find_map(|d| d.strip_prefix("setter:"))) {
             (Some(o), Some(prop)) if prop == name => format!("{o}.{name}__set"),
             (Some(_), Some(prop)) => return Err(format!("line {line}: @{prop}.setter must decorate a method named '{prop}'")),
@@ -653,7 +657,7 @@ impl Parser {
         };
         let body = self.block()?;
         self.pop_tparams(own_generics.len());
-        Ok(Func { name, params, defaults, generics, bounds, decorators: decos, ret, body, line })
+        Ok(Func { name, params, defaults, generics, own_generics: method_generics, bounds, decorators: decos, ret, body, line })
     }
 
     /// `@name` lines before a def or class. Known: dataclass, staticmethod, classmethod, property,
@@ -703,6 +707,17 @@ impl Parser {
                 match self.next().tok {
                     Tok::Ident(b) if b == "Enum" => is_enum = true,
                     Tok::Ident(b) if b == "Protocol" => is_protocol = true,
+                    Tok::Ident(b) if *self.peek() == Tok::LBracket => {
+                        // A generic base with type arguments: class Derived[T](Base[T])
+                        self.next();
+                        let mut args = vec![self.type_name()?];
+                        while *self.peek() == Tok::Comma {
+                            self.next();
+                            args.push(self.type_name()?);
+                        }
+                        self.expect(Tok::RBracket, "']'")?;
+                        bases.push(Ty::App(b, args).to_string());
+                    }
                     Tok::Ident(b) => bases.push(b),
                     _ => return Err(format!("line {line}: expected a base class name")),
                 }

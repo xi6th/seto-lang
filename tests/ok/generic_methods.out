@@ -1,0 +1,8 @@
+Pair[i64, str](first=5, second='x')
+Pair[i64, f64](first=5, second=2.5)
+Pair[i64, bool](first=5, second=true)
+5
+s
+7
+[1, 1, 1]
+['ab', 'ab', 'ab']

@@ -1,6 +1,6 @@
-# expect: a generic class cannot inherit or declare protocols yet
+# expect: field 'x' is already defined in Base
 class Base:
     x: i64
 class G[T](Base):
-    y: T
-g = G[i64](1, 2)
+    x: T
+g = G[i64](1)

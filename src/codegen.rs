@@ -119,6 +119,8 @@ pub struct Gen {
     pending: Vec<Func>,                // instantiated functions still to compile
     required: HashSet<String>,         // "Proto.method" of protocol methods without a body
     cls_builders: HashSet<String>,     // "Owner.method" of classmethods that build instances with cls(...)
+    generic_parents: HashSet<String>,  // names that some class (possibly generic) inherits from
+    prepared: HashSet<String>,         // classes whose fields and constructor are settled
     defers: Vec<concurrency::Deferred>, // `defer`s of the current function, run in its epilogue
     zero_slots: Vec<usize>,            // non-owned slots that must start out as 0 (defer flags)
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
@@ -225,6 +227,8 @@ impl Gen {
             pending: Vec::new(),
             required: HashSet::new(),
             cls_builders: HashSet::new(),
+            generic_parents: HashSet::new(),
+            prepared: HashSet::new(),
             defers: Vec::new(),
             zero_slots: Vec::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None },
@@ -259,11 +263,31 @@ impl Gen {
             }
         }
         let mut plain: Vec<Func> = Vec::new();
+        for td in &prog.types {
+            for b in &td.bases {
+                self.generic_parents.insert(b.split('[').next().unwrap_or(b).to_string());
+            }
+        }
+        for n in self.generic_parents.clone() {
+            // Calls on a class that has subclasses must be virtual, even when a generic subclass is
+            // only instantiated later.
+            if matches!(self.types.get(&n).map(|t| &t.kind), Some(crate::parser::TypeKind::Struct(_))) {
+                self.has_children.insert(n);
+            }
+        }
         for f in &prog.funcs {
-            if f.generics.is_empty() {
+            if f.generics.is_empty() && f.own_generics.is_empty() {
                 plain.push(f.clone());
             } else if let Some((owner, _)) = f.name.split_once('.') {
-                self.generic_methods.entry(owner.to_string()).or_default().push(f.clone());
+                if self.generic_types.contains_key(owner) {
+                    self.generic_methods.entry(owner.to_string()).or_default().push(f.clone());
+                } else {
+                    // A method with its own type parameters on a plain class: a template, like a function.
+                    let mut t = f.clone();
+                    t.generics = t.own_generics.clone();
+                    t.own_generics.clear();
+                    self.generic_funcs.insert(t.name.clone(), t);
+                }
             } else if self.generic_funcs.insert(f.name.clone(), f.clone()).is_some() {
                 return Err(format!("line {}: function '{}' is already defined", f.line, f.name));
             }
@@ -342,7 +366,7 @@ impl Gen {
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], own_generics: vec![], bounds: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
         for f in &funcs {
             if self.required.contains(&f.name) {
@@ -1697,6 +1721,25 @@ impl Gen {
         // A method of a class or enum defined in the program.
         if name != "clone" {
             if let Ty::Named(tn) = self.type_of(recv)? {
+                // A method with its own type parameters (def map_to[U](self, ...)): a template that is
+                // instantiated per call, like a generic function. It is called directly, not virtually.
+                let mut owner = Some(tn.clone());
+                while let Some(o) = owner {
+                    let tkey = format!("{o}.{name}");
+                    if self.generic_funcs.contains_key(&tkey) {
+                        let mut all: Vec<&Expr> = vec![recv];
+                        all.extend(args.iter());
+                        if let Some(inst) = self.generic_call(&tkey, &all, hint, line)? {
+                            let sig = self.sigs[&inst].clone();
+                            let t = self.call_sig(&sig, &inst, &all, line)?;
+                            return Ok(t.map(|t| {
+                                let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                                (t, own)
+                            }));
+                        }
+                    }
+                    owner = self.types.get(&o).and_then(|t| t.parent.clone());
+                }
                 if let Some(key) = self.find_method(&tn, name) {
                     let mut sig = self.sigs[&key].clone();
                     if sig.names.first().is_some_and(|n| n == "$cls") {

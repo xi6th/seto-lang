@@ -294,18 +294,47 @@ impl Gen {
         if gd.generics.len() != args2.len() {
             return Err(format!("line {line}: {base} takes {} type argument(s), got {}", gd.generics.len(), args2.len()));
         }
-        if !gd.bases.is_empty() {
-            return Err(format!("line {line}: a generic class cannot inherit or declare protocols yet"));
-        }
         if matches!(gd.kind, TypeKind::Protocol(_)) {
             return Err(format!("line {line}: a protocol cannot be generic"));
         }
         self.check_bounds(&gd.bounds, &gd.generics, &args2, base, line)?;
         let map: HashMap<String, Ty> = gd.generics.iter().cloned().zip(args2.iter().cloned()).collect();
+        // The bases may mention the type parameters (Base[T]): instantiate them first.
+        let mut parent: Option<String> = None;
+        let mut traits: Vec<String> = Vec::new();
+        for b in &gd.bases {
+            let spelled = subst_name(b, &map);
+            let resolved = match parse_ty(&spelled, &HashSet::new()) {
+                Some(Ty::App(bb, aa)) => self.instantiate_type(&bb, &aa, line)?,
+                _ => spelled,
+            };
+            match self.types.get(&resolved).map(|t| (&t.kind, t.origin.is_some())) {
+                Some((TypeKind::Protocol(_), _)) => traits.push(resolved),
+                Some((TypeKind::Struct(_), is_instance)) if parent.is_none() => {
+                    if !is_instance && !self.prepared.contains(&resolved) {
+                        return Err(format!(
+                            "line {line}: {name} inherits from {resolved}, which is not set up yet; use {name} after {resolved}'s definition is complete"
+                        ));
+                    }
+                    parent = Some(resolved);
+                }
+                Some((TypeKind::Struct(_), _)) => return Err(format!("line {line}: a class can have only one base class")),
+                Some((TypeKind::Enum(_), _)) => return Err(format!("line {line}: {name} cannot inherit from the enum {resolved}")),
+                None => return Err(format!("line {line}: the base '{resolved}' of {name} is not defined")),
+            }
+        }
         let mut td = gd.clone();
         td.name = name.clone();
         td.generics.clear();
         td.origin = Some((base.to_string(), args2.clone()));
+        td.parent = parent.clone();
+        td.traits = traits;
+        if self.generic_parents.contains(base) {
+            self.has_children.insert(name.clone());
+        }
+        if let Some(p) = &parent {
+            self.has_children.insert(p.clone());
+        }
         let sub = |t: &Ty| rename_owner(&subst_ty(t, &map), base, &name);
         td.kind = match &gd.kind {
             TypeKind::Struct(f) => TypeKind::Struct(f.iter().map(|(n, t)| (n.clone(), sub(t))).collect()),
@@ -338,10 +367,42 @@ impl Gen {
             TypeKind::Protocol(_) => unreachable!("rejected above"),
         };
         self.types.get_mut(&name).unwrap().kind = resolved_kind;
+        // A subclass lays out its parent's fields first.
+        if let Some(p) = &parent {
+            let (pfields, pdefs) = match &self.types[p].kind {
+                TypeKind::Struct(f) => (f.clone(), self.types[p].defaults.clone()),
+                _ => unreachable!("a parent is a class"),
+            };
+            let td = self.types.get_mut(&name).unwrap();
+            let TypeKind::Struct(own) = &td.kind else { unreachable!("a class with a base is a class") };
+            if let Some((n, _)) = own.iter().find(|(n, _)| pfields.iter().any(|f| f.0 == *n)) {
+                return Err(format!("line {line}: field '{n}' is already defined in {p}"));
+            }
+            let mut own_defs = td.defaults.clone();
+            own_defs.resize(own.len(), None);
+            let mut full = pfields.clone();
+            full.extend(own.iter().cloned());
+            let mut defs = pdefs;
+            defs.resize(pfields.len(), None);
+            defs.extend(own_defs);
+            td.kind = TypeKind::Struct(full);
+            td.defaults = defs;
+        }
 
         let mut funcs = Vec::new();
         for m in self.generic_methods.get(base).cloned().unwrap_or_default() {
             let short = m.name.split_once('.').map(|x| x.1.to_string()).unwrap_or_default();
+            if !m.own_generics.is_empty() {
+                // A method with its own type parameters stays a template of this instance.
+                let mut t = m.clone();
+                t.name = format!("{name}.{short}");
+                t.generics.clear();
+                map_func(&mut t, &map, Some((base, &name)));
+                t.generics = t.own_generics.clone();
+                t.own_generics.clear();
+                self.generic_funcs.insert(t.name.clone(), t);
+                continue;
+            }
             let mut f = m.clone();
             f.name = format!("{name}.{short}");
             f.generics.clear();
@@ -358,9 +419,18 @@ impl Gen {
         for f in &funcs {
             self.register_sig(f)?;
         }
+        self.build_vtable_for(&name, &funcs)?;
         if let Some(f) = funcs.iter().find(|f| f.name.ends_with(".__init__")) {
             self.infer_init(&name, f)?;
         }
+        let declared = self.types[&name].traits.clone();
+        for tr in declared {
+            let missing = self.missing_methods(&name, &tr);
+            if !missing.is_empty() {
+                return Err(format!("line {line}: {name} does not implement {tr}: missing {}", missing.join(", ")));
+            }
+        }
+        self.prepared.insert(name.clone());
         self.pending.extend(funcs);
         Ok(name)
     }
@@ -489,7 +559,7 @@ impl Gen {
     /// instance's name. `Ok(None)` when `name` is not a generic function.
     pub(super) fn generic_call(&mut self, name: &str, args: &[&Expr], hint: Option<&Ty>, line: usize) -> R<Option<String>> {
         // Explicit: first[i64](xs)
-        if name.contains('[') {
+        if name.contains('[') && !self.generic_funcs.contains_key(name) {
             if let Some(Ty::App(base, targs)) = parse_ty(name, &HashSet::new()) {
                 if self.generic_funcs.contains_key(&base) {
                     return self.instantiate_func(&base, &targs, line).map(Some);
