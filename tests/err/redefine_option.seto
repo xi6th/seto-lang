@@ -1,0 +1,3 @@
+# expect: 'Option' is already defined
+class Option:
+    x: i64

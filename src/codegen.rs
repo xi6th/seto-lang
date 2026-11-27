@@ -44,6 +44,7 @@ struct Builtin {
 const BUILTINS: &[Builtin] = &[
     Builtin { name: "tcp_open", sym: "rt_tcp_open", params: &[Ty::Str, Ty::INT], refs: &[true, false], ret: Some(Ty::Bool) },
     Builtin { name: "sleep_ms", sym: "rt_sleep_ms", params: &[Ty::INT], refs: &[false], ret: None },
+    Builtin { name: "panic", sym: "rt_panic", params: &[Ty::Str], refs: &[true], ret: None },
 ];
 
 /// Built-ins that accept several argument types; handled in `convert`.
@@ -135,6 +136,7 @@ fn always_returns(stmts: &[Stmt]) -> bool {
         Some(Stmt::Return(..)) => true,
         Some(Stmt::If(_, t, e, _)) => !e.is_empty() && always_returns(t) && always_returns(e),
         Some(Stmt::Match(_, arms, _)) => !arms.is_empty() && arms.iter().all(|a| always_returns(&a.body)),
+        Some(Stmt::Expr(Expr::Call(name, _, _))) => name == "panic",
         _ => false,
     }
 }
@@ -306,7 +308,7 @@ impl Gen {
             if self.types.contains_key(&f.name) || self.generic_types.contains_key(&f.name) {
                 return Err(format!("line {}: '{}' is already a class", f.line, f.name));
             }
-            if f.name == "print" || f.name == "isinstance" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
+            if f.name == "print" || f.name == "isinstance" || f.name == "move" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
@@ -1030,6 +1032,9 @@ impl Gen {
             Stmt::Expr(e) => {
                 self.expr_stmt(e)?;
                 self.flush_temps(false);
+                if matches!(e, Expr::Call(n, _, _) if n == "panic") {
+                    self.diverged = true; // panic never returns
+                }
             }
         }
         Ok(())
@@ -1275,6 +1280,19 @@ impl Gen {
             self.call("rt_isinstance");
             return Ok(Some(Ty::Bool));
         }
+        // move(x): use a variable by value, so a match can consume it.
+        if name == "move" && !self.sigs.contains_key("move") {
+            let [arg] = args else {
+                return Err(format!("line {line}: move takes 1 argument"));
+            };
+            return self.expr_hint(arg, hint).map(Some);
+        }
+        // Some(x), Ok(x), Err(e): shorthand for Option.Some(x), Result.Ok(x), Result.Err(e).
+        if matches!(name, "Some" | "Ok" | "Err") && !self.sigs.contains_key(name) && !self.types.contains_key(name) {
+            let base = if name == "Some" { "Option" } else { "Result" };
+            let head = Expr::Var(base.to_string(), line);
+            return Ok(self.method(&head, name, args, line, hint)?.map(|(t, _)| t));
+        }
         // Generic function: first(xs) or first[i64](xs)
         {
             let refs: Vec<&Expr> = args.iter().collect();
@@ -1449,6 +1467,9 @@ impl Gen {
             }
             Ok(())
         };
+        if name == "try_" && args.is_empty() {
+            return self.try_expr(recv, line).map(Some);
+        }
         // super().method(...): the parent's implementation, called directly on this object.
         if let Expr::Call(f, a, _) = recv {
             if f == "super" && a.is_empty() {
@@ -1587,6 +1608,11 @@ impl Gen {
                 let i = self.str_lit(s);
                 self.emit(&format!("lea rax, [rip + .LC{i}]"));
                 Ok((Ty::Str, Own::Owned)) // immortal: dropping it does nothing
+            }
+            Expr::Var(name, line)
+                if (name == "None" || name == "Nothing") && !self.vars.contains_key(name) && !self.globals.contains_key(name) =>
+            {
+                self.field_expr(&Expr::Var("Option".to_string(), *line), "Nothing", *line, hint)
             }
             Expr::Var(name, line) => self.lower_var(name, *line),
             Expr::Not(inner, line) => {

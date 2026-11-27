@@ -1,0 +1,3 @@
+# expect: panic: needed a value
+x: Option[str] = None
+print(x.expect("needed a value"))

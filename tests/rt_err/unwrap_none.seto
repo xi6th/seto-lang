@@ -1,0 +1,3 @@
+# expect: panic: called unwrap() on a Nothing value
+x: Option[i64] = None
+print(x.unwrap())

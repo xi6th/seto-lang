@@ -1,0 +1,5 @@
+# expect: non-exhaustive match: not covered: Option[i64].Nothing
+x: Option[i64] = Some(1)
+match x:
+    case Some(v):
+        print(v)

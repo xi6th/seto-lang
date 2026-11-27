@@ -1,0 +1,97 @@
+# Option and Result: constructors, match, methods, and try_() for early return
+def divide(a: i64, b: i64) -> Result[i64, str]:
+    if b == 0:
+        return Err("divide by zero")
+    return Ok(a // b)
+
+def parse_digit(s: ref[str]) -> Result[i64, str]:
+    match s:
+        case "0": return Ok(0)
+        case "1": return Ok(1)
+        case "2": return Ok(2)
+        case "3": return Ok(3)
+        case _: return Err("not a digit: " + s)
+
+def sum_digits(a: ref[str], b: ref[str]) -> Result[i64, str]:
+    x = parse_digit(a).try_()            # returns the Err early
+    y = parse_digit(b).try_()
+    return Ok(x + y)
+
+def half_of(n: i64) -> Option[i64]:
+    if n % 2 == 0:
+        return Some(n // 2)
+    return None
+
+def quarter(n: i64) -> Option[i64]:
+    h = half_of(n).try_()                # returns Nothing early
+    return half_of(h)
+
+def find(names: ref[list[str]], wanted: ref[str]) -> Option[i64]:
+    for i in range(len(names)):
+        if names[i] == wanted:
+            return Some(i)
+    return None
+
+def show(r: Result[i64, str]) -> str:
+    match r:
+        case Ok(v):
+            return "ok " + str(v)
+        case Err(e):
+            return "err " + e
+
+print(show(divide(10, 2)))
+print(show(divide(1, 0)))
+print(show(sum_digits("1", "2")))
+print(show(sum_digits("1", "x")))
+print(show(sum_digits("y", "2")))
+
+print(quarter(8))
+print(quarter(6))
+print(quarter(3))
+
+names = ["ada", "grace", "linus"]
+print(find(names, "grace"))
+print(find(names, "zed"))
+print(find(names, "linus").unwrap())
+print(find(names, "zed").unwrap_or(-1))
+print(find(names, "ada").is_some())
+print(find(names, "q").is_none())
+
+r = divide(7, 2)
+print(r.is_ok())
+print(r.unwrap())
+e = divide(1, 0)
+print(e.is_err())
+print(e.unwrap_err())
+print(divide(9, 3).unwrap_or(0))
+print(divide(9, 0).unwrap_or(0))
+
+words: Option[str] = Some("hello")
+match words:
+    case Some(w):
+        print(w + "!")
+    case None:
+        print("empty")
+nothing: Option[str] = None
+match nothing:
+    case Some(w):
+        print(w)
+    case None:
+        print("empty")
+
+def label(o: Option[str]) -> str:
+    return o.unwrap_or("none")
+print(label(Some("x")))
+print(label(None))
+
+results: list[Result[i64, str]] = [Ok(1), Err("bad"), Ok(3)]
+good = 0
+for item in results:
+    match item:
+        case Ok(_):
+            good += 1
+        case Err(_):
+            pass
+print(good)
+print(Option.Some(5) == Option.Some(5))
+print(Result[i64, str].Ok(2))

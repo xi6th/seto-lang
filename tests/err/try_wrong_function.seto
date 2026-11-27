@@ -1,0 +1,4 @@
+# expect: try_() needs the function to return a Result
+def f() -> i64:
+    r: Result[i64, str] = Ok(1)
+    return r.try_()

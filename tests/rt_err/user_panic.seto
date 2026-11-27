@@ -1,0 +1,6 @@
+# expect: panic: boom
+def f(n: i64) -> i64:
+    if n > 0:
+        panic("boom")
+    return 1
+print(f(2))

@@ -1,0 +1,60 @@
+# Heap payloads, early returns that must free their locals, and results of classes
+class User:
+    name: str
+    tags: list[str]
+
+def load(id: i64) -> Result[User, str]:
+    if id < 0:
+        return Err("bad id " + str(id))
+    return Ok(User("user" + str(id), ["a", "b"]))
+
+def name_of(id: i64) -> Result[str, str]:
+    scratch = ["tmp"] + ["more"]          # locals that must be freed on the early return
+    label = "x" + str(id)
+    user = load(id).try_()
+    return Ok(user.name.clone() + label + str(len(scratch)))
+
+def first_tag(id: i64) -> Option[str]:
+    owned = "buffer" + str(id)
+    maybe: Option[User] = None
+    if id >= 0:
+        maybe = Some(User("m", ["t1", "t2"]))
+    u = maybe.try_()                      # Nothing leaves early
+    if len(owned) > 100:
+        return None
+    return Some(u.tags[0].clone())
+
+def chain(a: i64, b: i64) -> Result[i64, str]:
+    x = load(a).try_()
+    y = load(b).try_()
+    return Ok(len(x.name) + len(y.name))
+
+print(name_of(4).unwrap())
+print(name_of(-1))
+print(first_tag(1))
+print(first_tag(-1))
+print(chain(1, 2).unwrap())
+print(chain(1, -5))
+print(chain(-7, 2))
+
+s: Option[str] = Some("kept" + "!")
+t = s.unwrap()
+print(t)
+lst: Option[list[i64]] = Some([1, 2, 3])
+print(lst.unwrap())
+u = load(3).unwrap()
+print(u)
+print(load(-2).unwrap_or(User("fallback", [])))
+
+def total(rs: ref[list[Result[i64, str]]]) -> i64:
+    n = 0
+    for r in rs:
+        match r:
+            case Ok(v):
+                n += v
+            case Err(_):
+                n -= 1
+    return n
+
+rs: list[Result[i64, str]] = [Ok(10), Err("x"), Ok(5)]
+print(total(rs))

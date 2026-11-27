@@ -7,6 +7,7 @@ use std::process::{exit, Command};
 
 const RT_CPP: &str = include_str!("../runtime/rt.cpp");
 const RT_ASM: &str = include_str!("../runtime/sys.s");
+const PRELUDE: &str = include_str!("../runtime/prelude.seto");
 
 fn usage() -> ! {
     eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm] [--release]");
@@ -14,8 +15,13 @@ fn usage() -> ! {
 }
 
 fn compile(src: &str, checked: bool) -> Result<String, String> {
-    let toks = lexer::lex(src)?;
-    let prog = parser::Parser::new(toks, &[]).program()?;
+    // The prelude (Option, Result) is parsed separately and put in front of the program.
+    let mut prog = parser::Parser::new(lexer::lex(src)?, &["Option", "Result"]).program()?;
+    let prelude = parser::Parser::new(lexer::lex(PRELUDE).map_err(|e| format!("prelude: {e}"))?, &[])
+        .program()
+        .map_err(|e| format!("prelude: {e}"))?;
+    prog.types.splice(0..0, prelude.types);
+    prog.funcs.splice(0..0, prelude.funcs);
     codegen::Gen::new(checked).compile(&prog)
 }
 

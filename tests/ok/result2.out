@@ -1,0 +1,12 @@
+user4x42
+Result[str, str].Err('bad id -1')
+Option[str].Some('t1')
+Option[str].Nothing
+10
+Result[i64, str].Err('bad id -5')
+Result[i64, str].Err('bad id -7')
+kept!
+[1, 2, 3]
+User(name='user3', tags=['a', 'b'])
+User(name='fallback', tags=[])
+14

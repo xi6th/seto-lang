@@ -690,6 +690,73 @@ impl Gen {
         Ok(sig.ret)
     }
 
+    /// `value.try_()`: for a `Result` or `Option` value, give its payload if it is `Ok`/`Some`, and
+    /// otherwise return early from the current function with the `Err` (or `Nothing`). The
+    /// function must return the same kind of value (with the same error type).
+    pub(super) fn try_expr(&mut self, recv: &Expr, line: usize) -> R<(Ty, Own)> {
+        let rty = self.type_of(recv)?;
+        let origin = |g: &Self, t: &Ty| match t {
+            Ty::Named(n) => g.types.get(n).and_then(|d| d.origin.as_ref()).map(|o| o.0.clone()),
+            _ => None,
+        };
+        let base = origin(self, &rty).filter(|b| b == "Result" || b == "Option");
+        let (Some(base), Ty::Named(tn)) = (base, &rty) else {
+            return Err(format!("line {line}: try_() works on Option and Result values, not on a {rty}"));
+        };
+        let (ok_name, fail_name) = if base == "Result" { ("Ok", "Err") } else { ("Some", "Nothing") };
+        let fret = match self.cur.ret.clone() {
+            Some(t) if origin(self, &t).as_deref() == Some(base.as_str()) => t,
+            _ => return Err(format!("line {line}: try_() needs the function to return a {base}")),
+        };
+        let Ty::Named(fret_name) = &fret else { unreachable!() };
+        let (ok_idx, ok_tys) = self.variant_info(tn, ok_name).expect("prelude variant");
+        let (fail_idx, fail_tys) = self.variant_info(tn, fail_name).expect("prelude variant");
+        let _ = ok_idx;
+        if base == "Result" {
+            let (_, ret_fail) = self.variant_info(fret_name, "Err").expect("prelude variant");
+            if ret_fail != fail_tys {
+                return Err(format!(
+                    "line {line}: try_() passes the error on, so the function must return an error of the same type ({} vs {})",
+                    fail_tys[0], ret_fail[0]
+                ));
+            }
+        }
+        // The operand becomes a value we own, in a slot that is dropped with the function's locals.
+        self.expr_hint(recv, None)?;
+        let id = self.label();
+        let slot = self.hidden_ty(format!("$try{id}"), rty.clone(), Kind::Owned);
+        let at = Self::slot_addr(slot);
+        self.emit(&format!("mov {at}, rax"));
+        self.emit(&format!("cmp qword ptr [rax + {VARIANT}], {fail_idx}"));
+        self.emit(&format!("jne .Ltryok{id}"));
+        // The failure path: build this function's own Err(e) / Nothing and leave.
+        if base == "Result" {
+            self.emit(&format!("mov rax, {at}"));
+            self.emit(&format!("mov rcx, [rax + {FIELDS}]"));
+            self.emit(&format!("mov qword ptr [rax + {FIELDS}], 0")); // the error moves out
+            self.emit("push rcx");
+            self.depth += 1;
+            let (err_idx, _) = self.variant_info(fret_name, "Err").expect("prelude variant");
+            self.emit_obj_new(fret_name, err_idx, 1);
+        } else {
+            self.construct_variant(fret_name, "Nothing", None, line)?;
+        }
+        self.flush_temps(true);
+        let sym = self.cur.sym.clone();
+        self.emit(&format!("jmp .Lret_{sym}"));
+        self.place(&format!(".Ltryok{id}"));
+        // The success path: the payload moves out of the Ok/Some.
+        let [payload] = ok_tys.as_slice() else {
+            return Err(format!("line {line}: try_() needs a variant with exactly one value"));
+        };
+        self.emit(&format!("mov rax, {at}"));
+        self.emit(&format!("mov rcx, [rax + {FIELDS}]"));
+        self.emit(&format!("mov qword ptr [rax + {FIELDS}], 0"));
+        self.emit("mov rax, rcx");
+        let own = if payload.is_heap() { Own::Owned } else { Own::Value };
+        Ok((payload.clone(), own))
+    }
+
     /// `obj.field`: a copy for plain fields, a borrow for heap fields (they cannot be moved out).
     pub(super) fn field_expr(&mut self, obj: &Expr, name: &str, line: usize, hint: Option<&Ty>) -> R<(Ty, Own)> {
         if let Expr::Var(tn, _) = obj {

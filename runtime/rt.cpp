@@ -125,6 +125,11 @@ void rt_drop(void *p) {
 
 [[noreturn]] void rt_die(Str *msg) { fatal(msg->data); }
 
+[[noreturn]] void rt_panic(Str *msg) {
+    std::string m = std::string("panic: ") + std::string(msg->data, (size_t)msg->len);
+    fatal(m.c_str());
+}
+
 void rt_print_str(Str *s) {
     rt_sys_write(1, s->data, s->len);
     rt_sys_write(1, "\n", 1);

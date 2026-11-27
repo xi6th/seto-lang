@@ -1,0 +1,79 @@
+# Option and Result, written in Seto itself. They are generic enums compiled in front of every
+# program; a method that takes `self: Option[T]` consumes the value and moves its payload out.
+
+class Option[T](Enum):
+    Some: T
+    Nothing: None
+
+    def is_some(self) -> bool:
+        match self:
+            case Option.Some(_):
+                return True
+            case Option.Nothing:
+                return False
+
+    def is_none(self) -> bool:
+        return not self.is_some()
+
+    def unwrap(self: Option[T]) -> T:
+        match move(self):
+            case Option.Some(v):
+                return v
+            case Option.Nothing:
+                panic("called unwrap() on a Nothing value")
+
+    def expect(self: Option[T], msg: ref[str]) -> T:
+        match move(self):
+            case Option.Some(v):
+                return v
+            case Option.Nothing:
+                panic(msg)
+
+    def unwrap_or(self: Option[T], default: T) -> T:
+        match move(self):
+            case Option.Some(v):
+                return v
+            case Option.Nothing:
+                return default
+
+class Result[T, E](Enum):
+    Ok: T
+    Err: E
+
+    def is_ok(self) -> bool:
+        match self:
+            case Result.Ok(_):
+                return True
+            case Result.Err(_):
+                return False
+
+    def is_err(self) -> bool:
+        return not self.is_ok()
+
+    def unwrap(self: Result[T, E]) -> T:
+        match move(self):
+            case Result.Ok(v):
+                return v
+            case Result.Err(_):
+                panic("called unwrap() on an Err value")
+
+    def unwrap_err(self: Result[T, E]) -> E:
+        match move(self):
+            case Result.Err(e):
+                return e
+            case Result.Ok(_):
+                panic("called unwrap_err() on an Ok value")
+
+    def expect(self: Result[T, E], msg: ref[str]) -> T:
+        match move(self):
+            case Result.Ok(v):
+                return v
+            case Result.Err(_):
+                panic(msg)
+
+    def unwrap_or(self: Result[T, E], default: T) -> T:
+        match move(self):
+            case Result.Ok(v):
+                return v
+            case Result.Err(_):
+                return default

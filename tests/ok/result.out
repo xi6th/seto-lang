@@ -1,0 +1,27 @@
+ok 5
+err divide by zero
+ok 3
+err not a digit: x
+err not a digit: y
+Option[i64].Some(2)
+Option[i64].Nothing
+Option[i64].Nothing
+Option[i64].Some(1)
+Option[i64].Nothing
+2
+-1
+true
+true
+true
+3
+true
+divide by zero
+3
+0
+hello!
+empty
+x
+none
+2
+true
+Result[i64, str].Ok(2)

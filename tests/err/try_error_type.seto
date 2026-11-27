@@ -1,0 +1,5 @@
+# expect: try_() passes the error on, so the function must return an error of the same type (str vs i64)
+def f() -> Result[i64, i64]:
+    r: Result[i64, str] = Ok(1)
+    x = r.try_()
+    return Ok(x)

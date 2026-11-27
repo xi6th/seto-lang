@@ -1,0 +1,2 @@
+# expect: cannot infer the type parameter T of Option
+x = None

@@ -1,0 +1,2 @@
+# expect: 'panic' returns nothing
+x = panic("a")

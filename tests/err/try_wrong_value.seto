@@ -1,0 +1,4 @@
+# expect: try_() works on Option and Result values, not on a i64
+def f() -> Option[i64]:
+    x = 5
+    return Some(x.try_())

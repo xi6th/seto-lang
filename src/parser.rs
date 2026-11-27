@@ -664,6 +664,13 @@ impl Parser {
     /// ':' NEWLINE INDENT stmt+ DEDENT
     fn block(&mut self) -> R<Vec<Stmt>> {
         self.expect(Tok::Colon, "':'")?;
+        if *self.peek() != Tok::Newline {
+            // `if x: return 1` -- a one-line suite holds a single simple statement.
+            if matches!(self.peek(), Tok::If | Tok::While | Tok::For | Tok::Def | Tok::Class) {
+                return Err(format!("line {}: a compound statement cannot sit on the same line as ':'", self.line()));
+            }
+            return Ok(vec![self.stmt()?]);
+        }
         self.expect(Tok::Newline, "a new line after ':'")?;
         if *self.peek() != Tok::Indent {
             return Err(format!("line {}: expected an indented block", self.line()));
@@ -775,6 +782,14 @@ impl Parser {
                 Ok(p)
             }
             Tok::Ident(name) if name == "_" => Ok(Pattern::Wild),
+            Tok::Ident(name) if name == "None" => {
+                Ok(Pattern::Variant { ty: "Option".to_string(), variant: Some("Nothing".to_string()), subs: Vec::new() })
+            }
+            Tok::Ident(name) if matches!(name.as_str(), "Some" | "Ok" | "Err") && *self.peek() == Tok::LParen => {
+                let subs = self.sub_patterns()?;
+                let ty = if name == "Some" { "Option" } else { "Result" };
+                Ok(Pattern::Variant { ty: ty.to_string(), variant: Some(name), subs })
+            }
             Tok::Ident(name) => {
                 if *self.peek() == Tok::Dot {
                     self.next();
