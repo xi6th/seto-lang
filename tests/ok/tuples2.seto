@@ -1,0 +1,90 @@
+# Tuples with heap parts: everything here must be freed exactly once (the runner checks for leaks)
+def make(i: i64) -> tuple[str, list[str], i64]:
+    return "k" + str(i), ["a" + str(i), "b"], i
+
+def lookup(i: i64) -> Option[tuple[str, i64]]:
+    if i < 0:
+        return None
+    return Some(("v" + str(i), i * 10))
+
+def total(i: i64) -> Option[i64]:
+    name, n = lookup(i).try_()          # try_() hands over the tuple; unpacking moves it apart
+    return Some(len(name) + n)
+
+def parse(s: ref[str]) -> Result[tuple[i64, str], str]:
+    if len(s) == 0:
+        return Err("empty")
+    return Ok((len(s), s.clone()))
+
+def both(a: ref[str], b: ref[str]) -> Result[tuple[i64, i64], str]:
+    n1, s1 = parse(a).try_()
+    n2, s2 = parse(b).try_()
+    return Ok((n1 + n2, len(s1) * len(s2)))
+
+class Pair:
+    def __init__(self, key: str, val: tuple[str, i64]):
+        self.key = key
+        self.val = val
+
+    def describe(self) -> str:
+        return self.key + "=" + self.val[0] + ":" + str(self.val[1])
+
+k, items, n = make(2)
+print(k)
+print(items)
+print(n)
+
+_, items2, _ = make(3)                  # the parts we ignore are freed with the tuple
+print(items2)
+_, extra = ("dropped" + "!", 5)         # ...and so are ignored parts of a literal
+print(extra)
+
+print(total(4))
+print(total(-1))
+print(lookup(2))
+
+print(both("ab", "cde"))
+print(both("ab", ""))
+print(both("", "x"))
+
+acc: list[tuple[str, i64]] = []
+for i in range(4):
+    acc.append(("n" + str(i), i * i))
+s = 0
+for name, v in acc:
+    s += v + len(name)
+print(s)
+print(acc)
+
+moved = acc                             # a tuple list moves like any list
+for name, v in moved:
+    print(name + str(v))
+
+p = Pair("key", ("val" + "ue", 7))
+print(p.describe())
+print(p)
+q = p.clone()
+print(q.describe())
+
+def nested() -> tuple[tuple[str, i64], list[tuple[i64, str]]]:
+    return ("outer", 1), [(1, "x"), (2, "y")]
+
+inner, many = nested()
+print(inner)
+print(many)
+print(many[1][1])
+a, b = inner
+print(a)
+print(b)
+
+def pass_through(t: tuple[str, str]) -> tuple[str, str]:
+    x, y = t
+    return y, x
+
+r1, r2 = pass_through(("one", "two"))
+print(r1 + r2)
+
+for i in range(3):
+    left, right = "l" + str(i), "r" + str(i)    # fresh heap values every pass
+    left, right = right, left
+    print(left + right)

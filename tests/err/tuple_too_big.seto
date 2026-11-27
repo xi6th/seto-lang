@@ -1,0 +1,2 @@
+# expect: a tuple holds at most 15 values
+x: tuple[i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64, i64] = 0

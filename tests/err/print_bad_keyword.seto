@@ -1,0 +1,2 @@
+# expect: print has no parameter named 'sepp' (only sep and end)
+print("a", "b", sepp="-")

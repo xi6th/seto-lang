@@ -1,0 +1,4 @@
+# expect: is already a variable; a loop cannot rebind it
+a = "x"
+for a, b in [("p", 1)]:
+    print(b)

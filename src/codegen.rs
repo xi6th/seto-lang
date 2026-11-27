@@ -16,9 +16,11 @@
 
 mod concurrency;
 mod dict;
+mod fstring;
 mod generics;
 mod numeric;
 mod stdlib;
+mod tuples;
 mod types;
 
 use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty, TypeDef};
@@ -160,6 +162,8 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Slice(_, _, _, l)
         | Expr::Index(_, _, l)
         | Expr::Field(_, _, l)
+        | Expr::Tuple(_, l)
+        | Expr::FString(_, l)
         | Expr::Kw(_, _, l)
         | Expr::List(_, l)
         | Expr::Dict(_, l)
@@ -927,6 +931,7 @@ impl Gen {
                 self.call("rt_list_set");
                 self.flush_temps(false);
             }
+            Stmt::Unpack(names, e, borrow, line) => self.unpack_stmt(names, e, *borrow, *line)?,
             Stmt::FieldInit(name, ty, val, line) => {
                 let ty = &self.resolve_ty(ty, *line)?;
                 self.check_type(ty, *line)?;
@@ -1193,8 +1198,9 @@ impl Gen {
     fn expr_stmt(&mut self, e: &Expr) -> R<()> {
         if let Expr::Call(name, args, line) = e {
             if name == "print" {
+                // print(), print(a, b), print(x, end="") go through the multi-argument path.
                 if args.len() != 1 || matches!(args[0], Expr::Kw(..)) {
-                    return self.print_call(args, *line);
+                    return self.print_args(args, *line);
                 }
                 let t = self.expr_ref(&args[0])?; // printing only borrows
                 self.emit("mov rdi, rax");
@@ -1206,6 +1212,7 @@ impl Gen {
                     Ty::Bool => "rt_print_bool",
                     Ty::List(_) => "rt_print_list",
                     Ty::Dict(..) => "rt_print_dict",
+                    Ty::Tuple(_) => "rt_print_tuple",
                     Ty::Named(_) => "rt_print_obj",
                     Ty::Ref(_) | Ty::MutRef(_) | Ty::Param(_) | Ty::App(..) => unreachable!("not a value type"),
                 });
@@ -1314,6 +1321,7 @@ impl Gen {
             ("len", Ty::Dict(..)) => (Ty::INT, Some("rt_dict_len")),
             ("str", Ty::Dict(..)) => (Ty::Str, Some("rt_str_from_dict")),
             ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
+            ("str", Ty::Tuple(_)) => (Ty::Str, Some("rt_str_from_tuple")),
             ("str", Ty::Named(_)) => (Ty::Str, Some("rt_str_from_obj")),
             ("str", Ty::Int(it)) if it.signed() => (Ty::Str, Some("rt_str_from_int")),
             ("str", Ty::Int(_)) => (Ty::Str, Some("rt_str_from_uint")),
@@ -1530,6 +1538,7 @@ impl Gen {
             Expr::Method(o, _, args, _) => is_type(o) && args.iter().all(|x| self.is_const_default(x)),
             Expr::Call(n, args, _) => self.types.contains_key(n) && args.iter().all(|x| self.is_const_default(x)),
             Expr::Kw(_, v, _) => self.is_const_default(v),
+            Expr::Tuple(v, _) => v.iter().all(|x| self.is_const_default(x)),
             _ => false,
         }
     }
@@ -1654,6 +1663,11 @@ impl Gen {
                 Ty::List(_) => {
                     self.emit("mov rdi, rax");
                     self.call("rt_list_clone");
+                    Ok(Some((t, Own::Owned)))
+                }
+                Ty::Tuple(_) => {
+                    self.emit("mov rdi, rax");
+                    self.call("rt_tuple_clone");
                     Ok(Some((t, Own::Owned)))
                 }
                 _ => Ok(Some((t, Own::Value))),
@@ -1863,6 +1877,9 @@ impl Gen {
                 Ok((Ty::List(Box::new(elem_ty)), Own::Owned))
             }
             Expr::Index(obj, idx, line) if matches!(self.type_of(obj), Ok(Ty::Dict(..))) => self.dict_index(obj, idx, *line),
+            Expr::Index(obj, idx, line) if matches!(self.type_of(obj)?, Ty::Tuple(_)) => self.tuple_index(obj, idx, *line),
+            Expr::Tuple(elems, _) => self.tuple_literal(elems, hint),
+            Expr::FString(pieces, line) => self.fstring(pieces, *line),
             Expr::Index(obj, idx, line) if matches!(self.type_of(obj)?, Ty::Named(_)) => {
                 let Ty::Named(tn) = self.type_of(obj)? else { unreachable!() };
                 let Some(key) = self.find_method(&tn, "__getitem__") else {
@@ -1949,6 +1966,7 @@ impl Gen {
             (Ty::Str, Ty::Str, Op::Eq | Op::Ne) => ("rt_str_eq", Ty::Bool),
             (Ty::List(a), Ty::List(b), Op::Add) if a == b => ("rt_list_concat", lt.clone()),
             (Ty::List(a), Ty::List(b), Op::Eq | Op::Ne) if a == b => ("rt_list_eq", Ty::Bool),
+            (Ty::Tuple(a), Ty::Tuple(b), Op::Eq | Op::Ne) if a == b => ("rt_tuple_eq", Ty::Bool),
             (Ty::Named(a), Ty::Named(b), Op::Eq | Op::Ne) if self.is_subclass(a, b) || self.is_subclass(b, a) => {
                 ("rt_obj_eq", Ty::Bool)
             }

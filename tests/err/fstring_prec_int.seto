@@ -1,0 +1,3 @@
+# expect: a precision does not work for an integer
+n = 5
+print(f"{n:.2}")

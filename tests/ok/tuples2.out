@@ -1,0 +1,29 @@
+k2
+['a2', 'b']
+2
+['a3', 'b']
+5
+Option[i64].Some(42)
+Option[i64].Nothing
+Option[tuple[str, i64]].Some(('v2', 20))
+Result[tuple[i64, i64], str].Ok((5, 6))
+Result[tuple[i64, i64], str].Err('empty')
+Result[tuple[i64, i64], str].Err('empty')
+22
+[('n0', 0), ('n1', 1), ('n2', 4), ('n3', 9)]
+n00
+n11
+n24
+n39
+key=value:7
+Pair(key='key', val=('value', 7))
+key=value:7
+('outer', 1)
+[(1, 'x'), (2, 'y')]
+y
+outer
+1
+twoone
+r0l0
+r1l1
+r2l2

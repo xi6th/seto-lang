@@ -18,10 +18,13 @@
 // values and drops them when their owner goes away); rc < 0 marks an immortal object (the string
 // literals the compiler emits), which rt_drop leaves alone. Runtime functions BORROW their heap
 // arguments unless noted as taking ownership, and every heap result is a fresh, owned value.
-enum Kind : long { K_STR = 1, K_LIST = 2, K_STRUCT = 3, K_ENUM = 4 };
+enum Kind : long { K_STR = 1, K_LIST = 2, K_STRUCT = 3, K_ENUM = 4, K_TUPLE = 20 };
 // Element tags, stored in each list so release/equality/printing know what the words are.
 // Must match Ty::tag() in parser.rs; tags >= T_STR are heap pointers.
-enum Tag : long { T_INT = 0, T_UINT = 1, T_FLOAT = 2, T_BOOL = 3, T_STR = 4, T_LIST = 5, T_OBJ = 6 };
+enum Tag : long { T_INT = 0, T_UINT = 1, T_FLOAT = 2, T_BOOL = 3, T_STR = 4, T_LIST = 5, T_OBJ = 6, T_TUPLE = 7 };
+// A tuple: n elements w[0..n) followed by their n element tags w[n..2n). Codegen reads element i at
+// byte offset 24 + 8*i, so keep the layout in step with src/codegen/tuples.rs.
+struct Tuple { long rc; long kind; long n; long w[]; };
 static bool tag_heap(long t) { return t >= T_STR; }
 
 struct Obj { long rc; long kind; };
@@ -128,6 +131,12 @@ void rt_drop(void *p) {
             if (tag_heap(l->tag))
                 for (long i = 0; i < l->len; i++) rt_drop((void *)l->data[i]);
             std::free(l->data);
+            break;
+        }
+        case K_TUPLE: {
+            Tuple *t = (Tuple *)o;
+            for (long i = 0; i < t->n; i++)
+                if (tag_heap(t->w[t->n + i])) rt_drop((void *)t->w[i]);  // a moved-out element is null
             break;
         }
         default: ext_drop(o); break;
@@ -332,6 +341,9 @@ static long norm_index(long i, long n, long line, const char *what) {
 
 static bool val_eq(long tag, long a, long b);
 static long clone_val(long tag, long v);
+static Tuple *tuple_clone(const Tuple *t);
+static bool tuple_eq(const Tuple *a, const Tuple *b);
+static void repr_tuple(std::string &out, const Tuple *t);
 static Object *obj_clone(const Object *o);
 static bool obj_eq(const Object *a, const Object *b);
 static void repr_obj(std::string &out, const Object *o);
@@ -356,6 +368,7 @@ static long clone_val(long tag, long v) {
         case T_STR: return (long)str_clone((const Str *)v);
         case T_LIST: return (long)list_clone((const List *)v);
         case T_OBJ: return (long)obj_clone((const Object *)v);
+        case T_TUPLE: return (long)tuple_clone((const Tuple *)v);
         default: return ext_clone(tag, v);
     }
 }
@@ -376,6 +389,7 @@ static bool val_eq(long tag, long a, long b) {
         }
         case T_LIST: return list_eq((const List *)a, (const List *)b);
         case T_OBJ: return obj_eq((const Object *)a, (const Object *)b);
+        case T_TUPLE: return tuple_eq((const Tuple *)a, (const Tuple *)b);
         default: return ext_eq(tag, a, b);
     }
 }
@@ -472,8 +486,47 @@ static void repr_val(std::string &out, long tag, long v) {
         case T_STR: repr_str(out, (const Str *)v); break;
         case T_LIST: repr_list(out, (const List *)v); break;
         case T_OBJ: repr_obj(out, (const Object *)v); break;
+        case T_TUPLE: repr_tuple(out, (const Tuple *)v); break;
         default: ext_repr(out, tag, v); break;
     }
+}
+
+static Tuple *tuple_alloc(long n) {
+    Tuple *t = (Tuple *)std::malloc(sizeof(Tuple) + (size_t)(2 * n) * sizeof(long));
+    if (!t) fatal("out of memory");
+    t->rc = 1;
+    t->kind = K_TUPLE;
+    t->n = n;
+    for (long i = 0; i < 2 * n; i++) t->w[i] = 0;
+    live_objects++;
+    return t;
+}
+
+static Tuple *tuple_clone(const Tuple *t) {
+    Tuple *r = tuple_alloc(t->n);
+    for (long i = 0; i < t->n; i++) {
+        r->w[t->n + i] = t->w[t->n + i];
+        r->w[i] = clone_val(t->w[t->n + i], t->w[i]);
+    }
+    return r;
+}
+
+static bool tuple_eq(const Tuple *a, const Tuple *b) {
+    if (a->n != b->n) return false;
+    for (long i = 0; i < a->n; i++)
+        if (a->w[a->n + i] != b->w[b->n + i] || !val_eq(a->w[a->n + i], a->w[i], b->w[i])) return false;
+    return true;
+}
+
+// (1, 'a')  and  (1,)
+static void repr_tuple(std::string &out, const Tuple *t) {
+    out += '(';
+    for (long i = 0; i < t->n; i++) {
+        if (i) out += ", ";
+        repr_val(out, t->w[t->n + i], t->w[i]);
+    }
+    if (t->n == 1) out += ',';
+    out += ')';
 }
 
 extern "C" {
@@ -536,6 +589,38 @@ Str *rt_str_from_obj(Object *o) {
     std::memcpy(r->data, s.data(), s.size());
     return r;
 }
+
+// Build a tuple from n owned words laid out in REVERSE on the stack; `packed` holds each element's
+// tag in 4 bits, element 0 in the lowest bits.
+Tuple *rt_tuple_from_rev(long n, long packed, const long *rev) {
+    Tuple *t = tuple_alloc(n);
+    for (long i = 0; i < n; i++) {
+        t->w[i] = rev[n - 1 - i];
+        t->w[n + i] = (packed >> (4 * i)) & 15;
+    }
+    return t;
+}
+
+Tuple *rt_tuple_clone(Tuple *t) { return tuple_clone(t); }
+long rt_tuple_eq(Tuple *a, Tuple *b) { return tuple_eq(a, b); }
+
+void rt_print_tuple(Tuple *t) {
+    std::string s;
+    repr_tuple(s, t);
+    s += '\n';
+    rt_sys_write(1, s.data(), (long)s.size());
+}
+
+Str *rt_str_from_tuple(Tuple *t) {
+    std::string s;
+    repr_tuple(s, t);
+    Str *r = str_alloc((long)s.size());
+    std::memcpy(r->data, s.data(), s.size());
+    return r;
+}
+
+// For the formatting runtime (fmt.cpp): a fresh string of `len` bytes.
+Str *rt_str_alloc(long len) { return str_alloc(len); }
 
 Str *rt_str_clone(Str *s) { return str_clone(s); }
 List *rt_list_clone(List *l) { return list_clone(l); }

@@ -63,7 +63,9 @@ cargo build --release
 - **Ownership**: values have one owner; `x = y` moves; `ref[T]` and `mut[T]` parameters borrow;
   `.clone()` copies; blocks are scopes with drops; moves are tracked through branches and loops.
 - **Types**: `str`, `list[T]`, classes, enums with data, generics (`class Box[T]`, `def f[T]`),
-  protocols (`class P(Protocol)`) with defaults, dynamic dispatch and generic bounds.
+  protocols (`class P(Protocol)`) with defaults, dynamic dispatch and generic bounds,
+  tuples (`tuple[i64, str]`) with unpacking (`a, b = f()`, `for k, v in pairs`) and multiple return values.
+- **Strings**: f-strings with Python's format specs (`f"{x:>8.2f}"`), and `print(a, b, sep=..., end=...)`.
 - **Classes**: `__init__`/`self.x`, properties, `@dataclass`/`@staticmethod`/`@classmethod`,
   keyword and default arguments, dunder methods and operator overloading, single inheritance with
   `super()` and virtual methods, `isinstance`.

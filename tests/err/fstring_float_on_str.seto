@@ -1,0 +1,3 @@
+# expect: the format type 'f' does not work for a str
+n = "a"
+print(f"{n:.2f}")

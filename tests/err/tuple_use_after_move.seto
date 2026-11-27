@@ -1,0 +1,4 @@
+# expect: use of moved value 'p'
+p = ("a", "b")
+a, b = move(p)
+print(p)

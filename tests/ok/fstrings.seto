@@ -1,0 +1,82 @@
+# f-strings and the multi-argument print (every line here means the same in Python)
+name: str = "ada"
+age: i64 = 36
+score: f64 = 3.14159
+big: i64 = 1234567
+neg: i64 = -42
+items: list[i64] = [1, 2, 3]
+
+print(f"hello {name}")
+print(f"{name}")
+print(f"")
+print(f"plain text only")
+print(f"{age}")
+print(f"you are {age} and {age + 1} next year")
+print(f"{name}{name}{age}")
+print(f"{{literal}} {age} {{{age}}}")
+print(f"{items}")
+print(f"{items[1]} of {len(items)}")
+print(f"{age * 2 + 1}")
+print(f"{'quoted'} and {"double"}")
+
+# widths, alignment and fill
+print(f"[{age:5}]")
+print(f"[{age:<5}]")
+print(f"[{age:>5}]")
+print(f"[{age:^5}]")
+print(f"[{age:*^7}]")
+print(f"[{age:#<6}]")
+print(f"[{name:8}]")
+print(f"[{name:>8}]")
+print(f"[{name:^8}]")
+print(f"[{name:-<8}]")
+print(f"[{name:.2}]")
+print(f"[{name:6.2}]")
+print(f"[{age:05}]")
+print(f"[{neg:06}]")
+print(f"[{neg:5}]")
+print(f"[{age:+}]")
+print(f"[{neg:+}]")
+print(f"[{age:+06}]")
+
+# integer types
+print(f"{255:x} {255:X} {255:b} {255:o} {255:d}")
+print(f"{255:#<5x}|{255:>8b}|{10:08b}")
+print(f"{neg:x}")
+print(f"{big:,}")
+print(f"{neg * 1000:,}")
+print(f"{big:>12,}")
+print(f"{0:,}")
+print(f"{999:,} {1000:,}")
+
+# floats
+print(f"{score:.2f}")
+print(f"{score:.0f}")
+print(f"{score:.5f}")
+print(f"{score:10.3f}|")
+print(f"{score:<10.3f}|")
+print(f"{score:^10.1f}|")
+print(f"{score:010.2f}")
+print(f"{-score:010.2f}")
+print(f"{score:+.1f}")
+print(f"{2.0:.3f}")
+print(f"{0.5:.0f} {1.5:.0f} {2.5:.0f}")
+print(f"{1234567.891:,.2f}")
+print(f"{score:e}")
+print(f"{12345.678:.2e}")
+print(f"{3:.2f}")
+print(f"{age:.1f}")
+
+# the print function
+print("a", "b", "c")
+print("x", 1, 2.5)
+print("one", "two", sep="")
+print("one", "two", sep=", ")
+print("start", end="")
+print(" middle", end="")
+print(" end")
+print(1, 2, 3, sep="-", end="!\n")
+print()
+print("after blank")
+print(f"{name}", age, f"{score:.1f}")
+print(items, name)

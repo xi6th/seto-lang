@@ -1,0 +1,2 @@
+# expect: the empty tuple () is not supported
+x = ()

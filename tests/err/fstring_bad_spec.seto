@@ -1,0 +1,3 @@
+# expect: invalid format spec 'q'
+x = 1
+print(f"{x:q}")

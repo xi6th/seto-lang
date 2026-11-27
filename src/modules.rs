@@ -499,6 +499,7 @@ impl Rn<'_> {
                 Ty::App(b, args.iter().map(|a| self.ty(a, line)).collect())
             }
             Ty::List(e) => Ty::List(Box::new(self.ty(e, line))),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.ty(t, line)).collect()),
             Ty::Ref(e) => Ty::Ref(Box::new(self.ty(e, line))),
             Ty::MutRef(e) => Ty::MutRef(Box::new(self.ty(e, line))),
             other => other.clone(),
@@ -594,6 +595,12 @@ impl Rn<'_> {
                 self.expr(e);
             }
             Stmt::Expr(e) => self.expr(e),
+            Stmt::Unpack(names, e, _, _) => {
+                self.expr(e);
+                for n in names.iter_mut() {
+                    self.target(n);
+                }
+            }
             Stmt::Return(e, _) => {
                 if let Some(e) = e {
                     self.expr(e);
@@ -732,11 +739,18 @@ impl Rn<'_> {
                     self.expr(x);
                 }
             }
-            Expr::List(v, _) => v.iter_mut().for_each(|x| self.expr(x)),
+            Expr::List(v, _) | Expr::Tuple(v, _) => v.iter_mut().for_each(|x| self.expr(x)),
             Expr::Dict(items, _) => items.iter_mut().for_each(|(k, v)| {
                 self.expr(k);
                 self.expr(v);
             }),
+            Expr::FString(pieces, _) => {
+                for p in pieces.iter_mut() {
+                    if let FPiece::Val(e, _) = p {
+                        self.expr(e);
+                    }
+                }
+            }
             Expr::Method(r, _, args, _) => {
                 self.expr(r);
                 args.iter_mut().for_each(|a| self.expr(a));

@@ -1,0 +1,3 @@
+# expect: must be ASCII
+x = 1
+print(f"{x:é>5}")

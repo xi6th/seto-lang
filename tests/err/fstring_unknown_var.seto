@@ -1,0 +1,2 @@
+# expect: unknown variable 'nope'
+print(f"{nope}")
