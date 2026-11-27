@@ -126,11 +126,8 @@ fn scan_imports(toks: &[Token]) -> Vec<(String, usize)> {
                 let line = toks[i].line;
                 if kw == "import" {
                     let mut j = i + 1;
-                    loop {
-                        match toks.get(j).map(|t| &t.tok) {
-                            Some(Tok::Ident(m)) => out.push((m.clone(), line)),
-                            _ => break,
-                        }
+                    while let Some(Tok::Ident(m)) = toks.get(j).map(|t| &t.tok) {
+                        out.push((m.clone(), line));
                         j += 1;
                         if matches!(toks.get(j).map(|t| &t.tok), Some(Tok::Ident(a)) if a == "as") {
                             j += 2;
@@ -273,7 +270,7 @@ pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str) 
     visit(0, &modules, &mut state, &mut stack, &mut order).map_err(|msg| Fail { msg, files: clone_files(&files) })?;
 
     // Rename and merge.
-    let infos: Vec<ModInfo> = modules.iter().map(|m| ModInfo::of(m)).collect();
+    let infos: Vec<ModInfo> = modules.iter().map(ModInfo::of).collect();
     let mut merged = Program { imports: Vec::new(), types: Vec::new(), funcs: Vec::new(), main: Vec::new() };
     for &i in &order {
         let is_entry = i == 0;

@@ -1,0 +1,3 @@
+import b
+def fa() -> i64:
+    return 1

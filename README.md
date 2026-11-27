@@ -51,6 +51,7 @@ cargo build --release
 ./target/release/setoc examples/shapes.seto -o shapes && ./shapes
 ./target/release/setoc prog.seto --emit-asm      # look at the generated assembly
 ./target/release/setoc prog.seto --release       # wrap on integer overflow instead of trapping
+./target/release/setoc run prog.seto args...     # compile to a temporary binary and run it
 ```
 
 `SETO_DEBUG_LEAKS=1 ./prog` makes a program report any heap object it failed to free.
@@ -69,11 +70,14 @@ cargo build --release
 - **Control flow**: `if`/`elif`/`else`, `while`, `for` over `range`, lists and strings,
   `break`/`continue`, `match` with guards, nested patterns and exhaustiveness checking.
 - **Errors**: `Option`, `Result`, `.try_()`, `panic`.
+- **Modules**: `import m`, `from m import x as y`, `if __name__ == "__main__":`; private `_names`; import
+  cycles are errors. Files are found next to the importer, then in `SETO_PATH`.
 
 ## Layout
 
 ```
 src/lexer.rs, src/parser.rs     Python-style front end
+src/modules.rs                  imports: loads, renames and merges modules before code generation
 src/codegen.rs                  type checking, ownership checking, x86-64 code generation
 src/codegen/                    numbers, classes/enums/match, generics, protocols
 runtime/rt.cpp, runtime/sys.s   the runtime linked into every program
@@ -95,5 +99,5 @@ does not need Rust beyond building the compiler.
 
 ## Status
 
-Early but working. Known gaps include closures and lambdas, modules and `import`, multiple
+Early but working. Known gaps include closures and lambdas, multiple
 inheritance, generic classes that inherit, and a larger standard library.

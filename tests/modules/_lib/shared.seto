@@ -1,0 +1,3 @@
+# found through SETO_PATH, not next to the importing file
+def shared_answer() -> i64:
+    return 42

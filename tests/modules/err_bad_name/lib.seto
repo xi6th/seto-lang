@@ -1,0 +1,2 @@
+def helper() -> i64:
+    return 1

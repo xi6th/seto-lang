@@ -19,5 +19,17 @@ for f in tests/ok/*.seto; do
         echo "FAIL  $f"; head -5 "$tmp/err"; fail=1
     fi
 done
+export SETO_PATH="$PWD/tests/modules/_lib"
+for d in tests/modules/*/; do
+    [ -f "$d/expected.out" ] || continue
+    if ./target/debug/setoc "$d/main.seto" --emit-asm -o "$tmp/t.s" 2>"$tmp/err" \
+        && as "$tmp/t.s" -o "$tmp/t.o" \
+        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/sys.o" "$tmp/rt.o" -o "$tmp/t" \
+        && SETO_DEBUG_LEAKS=1 "$tmp/t" >/dev/null 2>"$tmp/err" && [ ! -s "$tmp/err" ]; then
+        :
+    else
+        echo "FAIL  $d"; head -5 "$tmp/err"; fail=1
+    fi
+done
 [ $fail = 0 ] && echo "asan: all clean"
 exit $fail

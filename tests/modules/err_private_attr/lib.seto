@@ -1,0 +1,2 @@
+def _hidden() -> i64:
+    return 1

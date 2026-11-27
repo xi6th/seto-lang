@@ -1,0 +1,4 @@
+# the type error is on line 4 of this file
+def f() -> i64:
+    x = 1
+    return "text"

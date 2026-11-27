@@ -172,3 +172,67 @@ for s in crowd:
     print(talk(s))
 print(Cat().shout())
 ```
+
+## Modules
+
+A program can be split over several files with Python's import syntax. `utils.seto` is found next to
+the file that imports it, then in the directories listed in the `SETO_PATH` environment variable.
+
+```text
+main.seto
+geometry.seto
+```
+
+```text
+# geometry.seto
+counter = 0                      # a variable of this module
+_secret = 42                     # a leading underscore makes a name private
+
+class Point:
+    def __init__(self, x: i64, y: i64):
+        self.x = x
+        self.y = y
+
+def bump() -> i64:
+    global counter
+    counter += 1
+    return counter
+
+if __name__ == "__main__":       # runs only when this file is the program
+    print("geometry run directly")
+
+# main.seto
+import geometry
+import geometry as g
+from geometry import Point, bump as tick
+
+p = Point(3, 4)                  # imported name
+q = geometry.Point(1, 2)         # qualified through the module
+print(tick() + g.bump())         # 3
+print(geometry.counter)          # 2
+```
+
+- `import m`, `import m as a`, `from m import x, y as z` (there is no `from m import *`).
+- A module is loaded once; its top-level code runs once, before the importer's own, in import order.
+- Each module has its own variables: `counter` in `main.seto` is not `geometry.counter`.
+- Names starting with `_` are private; importing or using one from outside is a compile error.
+- Import cycles and name clashes are compile errors, and errors name the file they are in.
+- Types work qualified: `x: geometry.Point`, `case geometry.Shape.Circle(r):`. For a generic class use
+  `from m import Box` (`Box[i64](5)`), not `m.Box[i64](5)`.
+
+## The command line
+
+```text
+setoc run prog.seto [args...]      compile and run (the exit code is the program's)
+setoc build prog.seto -o prog      compile to an executable
+setoc prog.seto --emit-asm         write the generated assembly
+setoc prog.seto --release          wrap on integer overflow instead of trapping
+```
+
+Errors print the file, the line and the offending source line:
+
+```text
+geometry.seto: error: line 4: function returns i64, found str
+     4 |     return "text"
+       |     ^^^^^^^^^^^^^
+```

@@ -32,7 +32,9 @@ for f in tests/rt_err/*.seto; do
 done
 # Multi-file programs: tests/modules/<case>/main.seto, with expected.out (its output) or
 # expected.err (a message the compiler must print).
+export SETO_PATH="$PWD/tests/modules/_lib"   # a directory of shared modules, for the `path` case
 for d in tests/modules/*/; do
+    if [ ! -f "$d/expected.out" ] && [ ! -f "$d/expected.err" ]; then continue; fi
     if [ -f "$d/expected.out" ]; then
         if ./target/debug/setoc "$d/main.seto" -o "$tmp/t" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 "$tmp/t" >"$tmp/out" 2>>"$tmp/err" \
             && diff -u "$d/expected.out" "$tmp/out" && [ ! -s "$tmp/err" ]; then echo "ok    $d"

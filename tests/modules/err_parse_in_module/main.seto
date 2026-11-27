@@ -1,0 +1,2 @@
+import broken
+print(1)
