@@ -270,6 +270,100 @@ print("no newline", end="")
 print("!")
 ```
 
+## Concurrency
+
+`spawn(f, args...)` runs a top-level function on a new OS thread and returns a `Task`; the
+arguments are *moved* into the thread, so two threads never own the same value. Threads talk
+through shared handles: `Channel[T]`, `Mutex[T]` and `Atomic`, each given to a thread with `.share()`.
+`defer(call)` runs a call when the function exits (last deferred first), whichever way it leaves,
+and `with resource as r:` calls `r.__exit__()` at the end of the block.
+
+```seto
+def square(n: i64, out: Channel[i64]):
+    out.send(n * n)
+
+def produce(count: i64, ch: Channel[i64]):
+    for i in range(count):
+        ch.send(i)
+    ch.close()
+
+def total_of(ch: Channel[i64], result: Channel[i64]):
+    t = 0
+    while True:
+        match ch.recv():
+            case Some(v):
+                t += v
+            case None:
+                break
+    result.send(t)
+
+def work():
+    defer(print("cleanup"))
+    print("working")
+
+results = Channel[i64]()
+tasks: list[Task] = []
+for i in range(1, 5):
+    tasks.append(spawn(square, i, results.share()))
+for t in tasks:
+    t.join()
+total = 0
+for i in range(4):
+    total += results.recv().unwrap()
+print(total)                                  # 30
+
+pipe = Channel[i64](2)                        # bounded: the producer waits for the consumer
+answer = Channel[i64]()
+p = spawn(produce, 100, pipe.share())
+c = spawn(total_of, pipe.share(), answer.share())
+p.join()
+c.join()
+print(answer.recv().unwrap())                 # 4950
+work()
+```
+
+## Standard library
+
+Strings, lists, `dict`, math and I/O follow Python's names. Functions that would raise in Python
+return `Option` or `Result` here, and `d[k]` for a missing key stops with an error.
+
+```seto
+text = "the quick brown fox"
+words = text.split()
+print(words)
+print(", ".join(words))
+print(text.upper())
+print(text.replace("quick", "slow"))
+print(text.find("brown"))
+print(words.index("fox"))
+
+counts: dict[str, i64] = {}
+for w in ["a", "b", "a", "c", "a"]:
+    if w in counts:
+        counts[w] += 1
+    else:
+        counts[w] = 1
+print(counts)
+print(counts.get("a").unwrap_or(0))
+print(counts.get("zzz").unwrap_or(0))
+
+nums = [5, 3, 9, 1]
+nums.sort()
+print(nums)
+print(sum(nums))
+print(max(nums))
+for i, x in enumerate(nums):
+    print(f"{i}: {x}")
+
+print(sqrt(2.0))
+print(2 ** 10)
+match parse_int("42"):
+    case Ok(n):
+        print(n + 1)
+    case Err(e):
+        print(e)
+```
+
 ## Modules
 
 A program can be split over several files with Python's import syntax. `utils.seto` is found next to

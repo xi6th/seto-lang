@@ -72,6 +72,10 @@ cargo build --release
 - **Control flow**: `if`/`elif`/`else`, `while`, `for` over `range`, lists and strings,
   `break`/`continue`, `match` with guards, nested patterns and exhaustiveness checking.
 - **Errors**: `Option`, `Result`, `.try_()`, `panic`.
+- **Concurrency**: `spawn` (OS threads; arguments move in), `Channel[T]`, `Mutex[T]`, `Atomic`,
+  `defer(call)` and `with`.
+- **Standard library**: string methods, `dict[K, V]`, list methods, math, `parse_int`/`parse_float`,
+  file and console I/O, `args()`, `exit()`; errors are `Option`/`Result`, not exceptions.
 - **Modules**: `import m`, `from m import x as y`, `if __name__ == "__main__":`; private `_names`; import
   cycles are errors. Files are found next to the importer, then in `SETO_PATH`.
 
@@ -81,10 +85,13 @@ cargo build --release
 src/lexer.rs, src/parser.rs     Python-style front end
 src/modules.rs                  imports: loads, renames and merges modules before code generation
 src/codegen.rs                  type checking, ownership checking, x86-64 code generation
-src/codegen/                    numbers, classes/enums/match, generics, protocols
-runtime/rt.cpp, runtime/sys.s   the runtime linked into every program
-runtime/prelude.seto            Option and Result, written in Seto
+src/codegen/                    numbers, classes/enums/match, generics, protocols, closures, tuples,
+                                f-strings, concurrency, standard library, dict
+src/optimize.rs                 peephole optimizer over the generated assembly (--no-opt disables it)
+runtime/rt.cpp, sys.s           the runtime linked into every program (plus conc, fmt, stdlib, dict)
+runtime/*.seto                  the preludes: Option, Result, Task, Channel, ... written in Seto
 tests/                          run.sh (everything), asan.sh, check_docs.sh and the test programs
+bench/                          benchmarks against C and Python (bench/RESULTS.md)
 ```
 
 ## Tests
@@ -101,6 +108,11 @@ does not need Rust beyond building the compiler.
 
 ## Status
 
-Early but working. Functions are values: `Callable[[A], R]` types, lambdas, nested
-`def` closures with `nonlocal`, and `Option`/`Result` combinators (see docs/TOUR.md).
-Known gaps include multiple inheritance, generic classes that inherit, and a larger standard library.
+Early but working: roughly 370 test programs run on every change, all of them under AddressSanitizer
+and a leak counter, plus random-program fuzzers and generators checked against Rust and Python.
+The optimizer speeds integer-heavy code up by 2-5x (see `bench/RESULTS.md`); it is still a stack-machine
+code generator, so expect it to be slower than `gcc -O2` on tight loops.
+
+Known gaps: multiple inheritance, a generic subclass without its own `__init__` cannot infer its type
+arguments, sorting objects by `__lt__`, `input()`/`read_line()` are not covered by the automated tests,
+and the language name is a placeholder.
