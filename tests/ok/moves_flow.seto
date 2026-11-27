@@ -1,0 +1,51 @@
+# Flow-sensitive move checking: these are all accepted.
+def early(s: str) -> str:
+    if len(s) > 3:
+        return s                      # the branch that moves s leaves the function...
+    return s + "!"                    # ...so s is still ours here
+
+def reinit() -> str:
+    s = "a" + "1"
+    t = s                             # s moved
+    s = "b" + "2"                     # assigning gives it a new value
+    return s + t
+
+def in_loop() -> int:
+    n = 0
+    for i in range(3):
+        item = "x" + str(i)           # declared inside the loop: a fresh value per pass
+        keep = item
+        n += len(keep)
+    return n
+
+def loop_reassign() -> str:
+    s = "seed"
+    for i in range(3):
+        t = s                         # moves s...
+        s = t + str(i)                # ...and gives it a value again before the next pass
+    return s
+
+def move_then_break() -> str:
+    s = "z" + "!"
+    out = "none"
+    while True:
+        out = s                       # moves s, but the loop ends right after
+        break
+    return out
+
+def either(flag: bool) -> str:
+    s = "p" + "q"
+    if flag:
+        t = s
+        return t
+    else:
+        return s
+
+print(early("hi"))
+print(early("hello"))
+print(reinit())
+print(in_loop())
+print(loop_reassign())
+print(move_then_break())
+print(either(True))
+print(either(False))

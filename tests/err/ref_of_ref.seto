@@ -1,0 +1,3 @@
+# expect: expected a type
+def f(x: ref[ref[int]]):
+    pass

@@ -1,0 +1,6 @@
+# expect: use of moved value 's'
+def f() -> str:
+    s = "a" + "b"
+    if len(s) > 1:
+        t = s
+    return s

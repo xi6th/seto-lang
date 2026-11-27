@@ -70,6 +70,9 @@ pub enum Ty {
     Str,
     Bool,
     List(Box<Ty>),
+    /// `ref[T]` / `mut[T]`: a borrowed parameter. Only valid as a function parameter type.
+    Ref(Box<Ty>),
+    MutRef(Box<Ty>),
 }
 
 impl std::fmt::Display for Ty {
@@ -80,6 +83,8 @@ impl std::fmt::Display for Ty {
             Ty::Str => f.write_str("str"),
             Ty::Bool => f.write_str("bool"),
             Ty::List(e) => write!(f, "list[{e}]"),
+            Ty::Ref(e) => write!(f, "ref[{e}]"),
+            Ty::MutRef(e) => write!(f, "mut[{e}]"),
         }
     }
 }
@@ -101,6 +106,7 @@ impl Ty {
             Ty::Bool => 3,
             Ty::Str => 4,
             Ty::List(_) => 5,
+            Ty::Ref(t) | Ty::MutRef(t) => t.tag(),
         }
     }
 }
@@ -274,8 +280,21 @@ impl Parser {
                 self.expect(Tok::RBracket, "']'")?;
                 Ok(Ty::List(Box::new(elem)))
             }
-            other => Err(format!("line {}: expected a type (i8..i64, u8..u64, int, f64, str, bool or list[...]), found {other:?}", t.line)),
+            other => Err(format!("line {}: expected a type (i8..i64, u8..u64, int, f64, str, bool or list[...]; ref[...] and mut[...] are only for parameters), found {other:?}", t.line)),
         }
+    }
+
+    /// A parameter type: a plain type (the callee takes ownership), or ref[T] / mut[T] (borrowed).
+    fn param_type(&mut self) -> R<Ty> {
+        let kind = match self.peek() {
+            Tok::Ident(n) if (n == "ref" || n == "mut") && *self.peek_at(1) == Tok::LBracket => n.clone(),
+            _ => return self.type_name(),
+        };
+        self.next();
+        self.next();
+        let inner = self.type_name()?;
+        self.expect(Tok::RBracket, "']'")?;
+        Ok(if kind == "ref" { Ty::Ref(Box::new(inner)) } else { Ty::MutRef(Box::new(inner)) })
     }
 
     /// def name(a: int, b: str) -> bool:
@@ -302,7 +321,7 @@ impl Parser {
                     return Err(format!("line {pline}: parameter '{pname}' needs a type, e.g. {pname}: int"));
                 }
                 self.next();
-                params.push((pname, self.type_name()?));
+                params.push((pname, self.param_type()?));
                 if *self.peek() == Tok::Comma {
                     self.next();
                 } else {

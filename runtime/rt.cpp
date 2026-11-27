@@ -13,9 +13,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-// Heap objects share a header {rc, kind}. rc < 0 marks an immortal object (string literals
-// emitted by the compiler), which retain/release leave alone. Every runtime function that takes a
-// heap argument CONSUMES it (releases it when done) and every heap result is a new owned reference.
+// Heap objects share a header {rc, kind}. Every heap value has exactly one owner (the compiler moves
+// values and drops them when their owner goes away); rc < 0 marks an immortal object (the string
+// literals the compiler emits), which rt_drop leaves alone. Runtime functions BORROW their heap
+// arguments unless noted as taking ownership, and every heap result is a fresh, owned value.
 enum Kind : long { K_STR = 1, K_LIST = 2 };
 // Element tags, stored in each list so release/equality/printing know what the words are.
 // Must match Ty::tag() in parser.rs; tags >= T_STR are heap pointers.
@@ -70,22 +71,16 @@ static Str *str_alloc(long len) {
 }
 
 extern "C" {
-void *rt_retain(void *p) {
-    Obj *o = (Obj *)p;
-    if (o && o->rc >= 0) o->rc++;
-    return p;
-}
-
-void rt_release(void *p) {
+// Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
+void rt_drop(void *p) {
     Obj *o = (Obj *)p;
     if (!o || o->rc < 0) return;
-    if (--o->rc > 0) return;
     switch (o->kind) {
         case K_STR: break;
         case K_LIST: {
             List *l = (List *)o;
             if (tag_heap(l->tag))
-                for (long i = 0; i < l->len; i++) rt_release((void *)l->data[i]);
+                for (long i = 0; i < l->len; i++) rt_drop((void *)l->data[i]);
             std::free(l->data);
             break;
         }
@@ -99,7 +94,6 @@ void rt_release(void *p) {
 void rt_print_str(Str *s) {
     rt_sys_write(1, s->data, s->len);
     rt_sys_write(1, "\n", 1);
-    rt_release(s);
 }
 
 void rt_print_int(long v) {
@@ -127,10 +121,7 @@ long rt_tcp_open(Str *host_s, long port) {
     addrinfo hints{}, *res = nullptr;
     hints.ai_family = AF_UNSPEC;
     hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, portstr, &hints, &res) != 0) {
-        rt_release(host_s);
-        return 0;
-    }
+    if (getaddrinfo(host, portstr, &hints, &res) != 0) return 0;
 
     long open = 0;
     for (addrinfo *p = res; p && !open; p = p->ai_next) {
@@ -152,7 +143,6 @@ long rt_tcp_open(Str *host_s, long port) {
         close(fd);
     }
     freeaddrinfo(res);
-    rt_release(host_s);
     return open;
 }
 
@@ -288,6 +278,29 @@ static long norm_index(long i, long n, long line, const char *what) {
 }
 
 static bool val_eq(long tag, long a, long b);
+static long clone_val(long tag, long v);
+
+static List *list_clone(const List *l) {
+    List *r = list_alloc(l->len, l->tag);
+    for (long i = 0; i < l->len; i++) list_push(r, clone_val(l->tag, l->data[i]));
+    return r;
+}
+
+static Str *str_clone(const Str *s) {
+    if (s->rc < 0) return (Str *)s;  // immortal literal: sharing it is safe
+    Str *r = str_alloc(s->len);
+    std::memcpy(r->data, s->data, (size_t)s->len);
+    return r;
+}
+
+// An independent copy of one item (deep for strings and lists).
+static long clone_val(long tag, long v) {
+    switch (tag) {
+        case T_STR: return (long)str_clone((const Str *)v);
+        case T_LIST: return (long)list_clone((const List *)v);
+        default: return v;
+    }
+}
 
 static bool list_eq(const List *a, const List *b) {
     if (a->len != b->len) return false;
@@ -349,6 +362,9 @@ static void repr_val(std::string &out, long tag, long v) {
 }
 
 extern "C" {
+Str *rt_str_clone(Str *s) { return str_clone(s); }
+List *rt_list_clone(List *l) { return list_clone(l); }
+
 // Build a list from n owned words laid out in REVERSE (they come straight off the machine stack,
 // where the first element was pushed first and so sits at the highest address).
 List *rt_list_from_rev(long n, long tag, const long *rev) {
@@ -357,42 +373,32 @@ List *rt_list_from_rev(long n, long tag, const long *rev) {
     return l;
 }
 
-// Borrows l (the caller keeps its reference), takes ownership of v, returns l.
-List *rt_list_append(List *l, long v) {
-    list_push(l, v);
-    return l;
-}
+// Appends v, which moves into the list.
+void rt_list_append(List *l, long v) { list_push(l, v); }
 
 long rt_list_len(List *l) {
     long n = l->len;
-    rt_release(l);
     return n;
 }
 
 long rt_list_get(List *l, long i, long line) {
     i = norm_index(i, l->len, line, "list index out of range");
-    long v = l->data[i];
-    if (tag_heap(l->tag)) rt_retain((void *)v);
-    rt_release(l);
+    long v = l->data[i];  // a borrowed item: the list still owns it
     return v;
 }
 
 void rt_list_set(List *l, long i, long v, long line) {
     if (i < 0) i += l->len;
     if (i < 0 || i >= l->len) {
-        if (tag_heap(l->tag)) rt_release((void *)v);
-        rt_release(l);
         fatal_at(line, "list assignment index out of range");
     }
-    if (tag_heap(l->tag)) rt_release((void *)l->data[i]);
-    l->data[i] = v;
-    rt_release(l);
+    if (tag_heap(l->tag)) rt_drop((void *)l->data[i]);
+    l->data[i] = v;  // v moves in
 }
 
 long rt_list_pop(List *l, long line) {
     if (l->len == 0) fatal_at(line, "pop from empty list");
     long v = l->data[--l->len];  // ownership moves to the caller
-    rt_release(l);
     return v;
 }
 
@@ -404,30 +410,19 @@ List *rt_list_slice(List *l, long lo, long hi) {
     if (hi > n) hi = n;
     if (hi < lo) hi = lo;
     List *r = list_alloc(hi - lo, l->tag);
-    for (long i = lo; i < hi; i++) {
-        if (tag_heap(l->tag)) rt_retain((void *)l->data[i]);
-        list_push(r, l->data[i]);
-    }
-    rt_release(l);
+    for (long i = lo; i < hi; i++) list_push(r, clone_val(l->tag, l->data[i]));
     return r;
 }
 
 List *rt_list_concat(List *a, List *b) {
     List *r = list_alloc(a->len + b->len, a->tag);
     for (const List *src : {a, b})
-        for (long i = 0; i < src->len; i++) {
-            if (tag_heap(src->tag)) rt_retain((void *)src->data[i]);
-            list_push(r, src->data[i]);
-        }
-    rt_release(a);
-    rt_release(b);
+        for (long i = 0; i < src->len; i++) list_push(r, clone_val(src->tag, src->data[i]));
     return r;
 }
 
 long rt_list_eq(List *a, List *b) {
     long eq = list_eq(a, b);
-    rt_release(a);
-    rt_release(b);
     return eq;
 }
 
@@ -435,8 +430,6 @@ long rt_list_eq(List *a, List *b) {
 long rt_list_contains(List *l, long v) {
     long found = 0;
     for (long i = 0; i < l->len && !found; i++) found = val_eq(l->tag, l->data[i], v);
-    if (tag_heap(l->tag)) rt_release((void *)v);
-    rt_release(l);
     return found;
 }
 
@@ -445,7 +438,6 @@ Str *rt_str_from_list(List *l) {
     repr_list(s, l);
     Str *r = str_alloc((long)s.size());
     std::memcpy(r->data, s.data(), s.size());
-    rt_release(l);
     return r;
 }
 
@@ -454,14 +446,12 @@ void rt_print_list(List *l) {
     repr_list(s, l);
     s += '\n';
     rt_sys_write(1, s.data(), (long)s.size());
-    rt_release(l);
 }
 
 Str *rt_str_index(Str *s, long i, long line) {
     i = norm_index(i, s->len, line, "string index out of range");
     Str *r = str_alloc(1);
     r->data[0] = s->data[i];
-    rt_release(s);
     return r;
 }
 
@@ -469,8 +459,6 @@ Str *rt_str_index(Str *s, long i, long line) {
 long rt_str_contains(Str *hay, Str *needle) {
     bool found = needle->len == 0 ||
         (hay->len >= needle->len && memmem(hay->data, (size_t)hay->len, needle->data, (size_t)needle->len));
-    rt_release(hay);
-    rt_release(needle);
     return found;
 }
 }
@@ -478,14 +466,11 @@ long rt_str_contains(Str *hay, Str *needle) {
 // ---- strings (binary-safe: the length is stored, NUL bytes are allowed)
 long rt_str_len(Str *s) {
     long n = s->len;
-    rt_release(s);
     return n;
 }
 
 long rt_str_eq(Str *a, Str *b) {
     long eq = a->len == b->len && std::memcmp(a->data, b->data, (size_t)a->len) == 0;
-    rt_release(a);
-    rt_release(b);
     return eq;
 }
 
@@ -493,8 +478,6 @@ Str *rt_str_concat(Str *a, Str *b) {
     Str *r = str_alloc(a->len + b->len);
     std::memcpy(r->data, a->data, (size_t)a->len);
     std::memcpy(r->data + a->len, b->data, (size_t)b->len);
-    rt_release(a);
-    rt_release(b);
     return r;
 }
 
@@ -508,7 +491,6 @@ Str *rt_str_slice(Str *s, long lo, long hi) {
     if (hi < lo) hi = lo;
     Str *r = str_alloc(hi - lo);
     std::memcpy(r->data, s->data + lo, (size_t)(hi - lo));
-    rt_release(s);
     return r;
 }
 
@@ -541,7 +523,6 @@ long rt_str_to_int(Str *s) {
     long v = std::strtol(s->data, &end, 10);
     bool ok = end != s->data && errno == 0 && end == s->data + s->len;
     while (!ok && end && *end == ' ' && end < s->data + s->len) { end++; ok = end == s->data + s->len; }
-    rt_release(s);
     if (!ok) fatal("invalid literal for int()");
     return v;
 }
@@ -551,7 +532,6 @@ long rt_str_to_float(Str *s) {
     double v = std::strtod(s->data, &end);
     bool ok = end != s->data && end == s->data + s->len;
     while (!ok && end && *end == ' ' && end < s->data + s->len) { end++; ok = end == s->data + s->len; }
-    rt_release(s);
     if (!ok) fatal("invalid literal for float()");
     return as_bits(v);
 }

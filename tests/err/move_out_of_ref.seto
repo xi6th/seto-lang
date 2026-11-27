@@ -1,0 +1,3 @@
+# expect: cannot move a borrowed str value out of its owner
+def f(s: ref[str]) -> str:
+    return s

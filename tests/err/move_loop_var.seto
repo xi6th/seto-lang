@@ -1,0 +1,4 @@
+# expect: cannot move a borrowed str value out of its owner
+names = ["a", "b"]
+for n in names:
+    other = n

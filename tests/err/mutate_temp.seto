@@ -1,0 +1,4 @@
+# expect: only a variable (or an item of one) can be changed in place
+def f() -> list[int]:
+    return [1]
+f().append(2)

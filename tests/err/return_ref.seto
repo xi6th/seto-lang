@@ -1,0 +1,3 @@
+# expect: ref[...] and mut[...] are only for parameters
+def f(s: str) -> ref[str]:
+    return s

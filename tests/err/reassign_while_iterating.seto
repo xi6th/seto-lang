@@ -1,0 +1,4 @@
+# expect: cannot assign to 'xs' while a loop is iterating over it
+xs = [1, 2, 3]
+for x in xs:
+    xs = [0]

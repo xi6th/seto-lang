@@ -1,0 +1,5 @@
+# expect: cannot assign to 'p'
+def f(p: mut[list[int]]):
+    p = [1]
+xs = [2]
+f(xs)

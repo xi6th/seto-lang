@@ -36,7 +36,6 @@ for i in range(10):
         break
     n += i
 print(n)
-print(i)
 
 k = 0
 while True:

@@ -1,0 +1,5 @@
+# expect: 's' is used twice in this call, and one use moves it
+def f(a: str, b: ref[str]):
+    pass
+s = "x" + "y"
+f(s, s)

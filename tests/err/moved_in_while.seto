@@ -1,0 +1,4 @@
+# expect: use of moved value 's'
+s = "a" + "b"
+while len(s) > 0:
+    consume = s

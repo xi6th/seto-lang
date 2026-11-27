@@ -1,0 +1,5 @@
+# expect: variable 'g' used before assignment
+def show():
+    print(g)
+show()
+g = "x"

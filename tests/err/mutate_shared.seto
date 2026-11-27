@@ -1,0 +1,4 @@
+# expect: cannot change 'xs': it is a shared borrow
+def f(xs: ref[list[int]]):
+    xs.append(1)
+f([1])

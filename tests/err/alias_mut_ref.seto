@@ -1,0 +1,5 @@
+# expect: 'xs' is used twice in this call, and one use moves it or borrows it mutably
+def f(a: mut[list[int]], b: ref[list[int]]):
+    pass
+xs = [1]
+f(xs, xs)

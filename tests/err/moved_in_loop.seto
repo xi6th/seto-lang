@@ -1,0 +1,4 @@
+# expect: use of moved value 's'
+s = "a" + "b"
+for i in range(2):
+    t = s

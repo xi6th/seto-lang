@@ -1,0 +1,6 @@
+# expect: use of moved value 'xs' (moved at line 5)
+def eat(v: list[int]):
+    pass
+xs = [1, 2]
+eat(xs)
+print(len(xs))

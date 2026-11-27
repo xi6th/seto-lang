@@ -1,8 +1,8 @@
 # Strings: + (join), len, slicing s[lo:hi], ==, !=, str(n)
-def is_ssh(banner: str) -> bool:
+def is_ssh(banner: ref[str]) -> bool:
     return banner[:4] == "SSH-"
 
-def version(banner: str) -> str:
+def version(banner: ref[str]) -> str:
     # "SSH-2.0-OpenSSH_9.6" -> "OpenSSH_9.6"
     return banner[8:]
 

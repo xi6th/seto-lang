@@ -1,0 +1,4 @@
+# expect: use of moved value 's' (moved at line 3)
+s = "a" + "b"
+t = s
+print(s)

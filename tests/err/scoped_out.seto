@@ -1,0 +1,4 @@
+# expect: unknown variable 'late'
+if False:
+    late = "x"
+print(late)

@@ -1,0 +1,4 @@
+# expect: cannot assign to 'p': it is a borrowed parameter
+def f(p: ref[str]):
+    p = "x"
+f("a")

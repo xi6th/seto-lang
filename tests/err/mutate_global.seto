@@ -1,0 +1,5 @@
+# expect: cannot change the global 'g' from a function without declaring it
+g = [1]
+def f():
+    g.append(2)
+f()

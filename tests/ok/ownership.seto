@@ -1,0 +1,97 @@
+# Ownership: moves, clones, borrows, scopes. The runner also checks that nothing leaks.
+def consume(s: str) -> int:          # takes ownership; freed when the function returns
+    return len(s)
+
+def look(s: ref[str]) -> int:        # only borrows
+    return len(s)
+
+def grow(xs: mut[list[str]], extra: ref[str]):
+    xs.append(extra.clone())
+
+def total(xs: ref[list[int]]) -> int:
+    t = 0
+    for x in xs:
+        t += x
+    return t
+
+def make(n: int) -> list[int]:
+    out: list[int] = []
+    for i in range(n):
+        out.append(i * i)
+    return out                         # moved out to the caller
+
+def pick(names: ref[list[str]], i: int) -> str:
+    return names[i].clone()            # an item cannot be moved out of a borrow: clone it
+
+def first_long(names: ref[list[str]]) -> str:
+    for n in names:                    # n borrows each item
+        if len(n) > 3:
+            return n.clone()
+    return "none"
+
+s = "hello"
+print(look(s))                         # s is still ours
+print(look(s))
+print(consume(s))                      # moved into consume
+t = "x" + "y"
+u = t                                  # moved: t is gone, u owns the string
+print(u)
+
+names: list[str] = []
+grow(names, "ada")
+grow(names, "grace")
+grow(names, "linus")
+print(names)
+print(pick(names, 1))
+print(first_long(names))
+print(total(make(5)))                  # a temporary list lives until the statement ends
+
+copy = names.clone()
+copy[0] = "zed"
+print(names[0])
+print(copy[0])
+names = copy                           # the old list is dropped here
+print(names)
+
+def scoped():
+    keep = "outer"
+    if True:
+        inner = "inner" + "!"          # dropped when this block ends
+        print(inner)
+    print(keep)
+    for i in range(3):
+        tmp = str(i) + "-"             # one new string per iteration, dropped each time
+        print(tmp)
+
+scoped()
+
+def branches(flag: bool) -> str:
+    a = "a" + "1"
+    b = "b" + "2"
+    if flag:
+        return a                       # moves a out; b is dropped on the way out
+    return b
+
+print(branches(True))
+print(branches(False))
+
+def conditional(flag: bool):
+    v = "v" + "!"
+    if flag:
+        print(consume(v))              # moved only on this path
+    print("done")
+
+conditional(True)
+conditional(False)
+
+lines = ["one", "two"]
+moved_in = ["x"]
+lines.append("three")
+nested = [lines.clone(), ["a", "b"]]
+print(nested)
+holder: list[list[str]] = []
+holder.append(lines)                   # lines moves into the holder
+print(holder)
+last = holder.pop()
+print(last)
+print(len(holder))
