@@ -106,7 +106,7 @@ pub(super) fn normalize_special(f: &Func) -> Func {
 /// (variant name, field names if it has them, payload types)
 type VariantRow = (String, Option<Vec<String>>, Vec<Ty>);
 
-const FIELDS: usize = 32; // byte offset of the first field
+pub(super) const FIELDS: usize = 32; // byte offset of the first field
 const VARIANT: usize = 24; // byte offset of the variant index
 
 /// Where a bound value came from, so that a consuming `match` can move it out of the scrutinee.
@@ -604,7 +604,7 @@ impl Gen {
         }
     }
 
-    fn struct_fields(&self, name: &str) -> Option<Vec<(String, Ty)>> {
+    pub(super) fn struct_fields(&self, name: &str) -> Option<Vec<(String, Ty)>> {
         match &self.types.get(name)?.kind {
             TypeKind::Struct(f) => Some(f.clone()),
             TypeKind::Enum(_) | TypeKind::Protocol(_) => None,
@@ -708,7 +708,7 @@ impl Gen {
     }
 
     /// Build an object from `n` owned words already pushed on the stack (first field pushed first).
-    fn emit_obj_new(&mut self, tn: &str, variant: usize, n: usize) {
+    pub(super) fn emit_obj_new(&mut self, tn: &str, variant: usize, n: usize) {
         self.emit(&format!("lea rdi, [rip + .LD_{}]", mangle(tn)));
         self.emit(&format!("mov rsi, {variant}"));
         self.emit(&format!("mov rdx, {n}"));

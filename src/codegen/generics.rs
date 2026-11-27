@@ -43,6 +43,34 @@ pub(super) fn parse_ty(s: &str, params: &HashSet<&str>) -> Option<Ty> {
         if name.is_empty() {
             return None;
         }
+        if name == "Callable" && b.get(*i) == Some(&b'[') && b.get(*i + 1) == Some(&b'[') {
+            *i += 2;
+            let mut ps = Vec::new();
+            while b.get(*i) != Some(&b']') {
+                ps.push(go(b, i, params)?);
+                if b.get(*i) == Some(&b',') {
+                    *i += 1;
+                    while b.get(*i) == Some(&b' ') {
+                        *i += 1;
+                    }
+                }
+            }
+            *i += 1; // ]
+            if b.get(*i) != Some(&b',') {
+                return None;
+            }
+            *i += 1;
+            while b.get(*i) == Some(&b' ') {
+                *i += 1;
+            }
+            let ret = go(b, i, params)?;
+            if b.get(*i) != Some(&b']') {
+                return None;
+            }
+            *i += 1;
+            let ret = if ret == Ty::Named("None".to_string()) { None } else { Some(Box::new(ret)) };
+            return Some(Ty::Fn(ps, ret));
+        }
         let mut args = Vec::new();
         if *i < b.len() && b[*i] == b'[' {
             *i += 1;
@@ -93,6 +121,7 @@ pub(super) fn subst_ty(t: &Ty, map: &HashMap<String, Ty>) -> Ty {
         Ty::Ref(e) => Ty::Ref(Box::new(subst_ty(e, map))),
         Ty::MutRef(e) => Ty::MutRef(Box::new(subst_ty(e, map))),
         Ty::App(b, args) => Ty::App(b.clone(), args.iter().map(|a| subst_ty(a, map)).collect()),
+        Ty::Fn(ps, r) => Ty::Fn(ps.iter().map(|p| subst_ty(p, map)).collect(), r.as_ref().map(|r| Box::new(subst_ty(r, map)))),
         other => other.clone(),
     }
 }
@@ -105,6 +134,18 @@ fn rename_owner(t: &Ty, base: &str, inst: &str) -> Ty {
         Ty::Ref(e) => Ty::Ref(Box::new(rename_owner(e, base, inst))),
         Ty::MutRef(e) => Ty::MutRef(Box::new(rename_owner(e, base, inst))),
         Ty::App(b, args) => Ty::App(b.clone(), args.iter().map(|a| rename_owner(a, base, inst)).collect()),
+        Ty::Fn(ps, r) => Ty::Fn(
+            ps.iter().map(|p| rename_owner(p, base, inst)).collect(),
+            r.as_ref().map(|r| Box::new(rename_owner(r, base, inst))),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The function type inside `ref[Callable[...]]` / `mut[...]` / plain.
+fn split_fn(t: &Ty) -> Ty {
+    match t {
+        Ty::Ref(i) | Ty::MutRef(i) => (**i).clone(),
         other => other.clone(),
     }
 }
@@ -162,12 +203,21 @@ impl Mapper<'_> {
                 self.expr(r);
                 args.iter_mut().for_each(|a| self.expr(a));
             }
+            Expr::Lambda(_, body, _) => self.expr(body),
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
         }
     }
 
     fn block(&self, b: &mut [Stmt]) {
         b.iter_mut().for_each(|s| self.stmt(s));
+    }
+
+    fn func(&self, f: &mut Func) {
+        for p in f.params.iter_mut() {
+            p.1 = (self.ty)(&p.1);
+        }
+        f.ret = f.ret.as_ref().map(|r| (self.ty)(r));
+        self.block(&mut f.body);
     }
 
     fn arm(&self, a: &mut Arm) {
@@ -219,7 +269,8 @@ impl Mapper<'_> {
                 self.expr(e);
                 self.block(body);
             }
-            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Global(..) | Stmt::Pass => {}
+            Stmt::NestedDef(f, _) => self.func(f),
+            Stmt::Break(_) | Stmt::Continue(_) | Stmt::Global(..) | Stmt::Nonlocal(..) | Stmt::Pass => {}
         }
     }
 }
@@ -255,6 +306,17 @@ impl Gen {
             Ty::List(e) => Ty::List(Box::new(self.resolve_ty(e, line)?)),
             Ty::Ref(e) => Ty::Ref(Box::new(self.resolve_ty(e, line)?)),
             Ty::MutRef(e) => Ty::MutRef(Box::new(self.resolve_ty(e, line)?)),
+            Ty::Fn(ps, r) => {
+                let mut rps = Vec::new();
+                for p in ps {
+                    rps.push(self.resolve_ty(p, line)?);
+                }
+                let rr = match r {
+                    Some(r) => Some(Box::new(self.resolve_ty(r, line)?)),
+                    None => None,
+                };
+                Ty::Fn(rps, rr)
+            }
             Ty::Named(n) if self.generic_types.contains_key(n) => {
                 return Err(format!("line {line}: '{n}' is generic and needs type arguments, e.g. {n}[i64]"))
             }
@@ -331,6 +393,13 @@ impl Gen {
             f.name = format!("{name}.{short}");
             f.generics.clear();
             map_func(&mut f, &map, Some((base, &name)));
+            if !m.method_generics.is_empty() {
+                // The method has type parameters of its own: keep it as a template until a call
+                // fixes them (generic_call finds it as "Class[args].method").
+                f.generics = m.method_generics.clone();
+                self.generic_funcs.insert(f.name.clone(), f);
+                continue;
+            }
             for p in f.params.iter_mut() {
                 p.1 = self.resolve_ty(&p.1, line)?;
             }
@@ -423,6 +492,15 @@ impl Gen {
                 }
             },
             (Ty::List(a), Ty::List(b)) => self.unify(a, b, map, line),
+            (Ty::Fn(pp, pr), Ty::Fn(gp, gr)) => {
+                for (p, g) in pp.iter().zip(gp) {
+                    self.unify(p, g, map, line)?;
+                }
+                if let (Some(p), Some(g)) = (pr, gr) {
+                    self.unify(p, g, map, line)?;
+                }
+                Ok(())
+            }
             (Ty::Ref(a) | Ty::MutRef(a), g) => self.unify(a, g, map, line),
             (Ty::App(base, pargs), Ty::Named(n)) => {
                 if let Some((ob, oargs)) = self.types.get(n).and_then(|t| t.origin.clone()) {
@@ -443,6 +521,7 @@ impl Gen {
             Ty::Param(_) => true,
             Ty::List(e) | Ty::Ref(e) | Ty::MutRef(e) => Self::mentions_param(e),
             Ty::App(_, args) => args.iter().any(Self::mentions_param),
+            Ty::Fn(ps, r) => ps.iter().any(Self::mentions_param) || r.as_deref().is_some_and(Self::mentions_param),
             _ => false,
         }
     }
@@ -464,7 +543,7 @@ impl Gen {
     /// instance's name. `Ok(None)` when `name` is not a generic function.
     pub(super) fn generic_call(&mut self, name: &str, args: &[&Expr], hint: Option<&Ty>, line: usize) -> R<Option<String>> {
         // Explicit: first[i64](xs)
-        if name.contains('[') {
+        if name.contains('[') && !self.generic_funcs.contains_key(name) {
             if let Some(Ty::App(base, targs)) = parse_ty(name, &HashSet::new()) {
                 if self.generic_funcs.contains_key(&base) {
                     return self.instantiate_func(&base, &targs, line).map(Some);
@@ -476,8 +555,9 @@ impl Gen {
         let names: Vec<String> = gf.params.iter().map(|p| p.0.clone()).collect();
         let bound = self.bind_args(name, &names, &gf.defaults, args, line)?;
         let mut map = HashMap::new();
+        // Ordinary arguments first (a lambda has no type of its own, it is typed afterwards).
         for (a, (_, pty)) in bound.iter().zip(&gf.params) {
-            if Self::mentions_param(pty) {
+            if Self::mentions_param(pty) && !matches!(a, Expr::Lambda(..)) {
                 if let Ok(at) = self.type_of(a) {
                     self.unify(pty, &at, &mut map, line)?;
                 }
@@ -485,6 +565,20 @@ impl Gen {
         }
         if let (Some(h), Some(r)) = (hint, &gf.ret) {
             let _ = self.unify(r, h, &mut map, line);
+        }
+        // Then lambdas: their parameter types follow from what is known, and their result type
+        // (found by typing the body) fixes the remaining type parameters.
+        for (a, (_, pty)) in bound.iter().zip(&gf.params) {
+            let (Expr::Lambda(ps, body, _), Ty::Fn(pp, Some(pr))) = (a, split_fn(pty)) else { continue };
+            if !Self::mentions_param(&pr) {
+                continue;
+            }
+            let known: Vec<Ty> = pp.iter().map(|p| subst_ty(p, &map)).collect();
+            if known.iter().any(Self::mentions_param) || known.len() != ps.len() {
+                return Err(format!("line {line}: cannot infer the parameter types of this lambda for {name}; annotate the other arguments"));
+            }
+            let ret = self.lambda_ret_type(ps, body, &known)?;
+            self.unify(&pr, &ret, &mut map, line)?;
         }
         let mut targs = Vec::new();
         for g in &gf.generics {
