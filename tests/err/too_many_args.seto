@@ -1,0 +1,4 @@
+# expect: f takes 2 argument(s), got 3
+def f(a: i64, b: i64):
+    pass
+f(1, 2, 3)

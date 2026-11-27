@@ -153,6 +153,8 @@ pub enum Expr {
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
     Index(Box<Expr>, Box<Expr>, usize),
     Field(Box<Expr>, String, usize),
+    /// `name=value` inside a call's argument list; not an expression anywhere else.
+    Kw(String, Box<Expr>, usize),
     List(Vec<Expr>, usize),
     Method(Box<Expr>, String, Vec<Expr>, usize),
     Call(String, Vec<Expr>, usize),
@@ -209,6 +211,8 @@ pub enum TypeKind {
 pub struct TypeDef {
     pub name: String,
     pub kind: TypeKind,
+    /// Default of each field of a class (same length as its fields; empty for an enum).
+    pub defaults: Vec<Option<Expr>>,
     pub line: usize,
 }
 
@@ -216,6 +220,8 @@ pub struct TypeDef {
 pub struct Func {
     pub name: String,
     pub params: Vec<(String, Ty)>,
+    /// Default value of each parameter, if it has one (same length as `params`).
+    pub defaults: Vec<Option<Expr>>,
     pub ret: Option<Ty>,
     pub body: Vec<Stmt>,
     pub line: usize,
@@ -361,6 +367,7 @@ impl Parser {
         };
         self.expect(Tok::LParen, "'('")?;
         let mut params = Vec::new();
+        let mut defaults: Vec<Option<Expr>> = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
                 let pline = self.line();
@@ -377,12 +384,23 @@ impl Parser {
                         return Err(format!("line {pline}: 'self' is only for methods inside a class"));
                     };
                     params.push((pname, Ty::Ref(Box::new(Ty::Named(o.to_string())))));
+                    defaults.push(None);
                 } else {
                     if *self.peek() != Tok::Colon {
                         return Err(format!("line {pline}: parameter '{pname}' needs a type, e.g. {pname}: int"));
                     }
                     self.next();
-                    params.push((pname, self.param_type()?));
+                    params.push((pname.clone(), self.param_type()?));
+                    let default = if *self.peek() == Tok::Assign {
+                        self.next();
+                        Some(self.expr()?)
+                    } else {
+                        None
+                    };
+                    if default.is_none() && defaults.iter().any(|d| d.is_some()) {
+                        return Err(format!("line {pline}: parameter '{pname}' without a default follows one with a default"));
+                    }
+                    defaults.push(default);
                 }
                 if *self.peek() == Tok::Comma {
                     self.next();
@@ -399,7 +417,7 @@ impl Parser {
             None
         };
         let body = self.block()?;
-        Ok(Func { name, params, ret, body, line })
+        Ok(Func { name, params, defaults, ret, body, line })
     }
 
     /// class Name:            fields (`x: f64`) and methods
@@ -427,6 +445,7 @@ impl Parser {
         }
         self.next();
         let mut fields: Vec<(String, Ty)> = Vec::new();
+        let mut field_defaults: Vec<Option<Expr>> = Vec::new();
         let mut variants: Vec<(String, Vec<Ty>)> = Vec::new();
         while *self.peek() != Tok::Dedent && *self.peek() != Tok::Eof {
             let iline = self.line();
@@ -449,7 +468,17 @@ impl Parser {
                         if fields.iter().any(|(f, _)| *f == item) {
                             return Err(format!("line {iline}: duplicate field '{item}'"));
                         }
-                        fields.push((item, self.type_name()?));
+                        fields.push((item.clone(), self.type_name()?));
+                        let default = if *self.peek() == Tok::Assign {
+                            self.next();
+                            Some(self.expr()?)
+                        } else {
+                            None
+                        };
+                        if default.is_none() && field_defaults.iter().any(|d| d.is_some()) {
+                            return Err(format!("line {iline}: field '{item}' without a default follows one with a default"));
+                        }
+                        field_defaults.push(default);
                     }
                     self.end_of_stmt()?;
                 }
@@ -461,7 +490,7 @@ impl Parser {
             return Err(format!("line {line}: enum '{name}' needs at least one variant"));
         }
         let kind = if is_enum { TypeKind::Enum(variants) } else { TypeKind::Struct(fields) };
-        Ok(TypeDef { name, kind, line })
+        Ok(TypeDef { name, kind, defaults: field_defaults, line })
     }
 
     /// The type after `Variant:` in an enum: None, one type, or tuple[a, b, ...].
@@ -950,7 +979,14 @@ impl Parser {
         let mut args = Vec::new();
         if *self.peek() != Tok::RParen {
             loop {
-                args.push(self.expr()?);
+                if matches!(self.peek(), Tok::Ident(_)) && *self.peek_at(1) == Tok::Assign {
+                    let line = self.line();
+                    let Tok::Ident(name) = self.next().tok else { unreachable!() };
+                    self.next(); // =
+                    args.push(Expr::Kw(name, Box::new(self.expr()?), line));
+                } else {
+                    args.push(self.expr()?);
+                }
                 if *self.peek() == Tok::Comma {
                     self.next();
                 } else {

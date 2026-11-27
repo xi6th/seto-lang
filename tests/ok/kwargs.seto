@@ -1,0 +1,56 @@
+# Keyword and default arguments, for functions, methods and constructors
+def greet(name: str, greeting: str = "hello", punct: str = "!") -> str:
+    return greeting + " " + name + punct
+
+def area(w: i64, h: i64 = 1, scale: f64 = 1.5) -> f64:
+    return f64(w * h) * scale
+
+class Box:
+    w: i64
+    h: i64 = 2
+    label: str = "box"
+
+    def scaled(self, k: i64 = 3, extra: i64 = 0) -> i64:
+        return self.w * self.h * k + extra
+
+    def make(w: i64, h: i64 = 5) -> Box:
+        return Box(w, h)
+
+print(greet("ada"))
+print(greet("ada", "hi"))
+print(greet("ada", punct="?"))
+print(greet(name="grace", greeting="yo"))
+print(greet(punct=".", name="linus"))
+print(area(2))
+print(area(2, 3))
+print(area(2, scale=2.0))
+print(area(h=4, w=2, scale=0.5))
+
+print(Box(1))
+print(Box(1, 3))
+print(Box(1, label="crate"))
+print(Box(label="x", w=9, h=9))
+b = Box(2)
+print(b.scaled())
+print(b.scaled(k=2))
+print(b.scaled(extra=1, k=1))
+print(Box.make(4))
+print(Box.make(4, h=1))
+
+def tags(first: str, rest: list[str] = ["a", "b"], n: i64 = -1) -> str:
+    return first + str(len(rest)) + str(n)
+print(tags("t"))
+print(tags("t", ["x"], 5))
+
+class Kind(Enum):
+    Red: None
+    Blue: None
+
+def paint(name: str, kind: Kind = Kind.Red) -> str:
+    match kind:
+        case Kind.Red:
+            return name + " red"
+        case Kind.Blue:
+            return name + " blue"
+print(paint("wall"))
+print(paint("sky", Kind.Blue))

@@ -1,4 +1,4 @@
-# expect: P() takes 2 value(s), got 1
+# expect: P() is missing the argument 'name'
 class Shape(Enum):
     Circle: f64
     Rect: tuple[f64, f64]

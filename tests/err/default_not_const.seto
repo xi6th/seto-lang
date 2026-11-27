@@ -1,0 +1,4 @@
+# expect: the default of 'a' must be a constant
+x = 5
+def f(a: i64 = x):
+    pass

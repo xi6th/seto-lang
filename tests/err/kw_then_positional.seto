@@ -1,0 +1,4 @@
+# expect: a positional argument follows a keyword argument
+def f(a: i64, b: i64):
+    pass
+f(a=1, 2)

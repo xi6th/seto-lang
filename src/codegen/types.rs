@@ -120,11 +120,12 @@ impl Gen {
     }
 
     /// Lower each argument (it moves into the object) and push it.
-    fn push_payload(&mut self, what: &str, args: &[Expr], tys: &[Ty], line: usize) -> R<()> {
+    fn push_payload(&mut self, what: &str, args: &[&Expr], tys: &[Ty], line: usize) -> R<()> {
         if args.len() != tys.len() {
             return Err(format!("line {line}: {what} takes {} value(s), got {}", tys.len(), args.len()));
         }
         for (a, want) in args.iter().zip(tys) {
+            let a: &Expr = a;
             let got = self.expr_hint(a, Some(want))?;
             if got != *want {
                 return Err(format!("line {line}: {what} expects {want}, got {got}"));
@@ -141,7 +142,12 @@ impl Gen {
             return Err(format!("line {line}: '{name}' is an enum: build a value with {name}.Variant(...)"));
         };
         let tys: Vec<Ty> = fields.iter().map(|f| f.1.clone()).collect();
-        self.push_payload(&format!("{name}()"), args, &tys, line)?;
+        let names: Vec<String> = fields.iter().map(|f| f.0.clone()).collect();
+        let mut defaults = self.types[name].defaults.clone();
+        defaults.resize(names.len(), None);
+        let refs: Vec<&Expr> = args.iter().collect();
+        let bound = self.bind_args(name, &names, &defaults, &refs, line)?;
+        self.push_payload(&format!("{name}()"), &bound, &tys, line)?;
         self.emit_obj_new(name, 0, tys.len());
         Ok(Ty::Named(name.to_string()))
     }
@@ -158,7 +164,8 @@ impl Gen {
             }
             None => return Err(format!("line {line}: {tn}.{variant} carries {} value(s); write {tn}.{variant}(...)", tys.len())),
             Some(a) => {
-                self.push_payload(&format!("{tn}.{variant}"), a, &tys, line)?;
+                let refs: Vec<&Expr> = a.iter().collect();
+                self.push_payload(&format!("{tn}.{variant}"), &refs, &tys, line)?;
                 if tys.is_empty() {
                     self.emit(&format!("lea rax, [rip + .LU_{tn}_{idx}]"));
                 } else {

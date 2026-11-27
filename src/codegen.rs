@@ -26,6 +26,8 @@ use std::fmt::Write;
 struct Sig {
     sym: String,
     params: Vec<Ty>, // may contain Ty::Ref / Ty::MutRef
+    names: Vec<String>,
+    defaults: Vec<Option<Expr>>,
     ret: Option<Ty>,
 }
 
@@ -135,6 +137,7 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Slice(_, _, _, l)
         | Expr::Index(_, _, l)
         | Expr::Field(_, _, l)
+        | Expr::Kw(_, _, l)
         | Expr::List(_, l)
         | Expr::Method(_, _, _, l) => *l,
         _ => 0,
@@ -212,6 +215,9 @@ impl Gen {
             }
         }
         for td in &prog.types {
+            if td.defaults.iter().flatten().any(|d| !self.is_const_default(d)) {
+                return Err(format!("line {}: a field default in '{}' must be a constant", td.line, td.name));
+            }
             let tys: Vec<&Ty> = match &td.kind {
                 crate::parser::TypeKind::Struct(f) => f.iter().map(|f| &f.1).collect(),
                 crate::parser::TypeKind::Enum(vs) => vs.iter().flat_map(|v| v.1.iter()).collect(),
@@ -228,6 +234,11 @@ impl Gen {
             for t in f.params.iter().map(|p| &p.1).chain(f.ret.iter()) {
                 self.check_type(t, f.line)?;
             }
+            for (p, d) in f.params.iter().zip(&f.defaults) {
+                if d.as_ref().is_some_and(|d| !self.is_const_default(d)) {
+                    return Err(format!("line {}: the default of '{}' must be a constant (literals, simple arithmetic, lists, enum variants)", f.line, p.0));
+                }
+            }
             if f.name == "print" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
@@ -239,14 +250,20 @@ impl Gen {
             }
             self.sigs.insert(
                 f.name.clone(),
-                Sig { sym: format!("seto_{}", f.name.replace('.', "__")), params: f.params.iter().map(|p| p.1.clone()).collect(), ret: f.ret.clone() },
+                Sig {
+                    sym: format!("seto_{}", f.name.replace('.', "__")),
+                    params: f.params.iter().map(|p| p.1.clone()).collect(),
+                    names: f.params.iter().map(|p| p.0.clone()).collect(),
+                    defaults: f.defaults.clone(),
+                    ret: f.ret.clone(),
+                },
             );
         }
 
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        let main = Func { name: "main".into(), params: vec![], defaults: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
         for f in &prog.funcs {
             text.push_str(&self.function(f)?);
@@ -1071,6 +1088,8 @@ impl Gen {
                     .zip(b.refs)
                     .map(|(p, by_ref)| if *by_ref { Ty::Ref(Box::new(p.clone())) } else { p.clone() })
                     .collect(),
+                names: b.params.iter().map(|_| "_".to_string()).collect(), // positional only
+                defaults: b.params.iter().map(|_| None).collect(),
                 ret: b.ret.clone(),
             })
             .ok_or(format!("line {line}: unknown function '{name}'"))
@@ -1144,13 +1163,11 @@ impl Gen {
     /// Call a function with the given signature. Each argument is moved, borrowed or mutably
     /// borrowed according to its parameter.
     fn call_sig(&mut self, sig: &Sig, name: &str, args: &[&Expr], line: usize) -> R<Option<Ty>> {
-        if args.len() != sig.params.len() {
-            return Err(format!("line {line}: {name} takes {} argument(s), got {}", sig.params.len(), args.len()));
-        }
+        let bound = self.bind_args(name, &sig.names, &sig.defaults, args, line)?;
         // (variable, exclusive) for every argument rooted in a variable, to reject aliasing like
         // f(xs, xs) when one of them may change or move xs.
         let mut uses: Vec<(String, bool)> = Vec::new();
-        for (a, pty) in args.iter().zip(&sig.params) {
+        for (a, pty) in bound.iter().zip(&sig.params) {
             let a: &Expr = a;
             let (kind, inner) = split_ref(pty);
             let exclusive = match kind {
@@ -1180,12 +1197,74 @@ impl Gen {
             self.emit("push rax");
             self.depth += 1;
         }
-        for i in (0..args.len()).rev() {
+        for i in (0..bound.len()).rev() {
             self.emit(&format!("pop {}", ARG_REGS[i]));
             self.depth -= 1;
         }
         self.call(&sig.sym);
         Ok(sig.ret.clone())
+    }
+
+    /// Match call arguments to parameters: positional ones first, then `name=value`, then the
+    /// parameter's default. Defaults are constant expressions lowered at the call site.
+    fn bind_args<'a>(
+        &self,
+        what: &str,
+        names: &[String],
+        defaults: &'a [Option<Expr>],
+        args: &[&'a Expr],
+        line: usize,
+    ) -> R<Vec<&'a Expr>> {
+        let mut slots: Vec<Option<&'a Expr>> = vec![None; names.len()];
+        let mut seen_kw = false;
+        for (i, a) in args.iter().enumerate() {
+            match a {
+                Expr::Kw(n, v, kline) => {
+                    seen_kw = true;
+                    let Some(p) = names.iter().position(|x| x == n).filter(|_| n != "_") else {
+                        return Err(format!("line {kline}: {what}() has no parameter named '{n}'"));
+                    };
+                    if slots[p].is_some() {
+                        return Err(format!("line {kline}: {what}() got more than one value for '{n}'"));
+                    }
+                    slots[p] = Some(&**v);
+                }
+                e => {
+                    if seen_kw {
+                        return Err(format!("line {line}: in a call to {what}(), a positional argument follows a keyword argument"));
+                    }
+                    if i >= names.len() {
+                        return Err(format!("line {line}: {what} takes {} argument(s), got {}", names.len(), args.len()));
+                    }
+                    slots[i] = Some(e);
+                }
+            }
+        }
+        let mut out = Vec::with_capacity(names.len());
+        for (i, s) in slots.into_iter().enumerate() {
+            match (s, defaults.get(i).and_then(|d| d.as_ref())) {
+                (Some(e), _) | (None, Some(e)) => out.push(e),
+                (None, None) => return Err(format!("line {line}: {what}() is missing the argument '{}'", names[i])),
+            }
+        }
+        Ok(out)
+    }
+
+    /// A default must be a constant: literals, arithmetic on them, lists of them, unit variants and
+    /// constructors of constants. It is lowered at every call that omits the argument.
+    fn is_const_default(&self, e: &Expr) -> bool {
+        let is_type = |x: &Expr| matches!(x, Expr::Var(n, _) if self.types.contains_key(n));
+        match e {
+            Expr::Int(_) | Expr::Float(_) | Expr::Bool(_) | Expr::Str(_) => true,
+            Expr::Neg(x, _) | Expr::Compl(x, _) => self.is_const_default(x),
+            Expr::Bin(_, a, b, _) => self.is_const_default(a) && self.is_const_default(b),
+            Expr::List(v, _) => v.iter().all(|x| self.is_const_default(x)),
+            Expr::Field(o, _, _) => is_type(o),
+            Expr::Method(o, _, args, _) => is_type(o) && args.iter().all(|x| self.is_const_default(x)),
+            Expr::Call(n, args, _) => self.types.contains_key(n) && args.iter().all(|x| self.is_const_default(x)),
+            Expr::Kw(_, v, _) => self.is_const_default(v),
+            _ => false,
+        }
     }
 
     /// `x`, `x[i]`, ... must be something that may be changed in place.
@@ -1471,6 +1550,7 @@ impl Gen {
                 }
             }
             Expr::Field(obj, name, line) => self.field_expr(obj, name, *line),
+            Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {
                 self.method(recv, name, args, *line)?.ok_or(format!("line {line}: '{name}' returns nothing"))
             }

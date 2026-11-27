@@ -1,0 +1,4 @@
+# expect: f() got more than one value for 'a'
+def f(a: i64, b: i64):
+    pass
+f(1, a=2, b=3)

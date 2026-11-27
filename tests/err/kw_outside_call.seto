@@ -1,0 +1,4 @@
+# expect: is only allowed inside a call's arguments
+class S(Enum):
+    A: f64
+x = S.A(r=1.0)

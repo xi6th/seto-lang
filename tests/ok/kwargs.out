@@ -1,0 +1,22 @@
+hello ada!
+hi ada!
+hello ada?
+yo grace!
+hello linus.
+3.0
+9.0
+4.0
+4.0
+Box(w=1, h=2, label='box')
+Box(w=1, h=3, label='box')
+Box(w=1, h=2, label='crate')
+Box(w=9, h=9, label='x')
+12
+8
+5
+Box(w=4, h=5, label='box')
+Box(w=4, h=1, label='box')
+t2-1
+t15
+wall red
+sky blue

@@ -1,0 +1,4 @@
+# expect: f() is missing the argument 'b'
+def f(a: i64, b: i64):
+    pass
+f(1)

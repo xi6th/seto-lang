@@ -1,0 +1,4 @@
+# expect: f() has no parameter named 'z'
+def f(a: i64):
+    pass
+f(1, z=2)

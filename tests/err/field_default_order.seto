@@ -1,0 +1,4 @@
+# expect: field 'b' without a default follows one with a default
+class C:
+    a: i64 = 1
+    b: i64
