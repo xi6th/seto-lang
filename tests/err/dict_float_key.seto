@@ -1,0 +1,2 @@
+# expect: dict keys must be integers, bools or strings, not f64
+d: dict[f64, i64] = {}

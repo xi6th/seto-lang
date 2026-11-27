@@ -1,0 +1,3 @@
+# expect: items() is only for loops
+d = {"a": 1}
+x = d.items()

@@ -101,7 +101,7 @@ fn is_std_method(name: &str) -> bool {
         "upper" | "lower" | "capitalize" | "strip" | "lstrip" | "rstrip" | "startswith" | "endswith" | "find"
             | "rfind" | "count" | "replace" | "split" | "splitlines" | "join" | "isdigit" | "isalpha" | "isalnum"
             | "isspace" | "isupper" | "islower" | "ljust" | "rjust" | "zfill" | "sort" | "reverse" | "clear" | "insert"
-            | "remove" | "pop" | "extend" | "index" | "copy"
+            | "remove" | "pop" | "extend" | "index" | "copy" | "keys" | "values" | "get" | "update" | "clone" | "items"
     )
 }
 
@@ -142,7 +142,11 @@ impl Gen {
         let sig = match &rt {
             Ty::Str => match str_method_sig(name, args.len()) {
                 Some(s) => s,
-                None => return Err(format!("line {line}: str has no method '{name}' taking {} argument(s)", args.len())),
+                // a known str method called with the wrong number of arguments
+                None if (0..=2).any(|n| str_method_sig(name, n).is_some()) => {
+                    return Err(format!("line {line}: str has no method '{name}' taking {} argument(s)", args.len()))
+                }
+                None => return Ok(None), // not a str method (clone, ...): the core handles it
             },
             Ty::List(e) => match list_method_sig(e, name, args.len()) {
                 Some(s) => {
@@ -153,6 +157,7 @@ impl Gen {
                 }
                 None => return Ok(None),
             },
+            Ty::Dict(..) => return self.dict_method(recv, &rt, name, args, line),
             _ => return Ok(None),
         };
         let mut all: Vec<&Expr> = vec![recv];
@@ -218,6 +223,7 @@ impl Gen {
                 }
                 Ok(Some(Some(if matches!(name, "sorted" | "reversed") { t } else { e })))
             }
+            "_dict_take" => self.dict_take(args, line).map(Some),
             _ => Ok(None),
         }
     }
@@ -236,6 +242,9 @@ impl Gen {
 
     /// `str * n`, `n * str`, `list * n`, `n * list`. lhs in rax, rhs in rcx.
     pub(super) fn try_std_binop(&mut self, op: Op, lt: &Ty, rt: &Ty) -> Option<Ty> {
+        if let Some(t) = self.try_dict_binop(op, lt, rt) {
+            return Some(t);
+        }
         if op != Op::Mul {
             return None;
         }
@@ -294,6 +303,7 @@ impl Gen {
                 Ty::Float => "rt_write_float",
                 Ty::Bool => "rt_write_bool",
                 Ty::List(_) => "rt_write_list",
+                Ty::Dict(..) => "rt_write_dict",
                 Ty::Named(_) => "rt_write_obj",
                 other => return Err(format!("line {line}: cannot print a {other}")),
             });

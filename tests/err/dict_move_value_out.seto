@@ -1,0 +1,3 @@
+# expect: cannot move a borrowed str value out of its owner
+d = {1: "a"}
+x = d[1]

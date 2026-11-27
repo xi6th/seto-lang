@@ -1,0 +1,3 @@
+# expect: this dict holds i64, cannot store str
+d = {"a": 1}
+d["b"] = "x"

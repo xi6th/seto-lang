@@ -1,0 +1,3 @@
+# expect: 'for a, b in ...' works with enumerate(xs), zip(xs, ys) and d.items() on variables
+for a, b in [1, 2]:
+    pass

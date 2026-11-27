@@ -1,0 +1,2 @@
+# expect: cannot tell the types of an empty dict
+d = {}

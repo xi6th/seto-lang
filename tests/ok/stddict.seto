@@ -1,0 +1,58 @@
+# dict: insertion-ordered hash map (semantics as in Python where they match)
+ages = {"ann": 31, "bob": 25, "cy": 40}
+print(ages)
+print(len(ages))
+print(ages["bob"])
+ages["bob"] = 26
+ages["dee"] = 19
+print(ages)
+print("ann" in ages)
+print("zed" in ages)
+print("zed" not in ages)
+ages["ann"] += 1
+print(ages["ann"])
+for name in ages:
+    print(name, ages[name])
+for name, age in ages.items():
+    print(name + "=" + str(age))
+copy = ages.copy()
+copy["new"] = 1
+print(len(ages), len(copy))
+print(ages == copy)
+print(ages == ages.copy())
+ages.clear()
+print(ages)
+print(len(ages))
+
+counts: dict[str, i64] = {}
+for w in "the cat and the hat and the bat".split():
+    if w in counts:
+        counts[w] += 1
+    else:
+        counts[w] = 1
+print(counts)
+total = 0
+for w in counts:
+    total += counts[w]
+print(total)
+
+nums = {1: "one", 2: "two", 3: "three"}
+print(nums[2])
+print(nums)
+flags = {True: "yes", False: "no"}
+print(flags[1 < 2])
+nested = {"a": [1, 2], "b": [3]}
+nested["a"].append(9)
+print(nested)
+print(nested["b"])
+d2 = {"k": 1, "k": 2}
+print(d2)
+big: dict[i64, i64] = {}
+for i in range(100):
+    big[i] = i * i
+for i in range(0, 100, 2):
+    big.pop(i)
+print(len(big))
+print(big[99])
+print(50 in big)
+print(51 in big)

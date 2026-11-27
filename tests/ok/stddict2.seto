@@ -1,0 +1,89 @@
+# dict where Seto differs from Python on purpose: Option-returning get/pop, keys()/values()
+# return lists, values are owned (and freed with the dict)
+d = {"a": 1, "b": 2, "c": 3}
+print(d.keys())
+print(d.values())
+print(d.get("b"))
+print(d.get("zz"))
+print(d.get("b", 0) + d.get("zz", 100))
+print(d.pop("a"))
+print(d.pop("a"))
+print(d)
+d.update({"b": 20, "x": 7})
+print(d)
+print(d.get("x").unwrap())
+print(d.get("q").unwrap_or(-1))
+
+# heap values: strings and lists are owned by the dict
+names = {1: "ada", 2: "grace"}
+names[3] = "li" + "nus"
+print(names[3].upper())
+print(names.get(2))
+taken = names.pop(1)
+print(taken)
+match names.pop(2):
+    case Some(s):
+        print(s + "!")
+    case None:
+        print("none")
+print(names)
+lists: dict[str, list[i64]] = {}
+lists["x"] = [1, 2]
+lists["y"] = []
+lists["x"].append(3)
+print(lists)
+lists["x"] = [9]
+print(lists["x"])
+c = lists.clone()
+c["x"].append(1)
+print(lists["x"], c["x"])
+
+# nested dicts
+nest: dict[str, dict[str, i64]] = {"outer": {"inner": 1}}
+nest["outer"]["inner"] += 41
+nest["outer"]["more"] = 2
+print(nest)
+print(len(nest["outer"]))
+
+# in functions and classes
+def bump(m: mut[dict[str, i64]], k: ref[str]):
+    m[k] = m.get(k, 0) + 1
+
+def total(m: ref[dict[str, i64]]) -> i64:
+    t = 0
+    for k in m:
+        t += m[k]
+    return t
+
+hits: dict[str, i64] = {}
+for w in ["a", "b", "a", "c", "a"]:
+    bump(hits, w)
+print(hits)
+print(total(hits))
+
+class Registry:
+    def __init__(self):
+        self.items: dict[str, str] = {}
+    def add(self: mut[Registry], k: str, v: str):
+        self.items[k] = v
+    def lookup(self, k: ref[str]) -> str:
+        return self.items.get(k, "?")
+
+r = Registry()
+r.add("k1", "v" + "1")
+print(r.lookup("k1"))
+print(r.lookup("nope"))
+print(r.items)
+
+# the loop walks a copy of the keys: the body may change the dict
+m = {1: 10, 2: 20, 3: 30}
+for k in m:
+    if k == 2:
+        m.pop(k)
+    m[k + 10] = 0
+print(m)
+print(str(m) + "!")
+e: dict[str, i64] = {}
+print(e == {})
+print({"a": 1, "b": 2} == {"b": 2, "a": 1})
+print({"a": 1} == {"a": 2})

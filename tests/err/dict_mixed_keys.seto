@@ -1,0 +1,2 @@
+# expect: dict keys must all be str: found i64
+d = {"a": 1, 2: 3}

@@ -1,0 +1,3 @@
+# expect: dict[str, i64] has no method 'frob'
+d = {"a": 1}
+d.frob()

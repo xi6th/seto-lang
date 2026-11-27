@@ -14,6 +14,7 @@
 //! * Blocks are scopes: owned variables are dropped when their block ends, temporaries at the end of
 //!   the statement, everything left at function exit.
 
+mod dict;
 mod generics;
 mod numeric;
 mod stdlib;
@@ -158,6 +159,7 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Field(_, _, l)
         | Expr::Kw(_, _, l)
         | Expr::List(_, l)
+        | Expr::Dict(_, l)
         | Expr::Method(_, _, _, l) => *l,
         _ => 0,
     }
@@ -866,6 +868,11 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::IndexAssign(obj, idx, val, line) => {
+                if matches!(self.type_of(obj)?, Ty::Dict(..)) {
+                    self.dict_assign(obj, idx, val, *line)?;
+                    self.flush_temps(false);
+                    return Ok(());
+                }
                 if let Ty::Named(tn) = self.type_of(obj)? {
                     let Some(key) = self.find_method(&tn, "__setitem__") else {
                         return Err(format!("line {line}: a {tn} does not support item assignment: define __setitem__"));
@@ -1062,6 +1069,11 @@ impl Gen {
     /// `for v in <list or str>:` The loop borrows the iterable (an rvalue iterable is owned by the
     /// loop), so items of a list are borrowed and the list cannot be changed while it runs.
     fn for_in(&mut self, var: &str, iter: &Expr, body: &[Stmt], line: usize) -> R<()> {
+        if let Ok(Ty::Dict(..)) = self.type_of(iter) {
+            // for k in d: walk a copy of the keys (so the loop body may change the dict)
+            let keys = Expr::Method(Box::new(iter.clone()), "keys".to_string(), vec![], line);
+            return self.for_in(var, &keys, body, line);
+        }
         let id = self.label();
         let before = self.moved.clone();
         self.push_scope(); // holds the hidden iterable slot
@@ -1165,6 +1177,7 @@ impl Gen {
                     Ty::Float => "rt_print_float",
                     Ty::Bool => "rt_print_bool",
                     Ty::List(_) => "rt_print_list",
+                    Ty::Dict(..) => "rt_print_dict",
                     Ty::Named(_) => "rt_print_obj",
                     Ty::Ref(_) | Ty::MutRef(_) | Ty::Param(_) | Ty::App(..) => unreachable!("not a value type"),
                 });
@@ -1267,6 +1280,8 @@ impl Gen {
             ("float" | "f64", Ty::Str) => (Ty::Float, Some("rt_str_to_float")),
             ("len", Ty::Str) => (Ty::INT, Some("rt_str_len")),
             ("len", Ty::List(_)) => (Ty::INT, Some("rt_list_len")),
+            ("len", Ty::Dict(..)) => (Ty::INT, Some("rt_dict_len")),
+            ("str", Ty::Dict(..)) => (Ty::Str, Some("rt_str_from_dict")),
             ("str", Ty::List(_)) => (Ty::Str, Some("rt_str_from_list")),
             ("str", Ty::Named(_)) => (Ty::Str, Some("rt_str_from_obj")),
             ("str", Ty::Int(it)) if it.signed() => (Ty::Str, Some("rt_str_from_int")),
@@ -1740,6 +1755,7 @@ impl Gen {
                     let rty = self.type_of(r)?;
                     let want = match (&rty, membership) {
                         (Ty::List(e), true) => (**e).clone(),
+                        (Ty::Dict(k, _), true) => (**k).clone(),
                         _ => rty,
                     };
                     self.expr_ref_hint(l, Some(&want))?
@@ -1807,6 +1823,7 @@ impl Gen {
                 }
                 Ok((Ty::List(Box::new(elem_ty)), Own::Owned))
             }
+            Expr::Index(obj, idx, line) if matches!(self.type_of(obj), Ok(Ty::Dict(..))) => self.dict_index(obj, idx, *line),
             Expr::Index(obj, idx, line) if matches!(self.type_of(obj)?, Ty::Named(_)) => {
                 let Ty::Named(tn) = self.type_of(obj)? else { unreachable!() };
                 let Some(key) = self.find_method(&tn, "__getitem__") else {
@@ -1838,6 +1855,7 @@ impl Gen {
                     other => Err(format!("line {line}: a {other} cannot be indexed")),
                 }
             }
+            Expr::Dict(items, line) => self.dict_literal(items, hint, *line),
             Expr::Field(obj, name, line) => self.field_expr(obj, name, *line, hint),
             Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {

@@ -598,6 +598,14 @@ impl Gen {
         match t {
             Ty::Named(n) if !self.types.contains_key(n) => Err(format!("line {line}: unknown type '{n}'")),
             Ty::List(e) | Ty::Ref(e) | Ty::MutRef(e) => self.check_type(e, line),
+            Ty::Dict(k, v) => {
+                self.check_type(k, line)?;
+                self.check_type(v, line)?;
+                if !dict::hashable(k) {
+                    return Err(format!("line {line}: dict keys must be integers, bools or strings, not {k}"));
+                }
+                Ok(())
+            }
             _ => Ok(()),
         }
     }

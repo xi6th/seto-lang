@@ -70,6 +70,8 @@ pub enum Ty {
     Str,
     Bool,
     List(Box<Ty>),
+    /// `dict[K, V]`: an insertion-ordered hash map.
+    Dict(Box<Ty>, Box<Ty>),
     /// A class or enum defined by the program (a generic one is `Named("Box[i64]")` once instantiated).
     Named(String),
     /// A generic type parameter such as `T` inside `class Box[T]` or `def first[T]`.
@@ -89,6 +91,7 @@ impl std::fmt::Display for Ty {
             Ty::Str => f.write_str("str"),
             Ty::Bool => f.write_str("bool"),
             Ty::List(e) => write!(f, "list[{e}]"),
+            Ty::Dict(k, v) => write!(f, "dict[{k}, {v}]"),
             Ty::Named(n) | Ty::Param(n) => f.write_str(n),
             Ty::App(n, args) => {
                 write!(f, "{n}[")?;
@@ -111,7 +114,7 @@ impl Ty {
 
     /// Heap values are reference counted; the rest are plain 64-bit words.
     pub fn is_heap(&self) -> bool {
-        matches!(self, Ty::Str | Ty::List(_) | Ty::Named(_))
+        matches!(self, Ty::Str | Ty::List(_) | Ty::Dict(..) | Ty::Named(_))
     }
 
     /// Runtime element tag (must match the Tag enum in rt.cpp).
@@ -124,6 +127,7 @@ impl Ty {
             Ty::Str => 4,
             Ty::List(_) => 5,
             Ty::Named(_) => 6,
+            Ty::Dict(..) => 40,
             Ty::Param(_) | Ty::App(..) => 0,
             Ty::Ref(t) | Ty::MutRef(t) => t.tag(),
         }
@@ -168,6 +172,8 @@ pub enum Expr {
     Bin(Op, Box<Expr>, Box<Expr>, usize),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
     Index(Box<Expr>, Box<Expr>, usize),
+    /// `{key: value, ...}`
+    Dict(Vec<(Expr, Expr)>, usize),
     Field(Box<Expr>, String, usize),
     /// `name=value` inside a call's argument list; not an expression anywhere else.
     Kw(String, Box<Expr>, usize),
@@ -440,6 +446,14 @@ impl Parser {
             Tok::Ident(n) if n == "float" || n == "f64" => Ok(Ty::Float),
             Tok::Ident(n) if n == "str" => Ok(Ty::Str),
             Tok::Ident(n) if n == "bool" => Ok(Ty::Bool),
+            Tok::Ident(n) if n == "dict" => {
+                self.expect(Tok::LBracket, "'[' after 'dict', e.g. dict[str, i64]")?;
+                let key = self.type_name()?;
+                self.expect(Tok::Comma, "',' between the key and value types")?;
+                let value = self.type_name()?;
+                self.expect(Tok::RBracket, "']'")?;
+                Ok(Ty::Dict(Box::new(key), Box::new(value)))
+            }
             Tok::Ident(n) if n == "list" => {
                 self.expect(Tok::LBracket, "'[' after 'list', e.g. list[int]")?;
                 let elem = self.type_name()?;
@@ -1304,6 +1318,26 @@ impl Parser {
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::True => Ok(Expr::Bool(true)),
             Tok::False => Ok(Expr::Bool(false)),
+            Tok::LBrace => {
+                let mut items = Vec::new();
+                if *self.peek() != Tok::RBrace {
+                    loop {
+                        let key = self.expr()?;
+                        self.expect(Tok::Colon, "':' between a key and its value")?;
+                        items.push((key, self.expr()?));
+                        if *self.peek() == Tok::Comma {
+                            self.next();
+                            if *self.peek() == Tok::RBrace {
+                                break; // a trailing comma
+                            }
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                self.expect(Tok::RBrace, "'}'")?;
+                Ok(Expr::Dict(items, t.line))
+            }
             Tok::LBracket => {
                 let mut elems = Vec::new();
                 if *self.peek() != Tok::RBracket {

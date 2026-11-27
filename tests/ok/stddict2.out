@@ -1,0 +1,31 @@
+['a', 'b', 'c']
+[1, 2, 3]
+Option[i64].Some(2)
+Option[i64].Nothing
+102
+Option[i64].Some(1)
+Option[i64].Nothing
+{'b': 2, 'c': 3}
+{'b': 20, 'c': 3, 'x': 7}
+7
+-1
+LINUS
+Option[str].Some('grace')
+Option[str].Some('ada')
+grace!
+{3: 'linus'}
+{'x': [1, 2, 3], 'y': []}
+[9]
+[9] [9, 1]
+{'outer': {'inner': 42, 'more': 2}}
+2
+{'a': 3, 'b': 1, 'c': 1}
+5
+v1
+?
+{'k1': 'v1'}
+{1: 10, 3: 30, 11: 0, 12: 0, 13: 0}
+{1: 10, 3: 30, 11: 0, 12: 0, 13: 0}!
+true
+true
+false

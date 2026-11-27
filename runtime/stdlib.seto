@@ -46,3 +46,23 @@ def min[T](a: T, b: T) -> T:
     if b < a:
         return b
     return a
+
+# dict methods that return an Option or touch several entries (d.get(k), d.pop(k), d.update(e))
+def _dict_get[K, V](d: ref[dict[K, V]], k: ref[K]) -> Option[V]:
+    if k in d:
+        return Some(d[k].clone())
+    return None
+
+def _dict_get_or[K, V](d: ref[dict[K, V]], k: ref[K], default: V) -> V:
+    if k in d:
+        return d[k].clone()
+    return default
+
+def _dict_pop[K, V](d: mut[dict[K, V]], k: ref[K]) -> Option[V]:
+    if k in d:
+        return Some(_dict_take(d, k))
+    return None
+
+def _dict_update[K, V](d: mut[dict[K, V]], other: ref[dict[K, V]]):
+    for k in other:
+        d[k] = other[k].clone()
