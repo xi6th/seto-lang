@@ -1,0 +1,2 @@
+# expect: str has no method 'frobnicate'
+print("a".frobnicate())

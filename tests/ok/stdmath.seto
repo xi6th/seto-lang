@@ -1,0 +1,86 @@
+# Math, parsing, files, process helpers
+print(sqrt(16.0))
+print(sqrt(2.0))
+print(floor(2.7))
+print(floor(-2.1))
+print(ceil(2.1))
+print(round(2.5))
+print(round(-2.5))
+print(round(2.4))
+print(trunc(-2.7))
+print(pow(2.0, 10.0))
+print(2.0 ** 0.5)
+print(PI)
+print(E)
+print(sin(0.0))
+print(cos(0.0))
+print(exp(0.0))
+print(log(1.0))
+print(log2(8.0))
+print(atan2(1.0, 1.0))
+print(hypot(3.0, 4.0))
+print(gcd(12, 18))
+print(gcd(-4, 6))
+print(max(3, 9))
+print(min(3, 9))
+print(max(2.5, 1.5))
+print(min(-1, -5))
+print(i64(floor(7.9)))
+print(2 ** 62)
+x: u8 = 2
+print(x ** 7)
+print(7 ** 2)
+print(abs(-3.5))
+print(sqrt(-1.0))
+
+def show(r: Result[i64, str]) -> str:
+    match move(r):
+        case Ok(v):
+            return "ok " + str(v)
+        case Err(e):
+            return e
+
+print(show(parse_int("42")))
+print(show(parse_int("  -7 ")))
+print(show(parse_int("4x")))
+print(show(parse_int("")))
+print(show(parse_int("99999999999999999999")))
+match parse_float("2.5e1"):
+    case Ok(f):
+        print(f)
+    case Err(e):
+        print(e)
+match parse_float("abc"):
+    case Ok(f):
+        print(f)
+    case Err(e):
+        print(e)
+
+path = "/tmp/seto_stdlib_test_file.txt"
+print(write_file(path, "line one\nline two\n"))
+match read_file(path):
+    case Ok(text):
+        print(len(text))
+        print(text.splitlines())
+    case Err(e):
+        print(e)
+match read_file("/tmp/seto_no_such_dir/none.txt"):
+    case Ok(_):
+        print("?")
+    case Err(e):
+        print(e.startswith("cannot open"))
+print(len(args()))
+print(env_var("SETO_SURELY_UNSET_VARIABLE"))
+print(time_ms() > 1000000)
+rand_seed(42)
+first = [rand_int(1, 6), rand_int(1, 6), rand_int(1, 6)]
+rand_seed(42)
+second = [rand_int(1, 6), rand_int(1, 6), rand_int(1, 6)]
+print(first == second)
+ok = True
+for i in range(200):
+    d = rand_int(1, 6)
+    if d < 1 or d > 6:
+        ok = False
+print(ok)
+print(rand_int(5, 5))

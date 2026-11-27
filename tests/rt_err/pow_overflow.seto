@@ -1,0 +1,2 @@
+# expect: integer overflow
+print(2 ** 64)

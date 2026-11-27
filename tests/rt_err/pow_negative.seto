@@ -1,0 +1,4 @@
+# expect: integer ** a negative exponent
+n = 2
+e = -1
+print(n ** e)

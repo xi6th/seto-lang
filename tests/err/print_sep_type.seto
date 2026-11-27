@@ -1,0 +1,2 @@
+# expect: sep and end must be strings, found i64
+print("a", "b", sep=1)

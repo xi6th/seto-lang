@@ -137,6 +137,7 @@ pub enum Op {
     Mul,
     Div, // written //
     TrueDiv, // written /
+    Pow,
     BitAnd,
     BitOr,
     BitXor,
@@ -778,6 +779,43 @@ impl Parser {
         Ok(Stmt::If(cond, then, els, line))
     }
 
+    /// `for i, x in enumerate(xs)`, `for a, b in zip(xs, ys)` and `for k, v in d.items()` become
+    /// ordinary loops over an index (or the keys) that copy the items into the loop variables.
+    fn unpack_loop(a: String, b: String, iter: Expr, body: Vec<Stmt>, line: usize) -> R<Stmt> {
+        fn place(e: &Expr) -> bool {
+            matches!(e, Expr::Var(..)) || matches!(e, Expr::Field(o, _, _) if place(o))
+        }
+        let bx = |e: Expr| Box::new(e);
+        let var = |n: &str| Expr::Var(n.to_string(), line);
+        let item = |seq: &Expr, idx: Expr| Expr::Method(bx(Expr::Index(bx(seq.clone()), bx(idx), line)), "clone".into(), vec![], line);
+        let with = |first: Vec<Stmt>| first.into_iter().chain(body.clone()).collect::<Vec<_>>();
+        match &iter {
+            Expr::Call(n, args, _) if n == "enumerate" && args.len() == 1 && place(&args[0]) => {
+                let xs = &args[0];
+                let len = Expr::Call("len".into(), vec![xs.clone()], line);
+                let take = Stmt::Assign(b, item(xs, var(&a)), line);
+                Ok(Stmt::ForRange(a, Expr::Int(0), len, 1, with(vec![take]), line))
+            }
+            Expr::Call(n, args, _) if n == "zip" && args.len() == 2 && place(&args[0]) && place(&args[1]) => {
+                let hidden = format!("$zip{line}");
+                let la = Expr::Call("len".into(), vec![args[0].clone()], line);
+                let lb = Expr::Call("len".into(), vec![args[1].clone()], line);
+                let stop = Expr::Call("min".into(), vec![la, lb], line);
+                let first = Stmt::Assign(a, item(&args[0], var(&hidden)), line);
+                let second = Stmt::Assign(b, item(&args[1], var(&hidden)), line);
+                Ok(Stmt::ForRange(hidden, Expr::Int(0), stop, 1, with(vec![first, second]), line))
+            }
+            Expr::Method(d, m, args, _) if m == "items" && args.is_empty() && place(d) => {
+                let keys = Expr::Method(d.clone(), "keys".into(), vec![], line);
+                let take = Stmt::Assign(b, item(d, var(&a)), line);
+                Ok(Stmt::ForIn(a, keys, with(vec![take]), line))
+            }
+            _ => Err(format!(
+                "line {line}: 'for a, b in ...' works with enumerate(xs), zip(xs, ys) and d.items() on variables"
+            )),
+        }
+    }
+
     /// `match` is only a keyword when it starts `match subject:` followed by an indented `case`.
     fn looks_like_match(&self) -> bool {
         let mut i = self.pos + 1;
@@ -902,6 +940,17 @@ impl Parser {
             Tok::Ident(n) => n,
             t => return Err(format!("line {line}: expected a loop variable after 'for', found {t:?}")),
         };
+        if *self.peek() == Tok::Comma {
+            self.next();
+            let var2 = match self.next().tok {
+                Tok::Ident(n) => n,
+                t => return Err(format!("line {line}: expected a second loop variable, found {t:?}")),
+            };
+            self.expect(Tok::In, "'in'")?;
+            let iter = self.expr()?;
+            let body = self.block()?;
+            return Self::unpack_loop(var, var2, iter, body, line);
+        }
         self.expect(Tok::In, "'in'")?;
         if !(matches!(self.peek(), Tok::Ident(n) if n == "range") && *self.peek_at(1) == Tok::LParen) {
             let iter = self.expr()?;
@@ -1174,7 +1223,14 @@ impl Parser {
             let e = self.unary()?;
             return Ok(Expr::Compl(Box::new(e), line));
         }
-        self.postfix()
+        let base = self.postfix()?;
+        if *self.peek() == Tok::DStar {
+            let line = self.line();
+            self.next();
+            let exp = self.unary()?; // right associative: 2 ** 3 ** 2 == 2 ** 9
+            return Ok(Expr::Bin(Op::Pow, Box::new(base), Box::new(exp), line));
+        }
+        Ok(base)
     }
 
     /// primary ( '[' index ']' | '[' [expr] ':' [expr] ']' | '.' name '(' args ')' )*

@@ -1,0 +1,2 @@
+# expect: split: the separator is empty
+print("abc".split(""))

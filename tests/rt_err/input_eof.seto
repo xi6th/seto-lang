@@ -1,0 +1,2 @@
+# expect: panic: input: end of input
+print(input())

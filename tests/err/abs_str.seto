@@ -1,0 +1,2 @@
+# expect: abs needs a number, found str
+print(abs("a"))
