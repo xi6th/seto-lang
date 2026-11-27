@@ -1,0 +1,6 @@
+# expect: a generic class cannot inherit yet
+class Base:
+    x: i64
+class G[T](Base):
+    y: T
+g = G[i64](1, 2)

@@ -1,0 +1,4 @@
+# expect: Box takes 1 type argument(s), got 2
+class Box[T]:
+    v: T
+b = Box[i64, str](1)

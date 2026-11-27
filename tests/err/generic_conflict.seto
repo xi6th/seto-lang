@@ -1,0 +1,4 @@
+# expect: conflicting types for T: i64 and f64
+def pick[T](a: T, b: T) -> T:
+    return a
+x = pick(1, 2.5)

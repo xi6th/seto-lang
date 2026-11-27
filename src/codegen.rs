@@ -14,6 +14,7 @@
 //! * Blocks are scopes: owned variables are dropped when their block ends, temporaries at the end of
 //!   the statement, everything left at function exit.
 
+mod generics;
 mod numeric;
 mod types;
 
@@ -108,6 +109,10 @@ pub struct Gen {
     vt_layout: HashMap<String, Vec<String>>, // virtual methods of each class, by slot (parent's first)
     has_children: HashSet<String>,     // classes that some other class inherits from
     topo: Vec<String>,                 // classes with parents before children
+    generic_types: HashMap<String, TypeDef>,   // templates: class Box[T], enum Option[T]
+    generic_funcs: HashMap<String, Func>,      // templates: def first[T](...)
+    generic_methods: HashMap<String, Vec<Func>>, // the methods of each generic class
+    pending: Vec<Func>,                // instantiated functions still to compile
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
@@ -205,6 +210,10 @@ impl Gen {
             vt_layout: HashMap::new(),
             has_children: HashSet::new(),
             topo: Vec::new(),
+            generic_types: HashMap::new(),
+            generic_funcs: HashMap::new(),
+            generic_methods: HashMap::new(),
+            pending: Vec::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None },
             labels: 0,
             depth: 0,
@@ -219,63 +228,88 @@ impl Gen {
     }
 
     pub fn compile(mut self, prog: &Program) -> R<String> {
-        // Pass 1a: register the classes and enums.
+        // Pass 1a: register the classes and enums. Generic ones are templates, set aside until used.
+        let mut concrete: Vec<TypeDef> = Vec::new();
         for td in &prog.types {
             let reserved = ["print", "list", "str", "bool", "float", "ref", "mut", "tuple", "Enum", "None"];
             if reserved.contains(&td.name.as_str()) || is_conversion(&td.name) || BUILTINS.iter().any(|b| b.name == td.name) {
                 return Err(format!("line {}: '{}' is a built-in name and cannot be used for a class", td.line, td.name));
             }
-            if self.types.insert(td.name.clone(), td.clone()).is_some() {
+            if self.types.contains_key(&td.name) || self.generic_types.contains_key(&td.name) {
                 return Err(format!("line {}: '{}' is already defined", td.line, td.name));
             }
+            if td.generics.is_empty() {
+                self.types.insert(td.name.clone(), td.clone());
+                concrete.push(td.clone());
+            } else {
+                self.generic_types.insert(td.name.clone(), td.clone());
+            }
         }
-        self.check_hierarchy(&prog.types)?;
-        for td in &prog.types {
+        let mut plain: Vec<Func> = Vec::new();
+        for f in &prog.funcs {
+            if f.generics.is_empty() {
+                plain.push(f.clone());
+            } else if let Some((owner, _)) = f.name.split_once('.') {
+                self.generic_methods.entry(owner.to_string()).or_default().push(f.clone());
+            } else if self.generic_funcs.insert(f.name.clone(), f.clone()).is_some() {
+                return Err(format!("line {}: function '{}' is already defined", f.line, f.name));
+            }
+        }
+        // Applications such as Box[i64] in field types become instances.
+        for td in &concrete {
+            let kind = match &td.kind {
+                crate::parser::TypeKind::Struct(f) => {
+                    let mut out = Vec::new();
+                    for (n, t) in f {
+                        out.push((n.clone(), self.resolve_ty(t, td.line)?));
+                    }
+                    crate::parser::TypeKind::Struct(out)
+                }
+                crate::parser::TypeKind::Enum(vs) => {
+                    let mut out = Vec::new();
+                    for (n, ts) in vs {
+                        let mut payload = Vec::new();
+                        for t in ts {
+                            payload.push(self.resolve_ty(t, td.line)?);
+                        }
+                        out.push((n.clone(), payload));
+                    }
+                    crate::parser::TypeKind::Enum(out)
+                }
+            };
+            self.types.get_mut(&td.name).unwrap().kind = kind;
+        }
+        self.check_hierarchy(&concrete)?;
+        for td in &concrete {
             if td.defaults.iter().flatten().any(|d| !self.is_const_default(d)) {
                 return Err(format!("line {}: a field default in '{}' must be a constant", td.line, td.name));
             }
-            let tys: Vec<&Ty> = match &td.kind {
-                crate::parser::TypeKind::Struct(f) => f.iter().map(|f| &f.1).collect(),
-                crate::parser::TypeKind::Enum(vs) => vs.iter().flat_map(|v| v.1.iter()).collect(),
+            let tys: Vec<Ty> = match &self.types[&td.name].kind {
+                crate::parser::TypeKind::Struct(f) => f.iter().map(|f| f.1.clone()).collect(),
+                crate::parser::TypeKind::Enum(vs) => vs.iter().flat_map(|v| v.1.iter().cloned()).collect(),
             };
-            for t in tys {
+            for t in &tys {
                 self.check_type(t, td.line)?;
             }
         }
         // Pass 1b: collect signatures so functions can be called before they are defined.
-        let funcs: Vec<Func> = prog.funcs.iter().map(types::normalize_special).collect();
+        let mut funcs: Vec<Func> = plain.iter().map(types::normalize_special).collect();
+        for f in funcs.iter_mut() {
+            for p in f.params.iter_mut() {
+                p.1 = self.resolve_ty(&p.1, f.line)?;
+            }
+            if let Some(r) = f.ret.take() {
+                f.ret = Some(self.resolve_ty(&r, f.line)?);
+            }
+        }
         for f in &funcs {
-            if self.types.contains_key(&f.name) {
+            if self.types.contains_key(&f.name) || self.generic_types.contains_key(&f.name) {
                 return Err(format!("line {}: '{}' is already a class", f.line, f.name));
-            }
-            for t in f.params.iter().map(|p| &p.1).chain(f.ret.iter()) {
-                self.check_type(t, f.line)?;
-            }
-            for (p, d) in f.params.iter().zip(&f.defaults) {
-                if d.as_ref().is_some_and(|d| !self.is_const_default(d)) {
-                    return Err(format!("line {}: the default of '{}' must be a constant (literals, simple arithmetic, lists, enum variants)", f.line, p.0));
-                }
             }
             if f.name == "print" || f.name == "isinstance" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
-            if self.sigs.contains_key(&f.name) {
-                return Err(format!("line {}: function '{}' is already defined", f.line, f.name));
-            }
-            if f.params.len() > ARG_REGS.len() {
-                return Err(format!("line {}: '{}' has more than {} parameters", f.line, f.name, ARG_REGS.len()));
-            }
-            self.sigs.insert(
-                f.name.clone(),
-                Sig {
-                    sym: format!("seto_{}", f.name.replace('.', "__")),
-                    params: f.params.iter().map(|p| p.1.clone()).collect(),
-                    names: f.params.iter().map(|p| p.0.clone()).collect(),
-                    defaults: f.defaults.clone(),
-                    ret: f.ret.clone(),
-                    vslot: None,
-                },
-            );
+            self.register_sig(f)?;
         }
 
         self.register_methods(&funcs)?;
@@ -285,10 +319,13 @@ impl Gen {
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], defaults: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
         text.push_str(&self.emit_function("main", &main, true)?);
         for f in &funcs {
             text.push_str(&self.function(f)?);
+        }
+        while let Some(f) = self.pending.pop() {
+            text.push_str(&self.function(&f)?);
         }
 
         // Top-level variables are dropped in reverse order of declaration, like locals.
@@ -798,6 +835,7 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::AnnAssign(name, ty, e, line) => {
+                let ty = &self.resolve_ty(ty, *line)?;
                 self.check_type(ty, *line)?;
                 let got = self.expr_hint(e, Some(ty))?;
                 if !self.compatible(&got, ty) {
@@ -839,6 +877,7 @@ impl Gen {
                 self.flush_temps(false);
             }
             Stmt::FieldInit(name, ty, val, line) => {
+                let ty = &self.resolve_ty(ty, *line)?;
                 self.check_type(ty, *line)?;
                 let this = Expr::Var("self".to_string(), *line);
                 self.field_assign(&this, name, val, *line)?;
@@ -1103,11 +1142,11 @@ impl Gen {
                     Ty::Bool => "rt_print_bool",
                     Ty::List(_) => "rt_print_list",
                     Ty::Named(_) => "rt_print_obj",
-                    Ty::Ref(_) | Ty::MutRef(_) => unreachable!("references are not value types"),
+                    Ty::Ref(_) | Ty::MutRef(_) | Ty::Param(_) | Ty::App(..) => unreachable!("not a value type"),
                 });
                 return Ok(());
             }
-            if let Some(t) = self.call_named(name, args, *line)? {
+            if let Some(t) = self.call_named(name, args, *line, None)? {
                 if t.is_heap() {
                     self.drop_rax(); // a result nobody uses is dropped right away
                 }
@@ -1115,7 +1154,7 @@ impl Gen {
             return Ok(());
         }
         if let Expr::Method(recv, name, args, line) = e {
-            if let Some((t, _)) = self.method(recv, name, args, *line)? {
+            if let Some((t, _)) = self.method(recv, name, args, *line, None)? {
                 if t.is_heap() {
                     self.drop_rax();
                 }
@@ -1215,7 +1254,7 @@ impl Gen {
         Ok(out)
     }
 
-    fn call_named(&mut self, name: &str, args: &[Expr], line: usize) -> R<Option<Ty>> {
+    fn call_named(&mut self, name: &str, args: &[Expr], line: usize, hint: Option<&Ty>) -> R<Option<Ty>> {
         if is_conversion(name) {
             return self.convert(name, args, line).map(Some);
         }
@@ -1232,9 +1271,29 @@ impl Gen {
                 _ => return Err(format!("line {line}: a {ot} can never be a {tn}")),
             }
             self.emit("mov rdi, rax");
-            self.emit(&format!("lea rsi, [rip + .LD_{tn}]"));
+            self.emit(&format!("lea rsi, [rip + .LD_{}]", generics::mangle(tn)));
             self.call("rt_isinstance");
             return Ok(Some(Ty::Bool));
+        }
+        // Generic function: first(xs) or first[i64](xs)
+        {
+            let refs: Vec<&Expr> = args.iter().collect();
+            if let Some(inst) = self.generic_call(name, &refs, hint, line)? {
+                let sig = self.sigs[&inst].clone();
+                return self.call_sig(&sig, &inst, &refs, line);
+            }
+        }
+        // Generic class: Box(5) or Box[i64](5)
+        if let Some(t) = self.generic_construct(name, args, hint, line)? {
+            return Ok(Some(t));
+        }
+        if name.contains('[') {
+            if let Some(Ty::App(base, targs)) = generics::parse_ty(name, &HashSet::new()) {
+                if self.generic_types.contains_key(&base) {
+                    let inst = self.instantiate_type(&base, &targs, line)?;
+                    return self.construct_struct(&inst, args, line).map(Some);
+                }
+            }
         }
         if self.is_type_name(name) {
             let tn = self.type_name_of(name);
@@ -1383,7 +1442,7 @@ impl Gen {
     }
 
     /// Method call on a value. Returns the result type, or None for methods that return nothing.
-    fn method(&mut self, recv: &Expr, name: &str, args: &[Expr], line: usize) -> R<Option<(Ty, Own)>> {
+    fn method(&mut self, recv: &Expr, name: &str, args: &[Expr], line: usize, hint: Option<&Ty>) -> R<Option<(Ty, Own)>> {
         let want_args = |n: usize| -> R<()> {
             if args.len() != n {
                 return Err(format!("line {line}: .{name}() takes {n} argument(s), got {}", args.len()));
@@ -1413,22 +1472,27 @@ impl Gen {
                 }));
             }
         }
-        // Type-qualified: Point.origin(), Shape.Circle(2.0)
-        if let Expr::Var(tn, _) = recv {
-            if self.is_type_name(tn) {
-                let tn = &self.type_name_of(tn);
-                if let Some(key) = self.find_method(tn, name) {
-                    let sig = self.sigs[&key].clone();
-                    let refs: Vec<&Expr> = args.iter().collect();
-                    let t = self.call_sig(&sig, &key, &refs, line)?;
-                    return Ok(t.map(|t| {
-                        let own = if t.is_heap() { Own::Owned } else { Own::Value };
-                        (t, own)
-                    }));
-                }
-                let t = self.construct_variant(tn, name, Some(args), line)?;
-                return Ok(Some((t, Own::Owned)));
+        // Type-qualified: Point.origin(), Shape.Circle(2.0), Option.Some(5), Box[i64].make()
+        let head = match recv {
+            Expr::Var(tn, _) => match self.generic_type_head(tn, name, Some(args), hint, line)? {
+                Some(inst) => Some(inst),
+                None if self.is_type_name(tn) => Some(self.type_name_of(tn)),
+                None => None,
+            },
+            _ => None,
+        };
+        if let Some(tn) = &head {
+            if let Some(key) = self.find_method(tn, name) {
+                let sig = self.sigs[&key].clone();
+                let refs: Vec<&Expr> = args.iter().collect();
+                let t = self.call_sig(&sig, &key, &refs, line)?;
+                return Ok(t.map(|t| {
+                    let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                    (t, own)
+                }));
             }
+            let t = self.construct_variant(tn, name, Some(args), line)?;
+            return Ok(Some((t, Own::Owned)));
         }
         // A method of a class or enum defined in the program.
         if name != "clone" {
@@ -1689,16 +1753,16 @@ impl Gen {
                     other => Err(format!("line {line}: a {other} cannot be indexed")),
                 }
             }
-            Expr::Field(obj, name, line) => self.field_expr(obj, name, *line),
+            Expr::Field(obj, name, line) => self.field_expr(obj, name, *line, hint),
             Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {
-                self.method(recv, name, args, *line)?.ok_or(format!("line {line}: '{name}' returns nothing"))
+                self.method(recv, name, args, *line, hint)?.ok_or(format!("line {line}: '{name}' returns nothing"))
             }
             Expr::Call(name, args, line) => {
                 if name == "print" {
                     return Err(format!("line {line}: print returns nothing and cannot be used in an expression"));
                 }
-                let t = self.call_named(name, args, *line)?.ok_or(format!("line {line}: '{name}' returns nothing"))?;
+                let t = self.call_named(name, args, *line, hint)?.ok_or(format!("line {line}: '{name}' returns nothing"))?;
                 Ok(fresh(t))
             }
         }

@@ -1,0 +1,5 @@
+# expect: cannot infer the type parameter T of Maybe
+class Maybe[T](Enum):
+    Just: T
+    Nothing: None
+x = Maybe.Nothing

@@ -70,8 +70,12 @@ pub enum Ty {
     Str,
     Bool,
     List(Box<Ty>),
-    /// A class or enum defined by the program.
+    /// A class or enum defined by the program (a generic one is `Named("Box[i64]")` once instantiated).
     Named(String),
+    /// A generic type parameter such as `T` inside `class Box[T]` or `def first[T]`.
+    Param(String),
+    /// A generic type applied to arguments, `Box[i64]`; the compiler turns it into a `Named`.
+    App(String, Vec<Ty>),
     /// `ref[T]` / `mut[T]`: a borrowed parameter. Only valid as a function parameter type.
     Ref(Box<Ty>),
     MutRef(Box<Ty>),
@@ -85,7 +89,17 @@ impl std::fmt::Display for Ty {
             Ty::Str => f.write_str("str"),
             Ty::Bool => f.write_str("bool"),
             Ty::List(e) => write!(f, "list[{e}]"),
-            Ty::Named(n) => f.write_str(n),
+            Ty::Named(n) | Ty::Param(n) => f.write_str(n),
+            Ty::App(n, args) => {
+                write!(f, "{n}[")?;
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str(", ")?;
+                    }
+                    write!(f, "{a}")?;
+                }
+                f.write_str("]")
+            }
             Ty::Ref(e) => write!(f, "ref[{e}]"),
             Ty::MutRef(e) => write!(f, "mut[{e}]"),
         }
@@ -110,6 +124,7 @@ impl Ty {
             Ty::Str => 4,
             Ty::List(_) => 5,
             Ty::Named(_) => 6,
+            Ty::Param(_) | Ty::App(..) => 0,
             Ty::Ref(t) | Ty::MutRef(t) => t.tag(),
         }
     }
@@ -213,6 +228,10 @@ pub enum TypeKind {
 pub struct TypeDef {
     pub name: String,
     pub kind: TypeKind,
+    /// Type parameters of `class Box[T]`.
+    pub generics: Vec<String>,
+    /// For an instance of a generic class: the generic's name and the type arguments.
+    pub origin: Option<(String, Vec<Ty>)>,
     /// The base class of `class Dog(Animal)`.
     pub parent: Option<String>,
     /// Default of each field of a class (same length as its fields; empty for an enum).
@@ -226,6 +245,8 @@ pub struct Func {
     pub params: Vec<(String, Ty)>,
     /// Default value of each parameter, if it has one (same length as `params`).
     pub defaults: Vec<Option<Expr>>,
+    /// Type parameters of `def first[T](...)` (a method of a generic class carries the class's).
+    pub generics: Vec<String>,
     /// Decorators: "staticmethod", "classmethod", "property", "setter:NAME".
     pub decorators: Vec<String>,
     pub ret: Option<Ty>,
@@ -243,6 +264,10 @@ pub struct Program {
 pub struct Parser {
     toks: Vec<Token>,
     pos: usize,
+    /// Names declared generic (`class Box[T]`, `def first[T]`): `Box[i64](...)` is a type application.
+    generic_names: std::collections::HashSet<String>,
+    /// The type parameters in scope while parsing a generic definition.
+    tparams: Vec<String>,
 }
 
 type R<T> = Result<T, String>;
@@ -275,8 +300,46 @@ fn const_int(e: &Expr) -> Option<i64> {
 }
 
 impl Parser {
-    pub fn new(toks: Vec<Token>) -> Self {
-        Parser { toks, pos: 0 }
+    /// `known` are generic names declared elsewhere (the prelude's Option and Result).
+    pub fn new(toks: Vec<Token>, known: &[&str]) -> Self {
+        let mut generic_names: std::collections::HashSet<String> = known.iter().map(|s| s.to_string()).collect();
+        for w in toks.windows(3) {
+            if let (Tok::Class | Tok::Def, Tok::Ident(n), Tok::LBracket) = (&w[0].tok, &w[1].tok, &w[2].tok) {
+                generic_names.insert(n.clone());
+            }
+        }
+        Parser { toks, pos: 0, generic_names, tparams: Vec::new() }
+    }
+
+    /// `[T, U]` after a class or function name; the names stay in scope until `pop_tparams`.
+    fn generic_params(&mut self) -> R<Vec<String>> {
+        let mut names = Vec::new();
+        if *self.peek() == Tok::LBracket {
+            let line = self.line();
+            self.next();
+            loop {
+                match self.next().tok {
+                    Tok::Ident(n) => names.push(n),
+                    t => return Err(format!("line {line}: expected a type parameter name, found {t:?}")),
+                }
+                if *self.peek() == Tok::Colon {
+                    return Err(format!("line {line}: bounds on type parameters (T: Trait) need traits, which are not supported yet"));
+                }
+                if *self.peek() == Tok::Comma {
+                    self.next();
+                } else {
+                    break;
+                }
+            }
+            self.expect(Tok::RBracket, "']'")?;
+        }
+        self.tparams.extend(names.iter().cloned());
+        Ok(names)
+    }
+
+    fn pop_tparams(&mut self, n: usize) {
+        let keep = self.tparams.len() - n;
+        self.tparams.truncate(keep);
     }
 
     fn peek(&self) -> &Tok {
@@ -349,6 +412,17 @@ impl Parser {
                 "line {}: ref[...] and mut[...] are only for parameters (a borrow cannot be stored or returned)",
                 t.line
             )),
+            Tok::Ident(n) if self.tparams.contains(n) => Ok(Ty::Param(n.clone())),
+            Tok::Ident(n) if *self.peek() == Tok::LBracket => {
+                self.next();
+                let mut args = vec![self.type_name()?];
+                while *self.peek() == Tok::Comma {
+                    self.next();
+                    args.push(self.type_name()?);
+                }
+                self.expect(Tok::RBracket, "']'")?;
+                Ok(Ty::App(n.clone(), args))
+            }
             Tok::Ident(n) => Ok(Ty::Named(n.clone())),
             other => Err(format!("line {}: expected a type, found {other:?}", t.line)),
         }
@@ -376,6 +450,8 @@ impl Parser {
             t => return Err(format!("line {line}: expected function name, found {t:?}")),
         };
         let is_classmethod = decos.iter().any(|d| d == "classmethod");
+        let own_generics = self.generic_params()?;
+        let generics = if owner.is_some() { self.tparams.clone() } else { own_generics.clone() };
         let name = match (owner, decos.iter().find_map(|d| d.strip_prefix("setter:"))) {
             (Some(o), Some(prop)) if prop == name => format!("{o}.{name}__set"),
             (Some(_), Some(prop)) => return Err(format!("line {line}: @{prop}.setter must decorate a method named '{prop}'")),
@@ -443,7 +519,8 @@ impl Parser {
             None
         };
         let body = self.block()?;
-        Ok(Func { name, params, defaults, decorators: decos, ret, body, line })
+        self.pop_tparams(own_generics.len());
+        Ok(Func { name, params, defaults, generics, decorators: decos, ret, body, line })
     }
 
     /// `@name` lines before a def or class. Known: dataclass, staticmethod, classmethod, property,
@@ -483,6 +560,7 @@ impl Parser {
             Tok::Ident(n) => n,
             t => return Err(format!("line {line}: expected a class name, found {t:?}")),
         };
+        let generics = self.generic_params()?;
         let mut is_enum = false;
         let mut parent = None;
         if *self.peek() == Tok::LParen {
@@ -555,11 +633,12 @@ impl Parser {
             }
         }
         self.expect(Tok::Dedent, "end of class")?;
+        self.pop_tparams(generics.len());
         if is_enum && variants.is_empty() {
             return Err(format!("line {line}: enum '{name}' needs at least one variant"));
         }
         let kind = if is_enum { TypeKind::Enum(variants) } else { TypeKind::Struct(fields) };
-        Ok(TypeDef { name, kind, parent, defaults: field_defaults, line })
+        Ok(TypeDef { name, kind, generics, origin: None, parent, defaults: field_defaults, line })
     }
 
     /// The type after `Variant:` in an enum: None, one type, or tuple[a, b, ...].
@@ -1108,6 +1187,19 @@ impl Parser {
                 Ok(e)
             }
             Tok::Ident(name) => {
+                // `Box[i64](5)`, `Option[i64].Nothing`: a generic applied to types, spelled as one name.
+                let name = if *self.peek() == Tok::LBracket && self.generic_names.contains(&name) {
+                    self.next();
+                    let mut args = vec![self.type_name()?];
+                    while *self.peek() == Tok::Comma {
+                        self.next();
+                        args.push(self.type_name()?);
+                    }
+                    self.expect(Tok::RBracket, "']'")?;
+                    Ty::App(name, args).to_string()
+                } else {
+                    name
+                };
                 if *self.peek() == Tok::LParen {
                     let args = self.call_args()?;
                     Ok(Expr::Call(name, args, t.line))

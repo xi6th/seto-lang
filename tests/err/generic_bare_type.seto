@@ -1,0 +1,4 @@
+# expect: 'Box' is generic and needs type arguments
+class Box[T]:
+    v: T
+x: Box = Box(1)

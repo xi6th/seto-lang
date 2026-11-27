@@ -15,7 +15,7 @@ fn usage() -> ! {
 
 fn compile(src: &str, checked: bool) -> Result<String, String> {
     let toks = lexer::lex(src)?;
-    let prog = parser::Parser::new(toks).program()?;
+    let prog = parser::Parser::new(toks, &[]).program()?;
     codegen::Gen::new(checked).compile(&prog)
 }
 

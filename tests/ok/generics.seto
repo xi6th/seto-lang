@@ -1,0 +1,104 @@
+# Generic functions and classes, instantiated per type
+def first[T](xs: ref[list[T]]) -> T:
+    return xs[0].clone()
+
+def biggest[T](a: T, b: T) -> T:
+    if a > b:
+        return a
+    return b
+
+def pair_up[A, B](a: A, b: B) -> Pair[A, B]:
+    return Pair(a, b)
+
+def repeat[T](x: ref[T], n: i64) -> list[T]:
+    out: list[T] = []
+    for i in range(n):
+        out.append(x.clone())
+    return out
+
+class Box[T]:
+    def __init__(self, value: T):
+        self.value = value
+
+    def get(self) -> T:
+        return self.value.clone()
+
+    def set(self: mut[Box[T]], v: T):
+        self.value = v
+
+class Pair[A, B]:
+    first: A
+    second: B
+
+    def swapped(self) -> Pair[B, A]:
+        return Pair(self.second.clone(), self.first.clone())
+
+class Stack[T]:
+    def __init__(self):
+        self.items: list[T] = []
+
+    def push(self: mut[Stack[T]], x: T):
+        self.items.append(x)
+
+    def pop(self: mut[Stack[T]]) -> T:
+        return self.items.pop()
+
+    def size(self) -> i64:
+        return len(self.items)
+
+class Maybe[T](Enum):
+    Just: T
+    Nothing: None
+
+    def describe(self) -> str:
+        match self:
+            case Maybe.Just(_):
+                return "just"
+            case Maybe.Nothing:
+                return "nothing"
+
+print(first([10, 20, 30]))
+print(first(["a", "b"]))
+print(biggest(3, 9))
+print(biggest(2.5, 1.5))
+print(biggest[u8](200, 100))
+print(repeat("ab", 3))
+print(repeat(7, 2))
+
+b = Box(5)
+print(b.get())
+b.set(6)
+print(b.get())
+s = Box("text")
+print(s.get() + "!")
+print(Box[f64](1.5).get())
+print(b)
+
+p = Pair("x", 3)
+print(p)
+print(p.swapped())
+print(pair_up(1, "one"))
+
+st = Stack[str]()
+st.push("a")
+st.push("b")
+print(st.size())
+print(st.pop())
+print(st.pop())
+print(st.size())
+ints = Stack[i64]()
+ints.push(4)
+print(ints.pop() + 1)
+
+m = Maybe.Just(5)
+print(m.describe())
+n: Maybe[i64] = Maybe.Nothing
+print(n.describe())
+print(Maybe[str].Just("s"))
+boxes: list[Box[i64]] = [Box(1), Box(2)]
+total = 0
+for bx in boxes:
+    total += bx.get()
+print(total)
+nested = Box(Box(3))
+print(nested.get().get())

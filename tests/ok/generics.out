@@ -1,0 +1,25 @@
+10
+a
+9
+2.5
+200
+['ab', 'ab', 'ab']
+[7, 7]
+5
+6
+text!
+1.5
+Box[i64](value=6)
+Pair[str, i64](first='x', second=3)
+Pair[i64, str](first=3, second='x')
+Pair[i64, str](first=1, second='one')
+2
+b
+a
+0
+5
+just
+nothing
+Maybe[str].Just('s')
+3
+3

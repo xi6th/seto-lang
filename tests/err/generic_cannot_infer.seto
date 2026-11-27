@@ -1,0 +1,5 @@
+# expect: cannot infer the type parameter T of make
+def make[T]() -> list[T]:
+    out: list[T] = []
+    return out
+x = make()

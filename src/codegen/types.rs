@@ -6,6 +6,7 @@
 //! print values without knowing their types. A unit variant (`Shape.Empty`) is a single immortal
 //! static object.
 
+use super::generics::mangle;
 use super::*;
 use crate::parser::{Arm, Func, Op, Pattern, TypeKind};
 use numeric::is_literal_expr;
@@ -330,7 +331,7 @@ impl Gen {
     /// assignments at the top level of `__init__` (the type of `self.x = param` is the parameter's;
     /// otherwise write `self.x: T = ...`). Every field must be assigned there, or by a top-level
     /// `super().__init__(...)` for the parent's fields.
-    fn infer_init(&mut self, owner: &str, f: &Func) -> R<()> {
+    pub(super) fn infer_init(&mut self, owner: &str, f: &Func) -> R<()> {
         if self.struct_fields(owner).is_none() {
             return Err(format!("line {}: an enum cannot have __init__; build values with Enum.Variant(...)", f.line));
         }
@@ -355,7 +356,7 @@ impl Gen {
                     };
                     (field.clone(), ty, *line)
                 }
-                Stmt::FieldInit(field, ty, _, line) => (field.clone(), ty.clone(), *line),
+                Stmt::FieldInit(field, ty, _, line) => (field.clone(), self.resolve_ty(ty, *line)?, *line),
                 _ => continue,
             };
             self.check_type(&ty, line)?;
@@ -489,6 +490,7 @@ impl Gen {
         names.sort();
         for tn in names {
             let td = self.types[&tn].clone();
+            let tl = mangle(&tn);
             let nm = self.str_lit(&tn);
             // (variant name, field names when it has them, payload types)
             let (kind, variants): (i64, Vec<VariantRow>) = match &td.kind {
@@ -498,33 +500,33 @@ impl Gen {
                 TypeKind::Enum(vs) => (4, vs.iter().map(|(n, t)| (n.clone(), None, t.clone())).collect()),
             };
             // Special methods the runtime may call (printing, ==, destruction).
-            let parent = td.parent.as_ref().map_or("0".to_string(), |p| format!(".LD_{p}"));
+            let parent = td.parent.as_ref().map_or("0".to_string(), |p| format!(".LD_{}", mangle(p)));
             let hook = |g: &Self, m: &str| g.method_sig(&tn, m).map_or("0".to_string(), |s| s.sym);
             let (h_str, h_repr, h_eq, h_del) = (hook(self, "__str__"), hook(self, "__repr__"), hook(self, "__eq__"), hook(self, "__del__"));
             let _ = writeln!(
                 out,
-                ".LD_{tn}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tn}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tn}",
+                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}",
                 variants.len()
             );
             // The vtable: this class's implementation of each virtual method, by slot.
-            let _ = writeln!(out, ".LVT_{tn}:");
+            let _ = writeln!(out, ".LVT_{tl}:");
             for m in self.vt_layout.get(&tn).cloned().unwrap_or_default() {
                 let sym = self.method_sig(&tn, &m).map(|s| s.sym).unwrap_or_default();
                 let _ = writeln!(out, "    .quad {sym}");
             }
-            let _ = writeln!(out, ".LV_{tn}:");
+            let _ = writeln!(out, ".LV_{tl}:");
             for (i, (vn, fnames, tys)) in variants.iter().enumerate() {
                 let vnm = self.str_lit(vn);
-                let fl = if fnames.is_some() { format!(".LFN_{tn}_{i}") } else { "0".to_string() };
-                let _ = writeln!(out, "    .quad .LC{vnm}+24, {}, {fl}, .LT_{tn}_{i}", tys.len());
+                let fl = if fnames.is_some() { format!(".LFN_{tl}_{i}") } else { "0".to_string() };
+                let _ = writeln!(out, "    .quad .LC{vnm}+24, {}, {fl}, .LT_{tl}_{i}", tys.len());
             }
             for (i, (_, fnames, tys)) in variants.iter().enumerate() {
-                let _ = writeln!(out, ".LT_{tn}_{i}:");
+                let _ = writeln!(out, ".LT_{tl}_{i}:");
                 for t in tys {
                     let _ = writeln!(out, "    .quad {}", t.tag());
                 }
                 if let Some(fnames) = fnames {
-                    let _ = writeln!(out, ".LFN_{tn}_{i}:");
+                    let _ = writeln!(out, ".LFN_{tl}_{i}:");
                     for f in fnames {
                         let fi = self.str_lit(f);
                         let _ = writeln!(out, "    .quad .LC{fi}+24");
@@ -534,7 +536,7 @@ impl Gen {
             if kind == 4 {
                 for (i, (_, _, tys)) in variants.iter().enumerate() {
                     if tys.is_empty() {
-                        let _ = writeln!(out, ".LU_{tn}_{i}:\n    .quad -1, 4, .LD_{tn}, {i}");
+                        let _ = writeln!(out, ".LU_{tl}_{i}:\n    .quad -1, 4, .LD_{tl}, {i}");
                     }
                 }
             }
@@ -545,7 +547,7 @@ impl Gen {
 
     /// Build an object from `n` owned words already pushed on the stack (first field pushed first).
     fn emit_obj_new(&mut self, tn: &str, variant: usize, n: usize) {
-        self.emit(&format!("lea rdi, [rip + .LD_{tn}]"));
+        self.emit(&format!("lea rdi, [rip + .LD_{}]", mangle(tn)));
         self.emit(&format!("mov rsi, {variant}"));
         self.emit(&format!("mov rdx, {n}"));
         self.emit("mov rcx, rsp");
@@ -581,7 +583,7 @@ impl Gen {
         if let Some(init_key) = self.find_method(name, "__init__") {
             let sig = self.sigs[&init_key].clone();
             // Allocate the instance with every field empty, then let __init__ fill it in.
-            self.emit(&format!("lea rdi, [rip + .LD_{name}]"));
+            self.emit(&format!("lea rdi, [rip + .LD_{}]", mangle(name)));
             self.emit("mov rsi, 0");
             self.emit(&format!("mov rdx, {}", fields.len()));
             self.call("rt_obj_new");
@@ -616,14 +618,14 @@ impl Gen {
         };
         match args {
             None if tys.is_empty() => {
-                self.emit(&format!("lea rax, [rip + .LU_{tn}_{idx}]"));
+                self.emit(&format!("lea rax, [rip + .LU_{}_{idx}]", mangle(tn)));
             }
             None => return Err(format!("line {line}: {tn}.{variant} carries {} value(s); write {tn}.{variant}(...)", tys.len())),
             Some(a) => {
                 let refs: Vec<&Expr> = a.iter().collect();
                 self.push_payload(&format!("{tn}.{variant}"), &refs, &tys, line)?;
                 if tys.is_empty() {
-                    self.emit(&format!("lea rax, [rip + .LU_{tn}_{idx}]"));
+                    self.emit(&format!("lea rax, [rip + .LU_{}_{idx}]", mangle(tn)));
                 } else {
                     self.emit_obj_new(tn, idx, tys.len());
                 }
@@ -689,10 +691,14 @@ impl Gen {
     }
 
     /// `obj.field`: a copy for plain fields, a borrow for heap fields (they cannot be moved out).
-    pub(super) fn field_expr(&mut self, obj: &Expr, name: &str, line: usize) -> R<(Ty, Own)> {
+    pub(super) fn field_expr(&mut self, obj: &Expr, name: &str, line: usize, hint: Option<&Ty>) -> R<(Ty, Own)> {
         if let Expr::Var(tn, _) = obj {
-            if self.is_type_name(tn) {
-                let tn = self.type_name_of(tn);
+            let head = match self.generic_type_head(tn, name, None, hint, line)? {
+                Some(inst) => Some(inst),
+                None if self.is_type_name(tn) => Some(self.type_name_of(tn)),
+                None => None,
+            };
+            if let Some(tn) = head {
                 let t = self.construct_variant(&tn, name, None, line)?;
                 return Ok((t, Own::Owned)); // immortal
             }
@@ -941,12 +947,14 @@ impl Gen {
                 self.emit(&format!("jz {fail}"));
             }
             Pattern::Variant { ty: tn, variant, subs } => {
+                let tn_inst = self.pattern_type_name(tn, ty);
+                let tn = &tn_inst;
                 let narrowing =
                     matches!(ty, Ty::Named(s) if s != tn && variant.is_none() && self.is_subclass(tn, s));
                 if narrowing {
                     // A subclass pattern is a checked downcast: test the object's class first.
                     self.emit(&format!("mov rdi, {val}"));
-                    self.emit(&format!("lea rsi, [rip + .LD_{tn}]"));
+                    self.emit(&format!("lea rsi, [rip + .LD_{}]", mangle(tn)));
                     self.call("rt_isinstance");
                     self.emit("test rax, rax");
                     self.emit(&format!("jz {fail}"));
@@ -1005,12 +1013,24 @@ impl Gen {
         Ok(())
     }
 
+    /// A pattern spells `Option`; the value's type is the instance `Option[i64]` of it.
+    fn pattern_type_name(&self, tn: &str, ty: &Ty) -> String {
+        if let Ty::Named(n) = ty {
+            let from_generic = self.types.get(n).and_then(|t| t.origin.as_ref()).is_some_and(|o| o.0 == tn);
+            if n == tn || from_generic {
+                return n.clone();
+            }
+        }
+        tn.to_string()
+    }
+
     /// Does `p` match every value of type `ty`?
     fn irrefutable_for(&self, p: &Pattern, ty: &Ty) -> bool {
         match p {
             Pattern::Wild | Pattern::Capture(_) => true,
             Pattern::Or(alts) => alts.iter().any(|a| self.irrefutable_for(a, ty)),
             Pattern::Variant { ty: tn, variant: None, subs } => {
+                let tn = &self.pattern_type_name(tn, ty);
                 *ty == Ty::Named(tn.clone())
                     && self.struct_fields(tn).is_some_and(|fs| {
                         fs.len() == subs.len() && subs.iter().zip(&fs).all(|(s, f)| self.irrefutable_for(s, &f.1))

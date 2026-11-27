@@ -1,0 +1,6 @@
+# expect: '>' does not work on str values
+def biggest[T](a: T, b: T) -> T:
+    if a > b:
+        return a
+    return b
+print(biggest("a", "b"))
