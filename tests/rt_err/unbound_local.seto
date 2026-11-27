@@ -1,0 +1,4 @@
+# expect: variable 'late' used before assignment
+if False:
+    late = "x"
+print(late)

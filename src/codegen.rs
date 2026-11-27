@@ -51,6 +51,11 @@ pub struct Gen {
 
 type R<T> = Result<T, String>;
 
+/// Heap values are reference counted: every expression of a heap type yields an owned reference.
+fn is_heap(t: Ty) -> bool {
+    matches!(t, Ty::Str)
+}
+
 fn always_returns(stmts: &[Stmt]) -> bool {
     match stmts.last() {
         Some(Stmt::Return(..)) => true,
@@ -102,10 +107,18 @@ impl Gen {
             text.push_str(&self.function(f)?);
         }
 
+        let releases: String = self
+            .globals
+            .iter()
+            .filter(|(_, t)| is_heap(**t))
+            .map(|(n, _)| format!("    mov rdi, [rip + {}]\n    call rt_release\n", Self::global_sym(n)))
+            .collect();
+        let text = text.replace("    #GLOBALS#\n", &releases);
+
         let mut out = String::new();
         out.push_str(".intel_syntax noprefix\n.section .rodata\n");
         for (i, s) in self.strings.iter().enumerate() {
-            let _ = write!(out, ".LC{i}:\n    .ascii \"");
+            let _ = write!(out, ".balign 8\n.LC{i}:\n    .quad -1, 1, {}\n    .ascii \"", s.len());
             for b in s.bytes() {
                 if b.is_ascii_graphic() && b != b'"' && b != b'\\' || b == b' ' {
                     out.push(b as char);
@@ -152,19 +165,34 @@ impl Gen {
             self.stmt(s)?;
         }
 
-        let frame = ((self.vars.len() * 8 + 15) / 16) * 16;
+        // Heap locals (including parameters, which the callee owns) are released on return.
+        let mut heap_slots: Vec<usize> = self.vars.values().filter(|v| is_heap(v.1)).map(|v| v.0).collect();
+        heap_slots.sort_unstable();
+        let ret_slot = if heap_slots.is_empty() { None } else { Some(self.hidden("$ret".into())) };
+
+        let frame = (self.vars.len() * 8).div_ceil(16) * 16;
         let mut out = String::new();
         let _ = writeln!(out, "{sym}:\n    push rbp\n    mov rbp, rsp");
         if frame > 0 {
             let _ = writeln!(out, "    sub rsp, {frame}");
         }
-        for i in 0..f.params.len() {
-            let _ = writeln!(out, "    mov {}, {}", Self::slot_addr(i), ARG_REGS[i]);
+        for (i, reg) in ARG_REGS.iter().enumerate().take(f.params.len()) {
+            let _ = writeln!(out, "    mov {}, {reg}", Self::slot_addr(i));
+        }
+        for &slot in heap_slots.iter().filter(|&&s| s >= f.params.len()) {
+            let _ = writeln!(out, "    mov qword ptr {}, 0", Self::slot_addr(slot));
         }
         out.push_str(&self.body);
         let _ = writeln!(out, ".Lret_{sym}:");
+        if let Some(r) = ret_slot {
+            let _ = writeln!(out, "    mov {}, rax", Self::slot_addr(r));
+            for &slot in &heap_slots {
+                let _ = writeln!(out, "    mov rdi, {}\n    call rt_release", Self::slot_addr(slot));
+            }
+            let _ = writeln!(out, "    mov rax, {}", Self::slot_addr(r));
+        }
         if is_main {
-            out.push_str("    xor eax, eax\n");
+            out.push_str("    #GLOBALS#\n    xor eax, eax\n");
         }
         out.push_str("    leave\n    ret\n");
         Ok(out)
@@ -198,6 +226,16 @@ impl Gen {
         }
     }
 
+    fn str_lit(&mut self, s: &str) -> usize {
+        self.strings.push(s.to_string());
+        self.strings.len() - 1
+    }
+
+    fn release_rax(&mut self) {
+        self.emit("mov rdi, rax");
+        self.call("rt_release");
+    }
+
     fn global_sym(name: &str) -> String {
         format!("seto_g_{name}")
     }
@@ -218,9 +256,9 @@ impl Gen {
             }
             Ok(())
         };
-        if let Some(&(slot, want)) = self.vars.get(name) {
+        let loc = if let Some(&(slot, want)) = self.vars.get(name) {
             check(want)?;
-            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+            Self::slot_addr(slot)
         } else if (self.cur.is_main && !name.starts_with('$')) || self.global_decl.contains(name) {
             match self.globals.get(name) {
                 Some(&want) => check(want)?,
@@ -228,25 +266,47 @@ impl Gen {
                     self.globals.insert(name.to_string(), got);
                 }
             }
-            self.emit(&format!("mov [rip + {}], rax", Self::global_sym(name)));
+            format!("[rip + {}]", Self::global_sym(name))
         } else {
             let slot = self.vars.len();
             self.vars.insert(name.to_string(), (slot, got));
-            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+            Self::slot_addr(slot)
+        };
+        if is_heap(got) {
+            // The variable owns its value: drop the old one (null before the first assignment).
+            self.emit("push rax");
+            self.depth += 1;
+            self.emit(&format!("mov rdi, {loc}"));
+            self.call("rt_release");
+            self.emit("pop rax");
+            self.depth -= 1;
         }
+        self.emit(&format!("mov {loc}, rax"));
         Ok(())
     }
 
     fn load_var(&mut self, name: &str, line: usize) -> R<Ty> {
-        if let Some(&(slot, ty)) = self.vars.get(name) {
-            self.emit(&format!("mov rax, {}", Self::slot_addr(slot)));
-            Ok(ty)
+        let (loc, ty) = if let Some(&(slot, ty)) = self.vars.get(name) {
+            (Self::slot_addr(slot), ty)
         } else if let Some(&ty) = self.globals.get(name) {
-            self.emit(&format!("mov rax, [rip + {}]", Self::global_sym(name)));
-            Ok(ty)
+            (format!("[rip + {}]", Self::global_sym(name)), ty)
         } else {
-            Err(format!("line {line}: unknown variable '{name}'"))
+            return Err(format!("line {line}: unknown variable '{name}'"));
+        };
+        self.emit(&format!("mov rax, {loc}"));
+        if is_heap(ty) {
+            // Reading a heap variable yields a new owned reference; null means never assigned.
+            let id = self.label();
+            let msg = self.str_lit(&format!("variable '{name}' used before assignment"));
+            self.emit("test rax, rax");
+            self.emit(&format!("jnz .Lbound{id}"));
+            self.emit(&format!("lea rdi, [rip + .LC{msg}]"));
+            self.call("rt_unbound");
+            self.place(&format!(".Lbound{id}"));
+            self.emit("mov rdi, rax");
+            self.call("rt_retain");
         }
+        Ok(ty)
     }
 
     fn slot_addr(slot: usize) -> String {
@@ -381,10 +441,17 @@ impl Gen {
                 });
                 return Ok(());
             }
-            self.call_named(name, args, *line)?;
+            if let Some(t) = self.call_named(name, args, *line)? {
+                if is_heap(t) {
+                    self.release_rax();
+                }
+            }
             return Ok(());
         }
-        self.expr(e)?;
+        let t = self.expr(e)?;
+        if is_heap(t) {
+            self.release_rax();
+        }
         Ok(())
     }
 
@@ -431,8 +498,7 @@ impl Gen {
                 Ok(Ty::Bool)
             }
             Expr::Str(s) => {
-                let i = self.strings.len();
-                self.strings.push(s.clone());
+                let i = self.str_lit(s);
                 self.emit(&format!("lea rax, [rip + .LC{i}]"));
                 Ok(Ty::Str)
             }
