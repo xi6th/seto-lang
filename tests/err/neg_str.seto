@@ -1,0 +1,2 @@
+# expect: unary '-' needs a number
+print(-"a")

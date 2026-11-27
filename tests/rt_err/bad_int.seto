@@ -1,0 +1,2 @@
+# expect: invalid literal for int()
+print(int("12x"))

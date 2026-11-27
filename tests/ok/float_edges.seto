@@ -1,0 +1,17 @@
+# regressions found by differential fuzzing against Python
+print(-0.0)
+print((-0.0) / (-25))
+print(390000.0 // 1.0000000000000002)
+print(1 // 1.0000000000000002)
+nan = 1e308 * 10 - 1e308 * 10
+print(nan == nan)
+print(nan != nan)
+print(nan < 1.0)
+print(nan >= 1.0)
+x = 5
+x = x * 2
+y = 2.5
+y = 3                 # (unlike Python) the variable stays a float: an Int widens into it
+print(y)
+print(-x)
+print(-(-x))

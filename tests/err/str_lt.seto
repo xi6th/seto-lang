@@ -1,2 +1,2 @@
-# expect: Lt needs two Ints
+# expect: Lt needs two numbers
 print("a" < "b")

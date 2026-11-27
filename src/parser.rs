@@ -3,6 +3,7 @@ use crate::lexer::{Tok, Token};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Ty {
     Int,
+    Float,
     Str,
     Bool,
 }
@@ -13,6 +14,7 @@ pub enum Op {
     Sub,
     Mul,
     Div, // written //
+    TrueDiv, // written /
     Mod,
     Eq,
     Ne,
@@ -25,10 +27,12 @@ pub enum Op {
 #[derive(Debug, Clone)]
 pub enum Expr {
     Int(i64),
+    Float(f64),
     Str(String),
     Bool(bool),
     Var(String, usize),
     Not(Box<Expr>, usize),
+    Neg(Box<Expr>, usize),
     Logic(bool, Box<Expr>, Box<Expr>, usize), // true = and, false = or (short-circuit)
     Bin(Op, Box<Expr>, Box<Expr>, usize),
     Slice(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>, usize), // s[lo:hi], either bound optional
@@ -71,14 +75,11 @@ pub struct Parser {
 
 type R<T> = Result<T, String>;
 
-/// An integer literal, possibly negated (`-2` parses as `0 - 2`).
+/// An integer literal, possibly negated.
 fn const_int(e: &Expr) -> Option<i64> {
     match e {
         Expr::Int(n) => Some(*n),
-        Expr::Bin(Op::Sub, a, b, _) => match (&**a, &**b) {
-            (Expr::Int(0), Expr::Int(n)) => n.checked_neg(),
-            _ => None,
-        },
+        Expr::Neg(inner, _) => const_int(inner)?.checked_neg(),
         _ => None,
     }
 }
@@ -135,9 +136,10 @@ impl Parser {
         let t = self.next();
         match &t.tok {
             Tok::Ident(n) if n == "int" => Ok(Ty::Int),
+            Tok::Ident(n) if n == "float" => Ok(Ty::Float),
             Tok::Ident(n) if n == "str" => Ok(Ty::Str),
             Tok::Ident(n) if n == "bool" => Ok(Ty::Bool),
-            other => Err(format!("line {}: expected a type (int, str or bool), found {other:?}", t.line)),
+            other => Err(format!("line {}: expected a type (int, float, str or bool), found {other:?}", t.line)),
         }
     }
 
@@ -278,7 +280,7 @@ impl Parser {
             Tok::Ident(name)
                 if matches!(
                     self.peek_at(1),
-                    Tok::PlusEq | Tok::MinusEq | Tok::StarEq | Tok::DSlashEq | Tok::PercentEq
+                    Tok::PlusEq | Tok::MinusEq | Tok::StarEq | Tok::DSlashEq | Tok::SlashEq | Tok::PercentEq
                 ) =>
             {
                 self.next();
@@ -287,6 +289,7 @@ impl Parser {
                     Tok::MinusEq => Op::Sub,
                     Tok::StarEq => Op::Mul,
                     Tok::DSlashEq => Op::Div,
+                    Tok::SlashEq => Op::TrueDiv,
                     _ => Op::Mod,
                 };
                 let rhs = self.expr()?;
@@ -421,6 +424,7 @@ impl Parser {
             let op = match self.peek() {
                 Tok::Star => Op::Mul,
                 Tok::DSlash => Op::Div,
+                Tok::Slash => Op::TrueDiv,
                 Tok::Percent => Op::Mod,
                 _ => return Ok(lhs),
             };
@@ -435,7 +439,7 @@ impl Parser {
         if *self.peek() == Tok::Minus {
             self.next();
             let e = self.unary()?;
-            return Ok(Expr::Bin(Op::Sub, Box::new(Expr::Int(0)), Box::new(e), line));
+            return Ok(Expr::Neg(Box::new(e), line));
         }
         self.postfix()
     }
@@ -462,6 +466,7 @@ impl Parser {
         let t = self.next();
         match t.tok {
             Tok::Int(n) => Ok(Expr::Int(n)),
+            Tok::Float(x) => Ok(Expr::Float(x)),
             Tok::Str(s) => Ok(Expr::Str(s)),
             Tok::True => Ok(Expr::Bool(true)),
             Tok::False => Ok(Expr::Bool(false)),

@@ -1,0 +1,2 @@
+# expect: invalid literal for float()
+print(float("abc"))

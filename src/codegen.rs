@@ -23,9 +23,11 @@ struct Builtin {
 const BUILTINS: &[Builtin] = &[
     Builtin { name: "tcp_open", sym: "rt_tcp_open", params: &[Ty::Str, Ty::Int], ret: Some(Ty::Bool) },
     Builtin { name: "len", sym: "rt_str_len", params: &[Ty::Str], ret: Some(Ty::Int) },
-    Builtin { name: "str", sym: "rt_str_from_int", params: &[Ty::Int], ret: Some(Ty::Str) },
     Builtin { name: "sleep_ms", sym: "rt_sleep_ms", params: &[Ty::Int], ret: None },
 ];
+
+/// Conversion functions that accept several argument types; handled in `convert`.
+const CONVERSIONS: [&str; 3] = ["int", "float", "str"];
 
 const ARG_REGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
 
@@ -83,7 +85,7 @@ impl Gen {
     pub fn compile(mut self, prog: &Program) -> R<String> {
         // Pass 1: collect signatures so functions can be called before they are defined.
         for f in &prog.funcs {
-            if f.name == "print" || BUILTINS.iter().any(|b| b.name == f.name) {
+            if f.name == "print" || CONVERSIONS.contains(&f.name.as_str()) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             if self.sigs.contains_key(&f.name) {
@@ -231,6 +233,19 @@ impl Gen {
         self.strings.len() - 1
     }
 
+    /// Make the value in rax usable as `want`: identical types pass, an Int widens to a Float.
+    fn coerce(&mut self, got: Ty, want: Ty) -> bool {
+        if got == want {
+            return true;
+        }
+        if got == Ty::Int && want == Ty::Float {
+            self.emit("cvtsi2sd xmm0, rax");
+            self.emit("movq rax, xmm0");
+            return true;
+        }
+        false
+    }
+
     fn release_rax(&mut self) {
         self.emit("mov rdi, rax");
         self.call("rt_release");
@@ -249,19 +264,22 @@ impl Gen {
 
     /// Store rax into variable `name` of type `got`, declaring it on first assignment.
     /// Top-level variables are globals; in functions they are locals unless declared `global`.
-    fn store_var(&mut self, name: &str, got: Ty, line: usize) -> R<()> {
-        let check = |want: Ty| -> R<()> {
-            if got != want {
-                return Err(format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}"));
-            }
-            Ok(())
-        };
+    fn store_var(&mut self, name: &str, mut got: Ty, line: usize) -> R<()> {
+        let mismatch = |want: Ty, got: Ty| format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}");
         let loc = if let Some(&(slot, want)) = self.vars.get(name) {
-            check(want)?;
+            if !self.coerce(got, want) {
+                return Err(mismatch(want, got));
+            }
+            got = want;
             Self::slot_addr(slot)
         } else if (self.cur.is_main && !name.starts_with('$')) || self.global_decl.contains(name) {
-            match self.globals.get(name) {
-                Some(&want) => check(want)?,
+            match self.globals.get(name).copied() {
+                Some(want) => {
+                    if !self.coerce(got, want) {
+                        return Err(mismatch(want, got));
+                    }
+                    got = want;
+                }
                 None => {
                     self.globals.insert(name.to_string(), got);
                 }
@@ -301,7 +319,7 @@ impl Gen {
             self.emit("test rax, rax");
             self.emit(&format!("jnz .Lbound{id}"));
             self.emit(&format!("lea rdi, [rip + .LC{msg}]"));
-            self.call("rt_unbound");
+            self.call("rt_die");
             self.place(&format!(".Lbound{id}"));
             self.emit("mov rdi, rax");
             self.call("rt_retain");
@@ -372,7 +390,7 @@ impl Gen {
                 match (self.cur.ret, e) {
                     (Some(want), Some(e)) => {
                         let got = self.expr(e)?;
-                        if got != want {
+                        if !self.coerce(got, want) {
                             return Err(format!("line {line}: function returns {want:?}, found {got:?}"));
                         }
                     }
@@ -437,6 +455,7 @@ impl Gen {
                 self.call(match t {
                     Ty::Int => "rt_print_int",
                     Ty::Str => "rt_print_str",
+                    Ty::Float => "rt_print_float",
                     Ty::Bool => "rt_print_bool",
                 });
                 return Ok(());
@@ -466,14 +485,57 @@ impl Gen {
             .ok_or(format!("line {line}: unknown function '{name}'"))
     }
 
+    /// int(x), float(x), str(x): the result type is fixed, the accepted argument types are not.
+    fn convert(&mut self, name: &str, args: &[Expr], line: usize) -> R<Ty> {
+        if args.len() != 1 {
+            return Err(format!("line {line}: {name} takes 1 argument, got {}", args.len()));
+        }
+        let t = self.expr(&args[0])?;
+        let (out, call): (Ty, Option<&str>) = match (name, t) {
+            ("int", Ty::Int | Ty::Bool) | ("float", Ty::Float) | ("str", Ty::Str) => (self.conv_result(name), None),
+            ("int", Ty::Float) => {
+                self.emit("movq xmm0, rax");
+                self.emit("cvttsd2si rax, xmm0");
+                (Ty::Int, None)
+            }
+            ("float", Ty::Int | Ty::Bool) => {
+                self.emit("cvtsi2sd xmm0, rax");
+                self.emit("movq rax, xmm0");
+                (Ty::Float, None)
+            }
+            ("int", Ty::Str) => (Ty::Int, Some("rt_str_to_int")),
+            ("float", Ty::Str) => (Ty::Float, Some("rt_str_to_float")),
+            ("str", Ty::Int) => (Ty::Str, Some("rt_str_from_int")),
+            ("str", Ty::Float) => (Ty::Str, Some("rt_str_from_float")),
+            ("str", Ty::Bool) => (Ty::Str, Some("rt_str_from_bool")),
+            _ => return Err(format!("line {line}: cannot convert {t:?} with {name}()")),
+        };
+        if let Some(sym) = call {
+            self.emit("mov rdi, rax");
+            self.call(sym);
+        }
+        Ok(out)
+    }
+
+    fn conv_result(&self, name: &str) -> Ty {
+        match name {
+            "int" => Ty::Int,
+            "float" => Ty::Float,
+            _ => Ty::Str,
+        }
+    }
+
     fn call_named(&mut self, name: &str, args: &[Expr], line: usize) -> R<Option<Ty>> {
+        if CONVERSIONS.contains(&name) {
+            return self.convert(name, args, line).map(Some);
+        }
         let sig = self.lookup(name, line)?;
         if args.len() != sig.params.len() {
             return Err(format!("line {line}: {name} takes {} argument(s), got {}", sig.params.len(), args.len()));
         }
         for (a, want) in args.iter().zip(&sig.params) {
             let got = self.expr(a)?;
-            if got != *want {
+            if !self.coerce(got, *want) {
                 return Err(format!("line {line}: {name} expects {want:?}, got {got:?}"));
             }
             self.emit("push rax");
@@ -492,6 +554,10 @@ impl Gen {
             Expr::Int(n) => {
                 self.emit(&format!("mov rax, {n}"));
                 Ok(Ty::Int)
+            }
+            Expr::Float(x) => {
+                self.emit(&format!("mov rax, {}", x.to_bits() as i64));
+                Ok(Ty::Float)
             }
             Expr::Bool(b) => {
                 self.emit(&format!("mov rax, {}", *b as i32));
@@ -512,6 +578,17 @@ impl Gen {
                 self.emit("xor rax, 1");
                 Ok(Ty::Bool)
             }
+            Expr::Neg(inner, line) => match self.expr(inner)? {
+                Ty::Int => {
+                    self.emit("neg rax");
+                    Ok(Ty::Int)
+                }
+                Ty::Float => {
+                    self.emit("btc rax, 63"); // flip the sign bit, so -0.0 stays distinct from 0.0
+                    Ok(Ty::Float)
+                }
+                t => Err(format!("line {line}: unary '-' needs a number, found {t:?}")),
+            },
             Expr::Logic(is_and, l, r, line) => {
                 let id = self.label();
                 let word = if *is_and { "and" } else { "or" };
@@ -577,64 +654,147 @@ impl Gen {
     }
 
     fn binop(&mut self, op: Op, lt: Ty, rt: Ty, line: usize) -> R<Ty> {
-        if lt == Ty::Str && rt == Ty::Str {
-            match op {
-                Op::Add => {
-                    self.emit("mov rdi, rax");
-                    self.emit("mov rsi, rcx");
-                    self.call("rt_str_concat");
-                    return Ok(Ty::Str);
-                }
-                Op::Eq | Op::Ne => {
-                    self.emit("mov rdi, rax");
-                    self.emit("mov rsi, rcx");
-                    self.call("rt_str_eq");
-                    if op == Op::Ne {
-                        self.emit("xor rax, 1");
-                    }
-                    return Ok(Ty::Bool);
-                }
-                _ => {}
-            }
-        }
-        let arith = matches!(op, Op::Add | Op::Sub | Op::Mul | Op::Div | Op::Mod);
+        let numeric = |t: Ty| matches!(t, Ty::Int | Ty::Float);
         let equality = matches!(op, Op::Eq | Op::Ne);
-        if arith || !equality {
-            if lt != Ty::Int || rt != Ty::Int {
-                let hint = if op == Op::Add { " (to join text and a number, use str(n))" } else { "" };
-                return Err(format!("line {line}: {op:?} needs two Ints, found {lt:?} and {rt:?}{hint}"));
+        match (lt, rt) {
+            (Ty::Str, Ty::Str) if op == Op::Add => {
+                self.emit("mov rdi, rax");
+                self.emit("mov rsi, rcx");
+                self.call("rt_str_concat");
+                return Ok(Ty::Str);
             }
-        } else if lt != rt {
-            return Err(format!("line {line}: == and != need two values of the same type, found {lt:?} and {rt:?}"));
+            (Ty::Str, Ty::Str) if equality => {
+                self.emit("mov rdi, rax");
+                self.emit("mov rsi, rcx");
+                self.call("rt_str_eq");
+                if op == Op::Ne {
+                    self.emit("xor rax, 1");
+                }
+                return Ok(Ty::Bool);
+            }
+            (Ty::Bool, Ty::Bool) if equality => return Ok(self.int_compare(op)),
+            (l, r) if numeric(l) && numeric(r) => {}
+            _ if equality => {
+                return Err(format!("line {line}: == and != need two values of the same type, found {lt:?} and {rt:?}"));
+            }
+            _ => {
+                let hint = if op == Op::Add { " (to join text and a number, use str(n))" } else { "" };
+                return Err(format!("line {line}: {op:?} needs two numbers, found {lt:?} and {rt:?}{hint}"));
+            }
         }
+        if lt == Ty::Int && rt == Ty::Int && op != Op::TrueDiv {
+            return Ok(self.int_op(op));
+        }
+        self.float_op(op, lt, rt)
+    }
+
+    fn int_compare(&mut self, op: Op) -> Ty {
+        let cc = match op {
+            Op::Eq => "e",
+            Op::Ne => "ne",
+            Op::Lt => "l",
+            Op::Gt => "g",
+            Op::Le => "le",
+            _ => "ge",
+        };
+        self.emit("cmp rax, rcx");
+        self.emit(&format!("set{cc} al"));
+        self.emit("movzx rax, al");
+        Ty::Bool
+    }
+
+    /// Integer arithmetic. `//` and `%` floor like Python (-7 // 2 == -4, -7 % 3 == 2) and
+    /// stop with an error on a zero divisor instead of faulting.
+    fn int_op(&mut self, op: Op) -> Ty {
         match op {
             Op::Add => self.emit("add rax, rcx"),
             Op::Sub => self.emit("sub rax, rcx"),
             Op::Mul => self.emit("imul rax, rcx"),
-            Op::Div => {
+            Op::Div | Op::Mod => {
+                let id = self.label();
+                let msg = self.str_lit("integer division or modulo by zero");
+                self.emit("test rcx, rcx");
+                self.emit(&format!("jnz .Lnz{id}"));
+                self.emit(&format!("lea rdi, [rip + .LC{msg}]"));
+                self.call("rt_die");
+                self.place(&format!(".Lnz{id}"));
                 self.emit("cqo");
                 self.emit("idiv rcx");
+                // idiv truncates; when the remainder is non-zero and its sign differs from the
+                // divisor's, move the quotient down by one and the remainder up by the divisor.
+                self.emit("test rdx, rdx");
+                self.emit(&format!("jz .Lfl{id}"));
+                self.emit("mov rsi, rdx");
+                self.emit("xor rsi, rcx");
+                self.emit(&format!("jns .Lfl{id}"));
+                self.emit("dec rax");
+                self.emit("add rdx, rcx");
+                self.place(&format!(".Lfl{id}"));
+                if op == Op::Mod {
+                    self.emit("mov rax, rdx");
+                }
             }
-            Op::Mod => {
-                self.emit("cqo");
-                self.emit("idiv rcx");
-                self.emit("mov rax, rdx");
+            _ => return self.int_compare(op),
+        }
+        Ty::Int
+    }
+
+    /// Float arithmetic and comparisons; an Int operand is converted first.
+    fn float_op(&mut self, op: Op, lt: Ty, rt: Ty) -> R<Ty> {
+        for (reg, xmm, ty) in [("rax", "xmm0", lt), ("rcx", "xmm1", rt)] {
+            if ty == Ty::Int {
+                self.emit(&format!("cvtsi2sd {xmm}, {reg}"));
+            } else {
+                self.emit(&format!("movq {xmm}, {reg}"));
             }
-            _ => {
-                let cc = match op {
-                    Op::Eq => "e",
-                    Op::Ne => "ne",
-                    Op::Lt => "l",
-                    Op::Gt => "g",
-                    Op::Le => "le",
-                    _ => "ge",
-                };
-                self.emit("cmp rax, rcx");
-                self.emit(&format!("set{cc} al"));
+        }
+        match op {
+            Op::Add | Op::Sub | Op::Mul => {
+                self.emit(&format!("{}sd xmm0, xmm1", match op { Op::Add => "add", Op::Sub => "sub", _ => "mul" }));
+                self.emit("movq rax, xmm0");
+            }
+            Op::TrueDiv => {
+                let id = self.label();
+                let msg = self.str_lit("float division by zero");
+                self.emit("xorpd xmm2, xmm2");
+                self.emit("ucomisd xmm1, xmm2");
+                self.emit(&format!("jne .Lnz{id}"));
+                self.emit(&format!("jp .Lnz{id}"));
+                self.emit(&format!("lea rdi, [rip + .LC{msg}]"));
+                self.call("rt_die");
+                self.place(&format!(".Lnz{id}"));
+                self.emit("divsd xmm0, xmm1");
+                self.emit("movq rax, xmm0");
+            }
+            Op::Div | Op::Mod => {
+                self.emit("movq rdi, xmm0");
+                self.emit("movq rsi, xmm1");
+                self.call(if op == Op::Div { "rt_float_floordiv" } else { "rt_float_mod" });
+                return Ok(Ty::Float);
+            }
+            // Operands are ordered so that NaN makes every comparison false except !=.
+            Op::Lt => self.fcmp("xmm1, xmm0", "a"),
+            Op::Gt => self.fcmp("xmm0, xmm1", "a"),
+            Op::Le => self.fcmp("xmm1, xmm0", "ae"),
+            Op::Ge => self.fcmp("xmm0, xmm1", "ae"),
+            Op::Eq | Op::Ne => {
+                self.emit("ucomisd xmm0, xmm1");
+                self.emit("sete al");
+                self.emit("setnp cl");
+                self.emit("and al, cl");
+                if op == Op::Ne {
+                    self.emit("xor al, 1");
+                }
                 self.emit("movzx rax, al");
                 return Ok(Ty::Bool);
             }
         }
-        Ok(Ty::Int)
+        Ok(if matches!(op, Op::Add | Op::Sub | Op::Mul | Op::TrueDiv) { Ty::Float } else { Ty::Bool })
+    }
+
+    fn fcmp(&mut self, operands: &str, cc: &str) {
+        self.emit(&format!("ucomisd {operands}"));
+        self.emit(&format!("set{cc} al"));
+        self.emit("movzx rax, al");
     }
 }

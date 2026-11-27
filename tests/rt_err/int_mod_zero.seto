@@ -1,0 +1,3 @@
+# expect: integer division or modulo by zero
+d = 0
+print(5 % d)

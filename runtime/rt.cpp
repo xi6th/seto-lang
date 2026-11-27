@@ -1,6 +1,8 @@
 // Seto Script runtime, C++ layer: built-in functions callable from compiled programs.
 #include <arpa/inet.h>
+#include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -72,7 +74,7 @@ void rt_release(void *p) {
     std::free(o);
 }
 
-[[noreturn]] void rt_unbound(Str *msg) { fatal(msg->data); }
+[[noreturn]] void rt_die(Str *msg) { fatal(msg->data); }
 
 void rt_print_str(Str *s) {
     rt_sys_write(1, s->data, s->len);
@@ -128,6 +130,76 @@ long rt_tcp_open(Str *host_s, long port) {
     return open;
 }
 
+// ---- floats travel as raw 64-bit patterns in integer registers (see codegen).
+static double as_double(long bits) { double d; std::memcpy(&d, &bits, sizeof d); return d; }
+static long as_bits(double d) { long b; std::memcpy(&b, &d, sizeof b); return b; }
+
+// Shortest text that reads back as the same double, always looking like a float ("2.0", not "2").
+static int fmt_float(double d, char *buf, size_t n) {
+    if (std::isnan(d)) return std::snprintf(buf, n, "nan");
+    if (std::isinf(d)) return std::snprintf(buf, n, d < 0 ? "-inf" : "inf");
+    // Fewest significant digits (1..17) that round-trip, then Python's layout rule:
+    // positional notation for 1e-4 <= |x| < 1e16, scientific otherwise.
+    int len = 0, p = 1;
+    for (; p <= 17; p++) {
+        len = std::snprintf(buf, n, "%.*e", p - 1, d);
+        if (std::strtod(buf, nullptr) == d) break;
+    }
+    int exp10 = std::atoi(std::strchr(buf, 'e') + 1);
+    if (exp10 >= -4 && exp10 < 16) len = std::snprintf(buf, n, "%.*f", std::max(p - 1 - exp10, 0), d);
+    if (!std::strpbrk(buf, ".e")) {  // "2" -> "2.0" (n is always large enough for 17 digits + ".0")
+        buf[len++] = '.';
+        buf[len++] = '0';
+        buf[len] = 0;
+    }
+    return len;
+}
+
+void rt_print_float(long bits) {
+    char buf[64];
+    int n = fmt_float(as_double(bits), buf, sizeof buf);
+    buf[n++] = '\n';
+    rt_sys_write(1, buf, n);
+}
+
+// Same algorithm as CPython's float divmod, so results match it bit for bit (a // b is not
+// simply floor(a / b): the division can round up across an integer).
+static void float_divmod(double vx, double wx, double *div_out, double *mod_out) {
+    double mod = std::fmod(vx, wx);
+    double div = (vx - mod) / wx;
+    if (mod != 0) {
+        if ((wx < 0) != (mod < 0)) {
+            mod += wx;
+            div -= 1.0;
+        }
+    } else {
+        mod = std::copysign(0.0, wx);
+    }
+    double floordiv;
+    if (div != 0) {
+        floordiv = std::floor(div);
+        if (div - floordiv > 0.5) floordiv += 1.0;
+    } else {
+        floordiv = std::copysign(0.0, vx / wx);
+    }
+    *div_out = floordiv;
+    *mod_out = mod;
+}
+
+long rt_float_floordiv(long a, long b) {
+    double d, m, y = as_double(b);
+    if (y == 0) fatal("float floor division by zero");
+    float_divmod(as_double(a), y, &d, &m);
+    return as_bits(d);
+}
+
+long rt_float_mod(long a, long b) {
+    double d, m, y = as_double(b);
+    if (y == 0) fatal("float modulo by zero");
+    float_divmod(as_double(a), y, &d, &m);
+    return as_bits(m);
+}
+
 // ---- strings (binary-safe: the length is stored, NUL bytes are allowed)
 long rt_str_len(Str *s) {
     long n = s->len;
@@ -163,6 +235,42 @@ Str *rt_str_slice(Str *s, long lo, long hi) {
     std::memcpy(r->data, s->data + lo, (size_t)(hi - lo));
     rt_release(s);
     return r;
+}
+
+Str *rt_str_from_float(long bits) {
+    char buf[64];
+    int n = fmt_float(as_double(bits), buf, sizeof buf);
+    Str *r = str_alloc(n);
+    std::memcpy(r->data, buf, (size_t)n);
+    return r;
+}
+
+Str *rt_str_from_bool(long v) {
+    Str *r = str_alloc(v ? 4 : 5);
+    std::memcpy(r->data, v ? "true" : "false", v ? 4 : 5);
+    return r;
+}
+
+// int("42") / float("1.5"): surrounding spaces are allowed; anything else stops the program.
+long rt_str_to_int(Str *s) {
+    char *end = nullptr;
+    errno = 0;
+    long v = std::strtol(s->data, &end, 10);
+    bool ok = end != s->data && errno == 0 && end == s->data + s->len;
+    while (!ok && end && *end == ' ' && end < s->data + s->len) { end++; ok = end == s->data + s->len; }
+    rt_release(s);
+    if (!ok) fatal("invalid literal for int()");
+    return v;
+}
+
+long rt_str_to_float(Str *s) {
+    char *end = nullptr;
+    double v = std::strtod(s->data, &end);
+    bool ok = end != s->data && end == s->data + s->len;
+    while (!ok && end && *end == ' ' && end < s->data + s->len) { end++; ok = end == s->data + s->len; }
+    rt_release(s);
+    if (!ok) fatal("invalid literal for float()");
+    return as_bits(v);
 }
 
 Str *rt_str_from_int(long v) {

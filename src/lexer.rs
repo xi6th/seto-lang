@@ -4,6 +4,7 @@
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
     Int(i64),
+    Float(f64),
     Str(String),
     Ident(String),
     If,
@@ -33,6 +34,8 @@ pub enum Tok {
     Minus,
     Star,
     DSlash,
+    Slash,
+    SlashEq,
     Percent,
     LParen,
     RParen,
@@ -138,12 +141,35 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 }
                 c if c.is_ascii_digit() => {
                     let start = i;
-                    while i < chars.len() && chars[i].is_ascii_digit() {
+                    let digit = |k: usize| chars.get(k).is_some_and(|d| d.is_ascii_digit());
+                    let mut is_float = false;
+                    while digit(i) {
                         i += 1;
                     }
+                    if chars.get(i) == Some(&'.') && digit(i + 1) {
+                        is_float = true;
+                        i += 1;
+                        while digit(i) {
+                            i += 1;
+                        }
+                    }
+                    if matches!(chars.get(i), Some('e' | 'E')) {
+                        let j = i + 1 + usize::from(matches!(chars.get(i + 1), Some('+' | '-')));
+                        if digit(j) {
+                            is_float = true;
+                            i = j;
+                            while digit(i) {
+                                i += 1;
+                            }
+                        }
+                    }
                     let text: String = chars[start..i].iter().collect();
-                    let n = text.parse::<i64>().map_err(|_| format!("line {line}: integer too large: {text}"))?;
-                    out.push(Token { tok: Tok::Int(n), line });
+                    let tok = if is_float {
+                        Tok::Float(text.parse::<f64>().map_err(|_| format!("line {line}: bad number: {text}"))?)
+                    } else {
+                        Tok::Int(text.parse::<i64>().map_err(|_| format!("line {line}: integer too large: {text}"))?)
+                    };
+                    out.push(Token { tok, line });
                 }
                 c if c.is_alphabetic() || c == '_' => {
                     let start = i;
@@ -187,7 +213,8 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                         ('-', Some('=')) => (Tok::MinusEq, 2),
                         ('*', Some('=')) => (Tok::StarEq, 2),
                         ('%', Some('=')) => (Tok::PercentEq, 2),
-                        ('/', _) => return Err(format!("line {line}: there are no floats yet; use // for integer division")),
+                        ('/', Some('=')) => (Tok::SlashEq, 2),
+                        ('/', _) => (Tok::Slash, 1),
                         ('=', _) => (Tok::Assign, 1),
                         ('<', _) => (Tok::Lt, 1),
                         ('>', _) => (Tok::Gt, 1),

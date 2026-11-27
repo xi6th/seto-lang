@@ -1,0 +1,2 @@
+# expect: int takes 1 argument, got 2
+print(int(1, 2))
