@@ -1,0 +1,8 @@
+# expect: cannot infer the type parameter U
+class Box[T]:
+    def __init__(self, value: T):
+        self.value = value
+    def make[U](self) -> list[U]:
+        return []
+b = Box(1)
+xs = b.make()

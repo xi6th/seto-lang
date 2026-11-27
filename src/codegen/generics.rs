@@ -299,6 +299,21 @@ impl Mapper<'_> {
     }
 }
 
+/// Does the function's body mention `name` (as a variable or a called name)?
+pub(super) fn body_mentions(f: &Func, name: &str) -> bool {
+    let found = std::cell::Cell::new(false);
+    let ty = |t: &Ty| t.clone();
+    let nm = |n: &str| {
+        if n == name {
+            found.set(true);
+        }
+        n.to_string()
+    };
+    let mut body = f.body.clone();
+    Mapper { ty: &ty, name: &nm }.block(&mut body);
+    found.get()
+}
+
 /// Substitute the type parameters in a function's signature and body.
 fn map_func(f: &mut Func, map: &HashMap<String, Ty>, owner: Option<(&str, &str)>) {
     let ty = |t: &Ty| {
@@ -373,18 +388,47 @@ impl Gen {
         if gd.generics.len() != args2.len() {
             return Err(format!("line {line}: {base} takes {} type argument(s), got {}", gd.generics.len(), args2.len()));
         }
-        if !gd.bases.is_empty() {
-            return Err(format!("line {line}: a generic class cannot inherit or declare protocols yet"));
-        }
         if matches!(gd.kind, TypeKind::Protocol(_)) {
             return Err(format!("line {line}: a protocol cannot be generic"));
         }
         self.check_bounds(&gd.bounds, &gd.generics, &args2, base, line)?;
         let map: HashMap<String, Ty> = gd.generics.iter().cloned().zip(args2.iter().cloned()).collect();
+        // The bases may mention the type parameters (Base[T]): instantiate them first.
+        let mut parent: Option<String> = None;
+        let mut traits: Vec<String> = Vec::new();
+        for b in &gd.bases {
+            let spelled = subst_name(b, &map);
+            let resolved = match parse_ty(&spelled, &HashSet::new()) {
+                Some(Ty::App(bb, aa)) => self.instantiate_type(&bb, &aa, line)?,
+                _ => spelled,
+            };
+            match self.types.get(&resolved).map(|t| (&t.kind, t.origin.is_some())) {
+                Some((TypeKind::Protocol(_), _)) => traits.push(resolved),
+                Some((TypeKind::Struct(_), is_instance)) if parent.is_none() => {
+                    if !is_instance && !self.prepared.contains(&resolved) {
+                        return Err(format!(
+                            "line {line}: {name} inherits from {resolved}, which is not set up yet; use {name} after {resolved}'s definition is complete"
+                        ));
+                    }
+                    parent = Some(resolved);
+                }
+                Some((TypeKind::Struct(_), _)) => return Err(format!("line {line}: a class can have only one base class")),
+                Some((TypeKind::Enum(_), _)) => return Err(format!("line {line}: {name} cannot inherit from the enum {resolved}")),
+                None => return Err(format!("line {line}: the base '{resolved}' of {name} is not defined")),
+            }
+        }
         let mut td = gd.clone();
         td.name = name.clone();
         td.generics.clear();
         td.origin = Some((base.to_string(), args2.clone()));
+        td.parent = parent.clone();
+        td.traits = traits;
+        if self.generic_parents.contains(base) {
+            self.has_children.insert(name.clone());
+        }
+        if let Some(p) = &parent {
+            self.has_children.insert(p.clone());
+        }
         let sub = |t: &Ty| rename_owner(&subst_ty(t, &map), base, &name);
         td.kind = match &gd.kind {
             TypeKind::Struct(f) => TypeKind::Struct(f.iter().map(|(n, t)| (n.clone(), sub(t))).collect()),
@@ -417,6 +461,27 @@ impl Gen {
             TypeKind::Protocol(_) => unreachable!("rejected above"),
         };
         self.types.get_mut(&name).unwrap().kind = resolved_kind;
+        // A subclass lays out its parent's fields first.
+        if let Some(p) = &parent {
+            let (pfields, pdefs) = match &self.types[p].kind {
+                TypeKind::Struct(f) => (f.clone(), self.types[p].defaults.clone()),
+                _ => unreachable!("a parent is a class"),
+            };
+            let td = self.types.get_mut(&name).unwrap();
+            let TypeKind::Struct(own) = &td.kind else { unreachable!("a class with a base is a class") };
+            if let Some((n, _)) = own.iter().find(|(n, _)| pfields.iter().any(|f| f.0 == *n)) {
+                return Err(format!("line {line}: field '{n}' is already defined in {p}"));
+            }
+            let mut own_defs = td.defaults.clone();
+            own_defs.resize(own.len(), None);
+            let mut full = pfields.clone();
+            full.extend(own.iter().cloned());
+            let mut defs = pdefs;
+            defs.resize(pfields.len(), None);
+            defs.extend(own_defs);
+            td.kind = TypeKind::Struct(full);
+            td.defaults = defs;
+        }
 
         let mut funcs = Vec::new();
         for m in self.generic_methods.get(base).cloned().unwrap_or_default() {
@@ -444,9 +509,18 @@ impl Gen {
         for f in &funcs {
             self.register_sig(f)?;
         }
+        self.build_vtable_for(&name, &funcs)?;
         if let Some(f) = funcs.iter().find(|f| f.name.ends_with(".__init__")) {
             self.infer_init(&name, f)?;
         }
+        let declared = self.types[&name].traits.clone();
+        for tr in declared {
+            let missing = self.missing_methods(&name, &tr);
+            if !missing.is_empty() {
+                return Err(format!("line {line}: {name} does not implement {tr}: missing {}", missing.join(", ")));
+            }
+        }
+        self.prepared.insert(name.clone());
         self.pending.extend(funcs);
         Ok(name)
     }
@@ -497,16 +571,26 @@ impl Gen {
                 return Err(format!("line {}: the default of '{}' must be a constant", f.line, p.0));
             }
         }
+        let mut params: Vec<Ty> = f.params.iter().map(|p| p.1.clone()).collect();
+        let mut names: Vec<String> = f.params.iter().map(|p| p.0.clone()).collect();
+        let mut defaults = f.defaults.clone();
+        if f.decorators.iter().any(|d| d == "classmethod") {
+            // The class the method was called on arrives as a hidden first argument.
+            params.insert(0, Ty::INT);
+            names.insert(0, "$cls".to_string());
+            defaults.insert(0, None);
+        }
         self.sigs.insert(
             f.name.clone(),
             Sig {
                 sym: format!("seto_{}", mangle(&f.name)),
-                params: f.params.iter().map(|p| p.1.clone()).collect(),
-                names: f.params.iter().map(|p| p.0.clone()).collect(),
-                defaults: f.defaults.clone(),
+                params,
+                names,
+                defaults,
                 ret: f.ret.clone(),
                 vslot: None,
                 islot: None,
+                init_call: false,
             },
         );
         Ok(())

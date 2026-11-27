@@ -1,0 +1,54 @@
+# class A(B, Proto1, Proto2): a base class combined with several declared protocols
+class Speaker(Protocol):
+    def speak(self) -> str: ...
+
+    def shout(self) -> str:
+        return self.speak() + "!"
+
+class Mover(Protocol):
+    def move(self) -> i64: ...
+
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+    def speak(self) -> str:
+        return "..."
+    def move(self) -> i64:
+        return 1
+
+class Dog(Animal, Speaker, Mover):
+    def speak(self) -> str:
+        return self.name + " woofs"
+
+class Puppy(Dog):
+    def move(self) -> i64:
+        return 7
+
+class Robot(Speaker, Mover):
+    def __init__(self):
+        self.charge = 5
+    def speak(self) -> str:
+        return "beep"
+    def move(self) -> i64:
+        return self.charge
+
+def loud(s: ref[Speaker]) -> str:
+    return s.shout()
+
+def dist(m: ref[Mover]) -> i64:
+    return m.move()
+
+d = Dog("rex")
+p = Puppy("pip")
+r = Robot()
+print(loud(d))
+print(loud(p))
+print(loud(r))
+print(dist(d))
+print(dist(p))
+print(dist(r))
+
+zoo: list[Animal] = [Animal("a"), Dog("b"), Puppy("c")]
+for a in zoo:
+    print(a.speak())
+    print(a.move())

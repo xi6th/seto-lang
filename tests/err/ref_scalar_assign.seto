@@ -1,0 +1,5 @@
+# expect: cannot assign to 'n': it is a borrowed parameter or loop variable
+def bump(n: ref[i64]):
+    n += 1
+x = 1
+bump(x)

@@ -1,0 +1,12 @@
+# expect: Pup.__init__ takes different parameters than Animal.__init__, but Animal.named builds its instances with cls(...)
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+    @classmethod
+    def named(cls, name: str) -> Animal:
+        return cls(name)
+class Pup(Animal):
+    def __init__(self, name: str, age: i64):
+        super().__init__(name)
+        self.age = age
+x = Pup.named("p")

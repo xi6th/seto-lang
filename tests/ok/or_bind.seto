@@ -1,0 +1,77 @@
+# Or-patterns that bind variables, and float literal patterns
+class Shape(Enum):
+    Circle: f64
+    Square: f64
+    Rect: tuple[f64, f64]
+    Named: str
+    Alias: str
+    Empty: None
+
+def size(s: ref[Shape]) -> f64:
+    match s:
+        case Shape.Circle(r) | Shape.Square(r):          # both bind r: f64
+            return r
+        case Shape.Rect(w, _):
+            return w
+        case _:
+            return 0.0
+
+def label(s: Shape) -> str:                               # consuming: the str moves out
+    match move(s):
+        case Shape.Named(n) | Shape.Alias(n):
+            return n
+        case Shape.Empty:
+            return "empty"
+        case _:
+            return "other"
+
+def pair(p: ref[list[i64]]) -> i64:
+    match len(p):
+        case 0 | 1:
+            return 0
+        case n if n > 3:
+            return n
+        case _:
+            return 1
+
+def kind(x: f64) -> str:
+    match x:
+        case 0.0:
+            return "zero"
+        case 1.5 | 2.5:
+            return "half"
+        case -1.0:
+            return "minus one"
+        case v if v > 100.0:
+            return "big"
+        case _:
+            return "other"
+
+def either(a: ref[Shape]) -> i64:
+    match a:
+        case Shape.Circle(r) | Shape.Square(r) if r > 5.0:
+            return 1
+        case Shape.Circle(_) | Shape.Square(_):
+            return 2
+        case _:
+            return 3
+
+print(size(Shape.Circle(2.0)))
+print(size(Shape.Square(3.0)))
+print(size(Shape.Rect(4.0, 1.0)))
+print(size(Shape.Empty))
+print(label(Shape.Named("a" + "b")))
+print(label(Shape.Alias("c" + "d")))
+print(label(Shape.Empty))
+print(label(Shape.Circle(1.0)))
+print(pair([1]))
+print(pair([1, 2, 3, 4, 5]))
+print(pair([1, 2]))
+print(kind(0.0))
+print(kind(2.5))
+print(kind(-1.0))
+print(kind(500.0))
+print(kind(7.0))
+print(either(Shape.Circle(9.0)))
+print(either(Shape.Square(1.0)))
+print(either(Shape.Empty))

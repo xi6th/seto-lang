@@ -1,0 +1,86 @@
+# mut[int], mut[f64], mut[bool]: a mutable borrow of a plain value (a variable, list item or field)
+class Counter:
+    def __init__(self):
+        self.hits = 0
+        self.ratio = 0.5
+        self.done = False
+
+def bump(n: mut[i64]):
+    n += 1
+
+def add(n: mut[i64], by: i64) -> i64:
+    n = n + by
+    return n
+
+def swap(a: mut[i64], b: mut[i64]):
+    t = a
+    a = b
+    b = t
+
+def scale(x: mut[f64], k: f64):
+    x = x * k
+
+def flip(b: mut[bool]):
+    b = not b
+
+def twice(n: mut[i64]):
+    bump(n)                      # the address is forwarded
+    bump(n)
+
+def fill(n: mut[u8], v: u8):
+    n = v
+
+x = 10
+bump(x)
+bump(x)
+print(x)
+print(add(x, 5))
+print(x)
+
+a = 1
+b = 2
+swap(a, b)
+print(a)
+print(b)
+
+f = 1.5
+scale(f, 4.0)
+print(f)
+
+ok = True
+flip(ok)
+print(ok)
+
+twice(x)
+print(x)
+
+xs = [1, 2, 3]
+bump(xs[1])
+add(xs[2], 10)
+print(xs)
+
+c = Counter()
+bump(c.hits)
+bump(c.hits)
+scale(c.ratio, 3.0)
+flip(c.done)
+print(c.hits)
+print(c.ratio)
+print(c.done)
+
+small: u8 = 7
+fill(small, 200)
+print(small)
+
+total = 0
+for i in range(5):
+    add(total, i)
+print(total)
+
+def in_function() -> i64:
+    local = 100
+    bump(local)
+    twice(local)
+    return local
+
+print(in_function())

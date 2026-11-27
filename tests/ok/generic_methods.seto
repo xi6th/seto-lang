@@ -1,0 +1,45 @@
+# Generic classes: methods with their own type parameters, classmethods and staticmethods
+class Box[T]:
+    def __init__(self, value: T):
+        self.value = value
+
+    def get(self) -> T:
+        return self.value.clone()
+
+    def map_to[U](self, other: U) -> Pair[T, U]:
+        return Pair(self.get(), other)
+
+    @staticmethod
+    def of(v: T) -> Box[T]:
+        return Box(v)
+
+    @classmethod
+    def make(cls, v: T) -> Box[T]:
+        return cls(v)
+
+class Pair[A, B]:
+    first: A
+    second: B
+
+class Util:
+    def __init__(self):
+        self.n = 3
+
+    def repeat[T](self, x: T) -> list[T]:
+        out: list[T] = []
+        for i in range(self.n):
+            out.append(x.clone())
+        return out
+
+b = Box(5)
+print(b.map_to("x"))
+print(b.map_to(2.5))
+print(b.map_to(True))
+
+print(Box[i64].of(5).get())
+print(Box[str].make("s").get())
+print(Box.of(7).get())
+
+u = Util()
+print(u.repeat(1))
+print(u.repeat("ab"))

@@ -1,0 +1,7 @@
+# expect: only one base class
+class A:
+    x: i64
+class B:
+    y: i64
+class C(A, B):
+    z: i64

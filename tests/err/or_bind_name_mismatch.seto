@@ -1,0 +1,10 @@
+# expect: every alternative of an or-pattern must bind the same variables with the same types
+class S(Enum):
+    A: i64
+    B: i64
+x: S = S.A(1)
+match x:
+    case S.A(v) | S.B(_):
+        print(1)
+    case _:
+        print(2)

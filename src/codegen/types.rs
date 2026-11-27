@@ -6,7 +6,7 @@
 //! print values without knowing their types. A unit variant (`Shape.Empty`) is a single immortal
 //! static object.
 
-use super::generics::mangle;
+use super::generics::{mangle, parse_ty};
 use super::*;
 use crate::parser::{Arm, Func, Op, Pattern, TypeKind};
 use numeric::is_literal_expr;
@@ -115,6 +115,9 @@ enum Source {
     Whole(String),
     /// A field of an object: (operand holding the object pointer, byte offset).
     Field(String, usize),
+    /// A name bound by every alternative of an or-pattern: which alternative matched (the
+    /// selector operand) says which source to move out of.
+    Choice(String, Vec<Source>),
 }
 
 struct Bind {
@@ -222,8 +225,10 @@ impl Gen {
         let mut remaining: Vec<&TypeDef> = types.iter().collect();
         while !remaining.is_empty() {
             let before = remaining.len();
+            let concrete: HashSet<&str> = types.iter().map(|t| t.name.as_str()).collect();
             remaining.retain(|td| {
-                let ready = td.parent.as_ref().is_none_or(|p| done.contains(p));
+                // A parent that is an instance of a generic class is already set up.
+                let ready = td.parent.as_ref().is_none_or(|p| done.contains(p) || !concrete.contains(p.as_str()));
                 if ready {
                     done.insert(td.name.clone());
                     order.push(td.name.clone());
@@ -314,7 +319,13 @@ impl Gen {
     pub(super) fn resolve_bases(&mut self, concrete: &mut [TypeDef]) -> R<()> {
         for td in concrete.iter_mut() {
             let (mut parent, mut traits) = (None, Vec::new());
-            for b in &td.bases {
+            let bases = td.bases.clone();
+            for b in &bases {
+                // `Base[i64]`: an instance of a generic class.
+                let b = &match parse_ty(b, &HashSet::new()) {
+                    Some(Ty::App(base, args)) => self.instantiate_type(&base, &args, td.line)?,
+                    _ => b.clone(),
+                };
                 match self.types.get(b).map(|t| &t.kind) {
                     Some(TypeKind::Protocol(_)) => traits.push(b.clone()),
                     Some(TypeKind::Struct(_)) if parent.is_none() => parent = Some(b.clone()),
@@ -453,6 +464,7 @@ impl Gen {
             if let Some(f) = funcs.iter().find(|f| f.name == format!("{cname}.__init__")) {
                 self.infer_init(&cname, f)?;
             }
+            self.prepared.insert(cname.clone());
         }
         for key in self.prop_getters.iter().chain(self.prop_setters.iter()) {
             let (owner, name) = key.split_once('.').unwrap();
@@ -519,6 +531,18 @@ impl Gen {
     /// Virtual methods: each class's vtable starts with its parent's, an override keeps its slot.
     pub(super) fn build_vtables(&mut self, funcs: &[Func]) -> R<()> {
         for cname in self.topo.clone() {
+            // An instance of a generic class built its own table when it was instantiated.
+            if self.types[&cname].origin.is_some() && self.vt_layout.contains_key(&cname) {
+                continue;
+            }
+            self.build_vtable_for(&cname, funcs)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn build_vtable_for(&mut self, cname: &str, funcs: &[Func]) -> R<()> {
+        let cname = cname.to_string();
+        {
             let parent = self.types[&cname].parent.clone();
             let mut layout = parent.as_ref().map(|p| self.vt_layout[p].clone()).unwrap_or_default();
             for f in funcs {
@@ -641,7 +665,7 @@ impl Gen {
             let nm = self.str_lit(&crate::modules::display_name(&tn));
             if matches!(td.kind, TypeKind::Protocol(_)) {
                 // A protocol's descriptor is only an identity to look method tables up by.
-                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0");
+                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0");
                 continue;
             }
             // (variant name, field names when it has them, payload types)
@@ -657,9 +681,10 @@ impl Gen {
             let hook = |g: &Self, m: &str| g.method_sig(&tn, m).map_or("0".to_string(), |s| s.sym);
             let (h_str, h_repr, h_eq, h_del) = (hook(self, "__str__"), hook(self, "__repr__"), hook(self, "__eq__"), hook(self, "__del__"));
             let h_copy = hook(self, "__copy__");
+            let h_init = hook(self, "__init__");
             let _ = writeln!(
                 out,
-                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}, {h_copy}",
+                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}, {h_copy}, {h_init}",
                 variants.len()
             );
             // The vtable: this class's implementation of each virtual method, by slot.
@@ -732,7 +757,8 @@ impl Gen {
     }
 
     /// Lower each argument (it moves into the object) and push it.
-    fn push_payload(&mut self, what: &str, args: &[&Expr], tys: &[Ty], line: usize) -> R<()> {
+    fn push_payload(&mut self, what: &str, args: &[&Expr], tys: &[Ty], line: usize) -> R<Vec<usize>> {
+        let mut held = Vec::new();
         if args.len() != tys.len() {
             return Err(format!("line {line}: {what} takes {} value(s), got {}", tys.len(), args.len()));
         }
@@ -742,10 +768,11 @@ impl Gen {
             if !self.compatible(&got, want) {
                 return Err(format!("line {line}: {what} expects {want}, got {got}"));
             }
+            held.extend(self.hold_owned(want));
             self.emit("push rax");
             self.depth += 1;
         }
-        Ok(())
+        Ok(held)
     }
 
     /// `Point(1.0, 2.0)`
@@ -781,8 +808,9 @@ impl Gen {
         defaults.resize(names.len(), None);
         let refs: Vec<&Expr> = args.iter().collect();
         let bound = self.bind_args(name, &names, &defaults, &refs, line)?;
-        self.push_payload(&format!("{name}()"), &bound, &tys, line)?;
+        let held = self.push_payload(&format!("{name}()"), &bound, &tys, line)?;
         self.emit_obj_new(name, 0, tys.len());
+        self.release_held(&held);
         Ok(Ty::Named(name.to_string()))
     }
 
@@ -799,12 +827,13 @@ impl Gen {
             None => return Err(format!("line {line}: {tn}.{variant} carries {} value(s); write {tn}.{variant}(...)", tys.len())),
             Some(a) => {
                 let refs: Vec<&Expr> = a.iter().collect();
-                self.push_payload(&format!("{tn}.{variant}"), &refs, &tys, line)?;
+                let held = self.push_payload(&format!("{tn}.{variant}"), &refs, &tys, line)?;
                 if tys.is_empty() {
                     self.emit(&format!("lea rax, [rip + .LU_{}_{idx}]", mangle(tn)));
                 } else {
                     self.emit_obj_new(tn, idx, tys.len());
                 }
+                self.release_held(&held);
             }
         }
         Ok(Ty::Named(tn.to_string()))
@@ -854,6 +883,62 @@ impl Gen {
     /// Does `inner` have a class type that defines `special`?
     pub(super) fn unary_overload_possible(&mut self, inner: &Expr, special: &str) -> bool {
         matches!(self.type_of(inner), Ok(Ty::Named(tn)) if self.find_method(&tn, special).is_some())
+    }
+
+    /// The address of a variable, list item or field holding a plain value (an integer, float or
+    /// bool), left in rax: what a `mut[i64]`-style parameter receives. Returns the value's type.
+    pub(super) fn place_addr(&mut self, e: &Expr, line: usize) -> R<Ty> {
+        self.require_mut_place(e, line)?;
+        match e {
+            Expr::Var(name, vline) => {
+                if let Some(v) = self.vars.get(name).cloned() {
+                    match v.kind {
+                        Kind::Owned => self.emit(&format!("lea rax, {}", Self::slot_addr(v.slot))),
+                        Kind::MutRef => self.emit(&format!("mov rax, {}", Self::slot_addr(v.slot))), // forward the address
+                        Kind::Ref => unreachable!("rejected by require_mut_place"),
+                    }
+                    Ok(v.ty)
+                } else if let Some(ty) = self.globals.get(name).cloned() {
+                    self.emit(&format!("lea rax, [rip + {}]", Self::global_sym(name)));
+                    Ok(ty)
+                } else {
+                    Err(format!("line {vline}: unknown variable '{name}'"))
+                }
+            }
+            Expr::Index(obj, idx, iline) => {
+                let ot = self.expr_ref(obj)?;
+                let Ty::List(elem) = &ot else {
+                    return Err(format!("line {iline}: only a list item can be passed as mut[...], not an item of a {ot}"));
+                };
+                if elem.is_heap() {
+                    return Err(format!("line {iline}: this list holds {elem}, which is passed by pointer already: use a mut[{elem}] on the list itself"));
+                }
+                self.emit("push rax");
+                self.depth += 1;
+                self.int_operand(idx, "index", *iline)?;
+                self.emit("mov rsi, rax");
+                self.emit("pop rdi");
+                self.depth -= 1;
+                self.emit(&format!("mov rdx, {}", iline % 1_000_000));
+                self.call("rt_list_addr");
+                Ok((**elem).clone())
+            }
+            Expr::Field(obj, fname, fline) => {
+                let ot = self.expr_ref(obj)?;
+                let Ty::Named(tn) = &ot else {
+                    return Err(format!("line {fline}: a {ot} has no field '{fname}'"));
+                };
+                let Some(fields) = self.struct_fields(tn) else {
+                    return Err(format!("line {fline}: '{tn}' has no fields"));
+                };
+                let Some(i) = fields.iter().position(|f| f.0 == *fname) else {
+                    return Err(format!("line {fline}: {tn} has no field '{fname}'"));
+                };
+                self.emit(&format!("lea rax, [rax + {}]", FIELDS + 8 * i));
+                Ok(fields[i].1.clone())
+            }
+            _ => Err(format!("line {line}: only a variable, a list item or a field can be passed as a mut[...] argument")),
+        }
     }
 
     /// `-x` and `~x` on a class with `__neg__` / `__invert__`.
@@ -931,6 +1016,28 @@ impl Gen {
         self.emit("mov rax, rcx");
         let own = if payload.is_heap() { Own::Owned } else { Own::Value };
         Ok((payload.clone(), own))
+    }
+
+    /// `cls(args)` in a classmethod of `owner`: build an instance of the class the method was called
+    /// on (its descriptor is in the hidden `$cls`) and run that class's own `__init__`.
+    pub(super) fn construct_dynamic(&mut self, owner: &str, args: &[Expr], line: usize) -> R<Ty> {
+        let key = self.find_method(owner, "__init__").expect("checked by the caller");
+        let mut sig = self.sigs[&key].clone();
+        sig.init_call = true;
+        let cls_slot = self.vars["$cls"].slot;
+        self.emit(&format!("mov rdi, {}", Self::slot_addr(cls_slot)));
+        self.call("rt_obj_new_dyn");
+        let id = self.label();
+        let slot_name = format!("$new{id}");
+        let slot = self.hidden_ty(slot_name.clone(), Ty::Named(owner.to_string()), Kind::Owned);
+        self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        let this = Expr::Var(slot_name, line);
+        let mut all: Vec<&Expr> = vec![&this];
+        all.extend(args.iter());
+        self.call_sig(&sig, &key, &all, line)?;
+        self.emit(&format!("mov rax, {}", Self::slot_addr(slot)));
+        self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(slot)));
+        Ok(Ty::Named(owner.to_string()))
     }
 
     /// `obj.field`: a copy for plain fields, a borrow for heap fields (they cannot be moved out).
@@ -1091,13 +1198,7 @@ impl Gen {
                         v.kind = Kind::Owned;
                     }
                     self.owned_slots.push(*s);
-                    match &b.source {
-                        Source::Whole(op) => self.emit(&format!("mov qword ptr {op}, 0")),
-                        Source::Field(obj, off) => {
-                            self.emit(&format!("mov rax, {obj}"));
-                            self.emit(&format!("mov qword ptr [rax + {off}], 0"));
-                        }
-                    }
+                    self.null_source(&b.source);
                 }
             }
             for s in &arm.body {
@@ -1138,6 +1239,26 @@ impl Gen {
         }
         self.pop_scope();
         Ok(())
+    }
+
+    /// Take a bound value out of the scrutinee: null the place it came from.
+    fn null_source(&mut self, s: &Source) {
+        match s {
+            Source::Whole(op) => self.emit(&format!("mov qword ptr {op}, 0")),
+            Source::Field(obj, off) => {
+                self.emit(&format!("mov rax, {obj}"));
+                self.emit(&format!("mov qword ptr [rax + {off}], 0"));
+            }
+            Source::Choice(sel, sources) => {
+                let l = self.label();
+                for (i, src) in sources.iter().enumerate() {
+                    self.emit(&format!("cmp qword ptr {sel}, {i}"));
+                    self.emit(&format!("jne .Lchs{l}_{i}"));
+                    self.null_source(src);
+                    self.place(&format!(".Lchs{l}_{i}"));
+                }
+            }
+        }
     }
 
     /// Emit a test of `pat` against the value in operand `val`; jump to `fail` if it does not
@@ -1237,20 +1358,71 @@ impl Gen {
                 }
             }
             Pattern::Or(alts) => {
-                if alts.iter().any(has_capture) {
-                    return Err(format!("line {line}: an or-pattern cannot bind variables yet"));
-                }
+                // Alternatives may bind variables if every one binds the same names with the same
+                // types; each bound value is copied into a shared slot once its alternative matched.
                 let ok = self.label();
+                let any_binds = alts.iter().any(has_capture);
+                let sel = if any_binds { Some(self.hidden(format!("$orsel{ok}"))) } else { None };
+                let mut shared: Vec<(String, Ty, usize)> = Vec::new();
+                let mut per_alt: Vec<Vec<Bind>> = Vec::new();
                 for (j, alt) in alts.iter().enumerate() {
                     let last = j + 1 == alts.len();
                     let nextalt = if last { fail.to_string() } else { format!(".Lalt{}_{j}", self.label()) };
-                    self.pattern(alt, ty, val, &nextalt, binds, None, line)?;
+                    let mut local: Vec<Bind> = Vec::new();
+                    self.pattern(alt, ty, val, &nextalt, &mut local, None, line)?;
+                    if let Some(sel) = sel {
+                        let mut mine: Vec<(&str, &Ty)> = local.iter().map(|b| (b.name.as_str(), &b.ty)).collect();
+                        mine.sort_by(|a, b| a.0.cmp(b.0));
+                        if j == 0 {
+                            for (n, t) in &mine {
+                                let slot = self.hidden(format!("$orb{ok}_{n}"));
+                                shared.push((n.to_string(), (*t).clone(), slot));
+                            }
+                            shared.sort_by(|a, b| a.0.cmp(&b.0));
+                        } else if mine.len() != shared.len() || mine.iter().zip(&shared).any(|(m, s)| m.0 != s.0 || *m.1 != s.1) {
+                            return Err(format!(
+                                "line {line}: every alternative of an or-pattern must bind the same variables with the same types"
+                            ));
+                        }
+                        self.emit(&format!("mov qword ptr {}, {j}", Self::slot_addr(sel)));
+                        for b in &local {
+                            let slot = shared.iter().find(|s| s.0 == b.name).map(|s| s.2).unwrap();
+                            self.emit(&format!("mov rax, {}", b.value));
+                            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+                        }
+                    }
+                    per_alt.push(local);
                     self.emit(&format!("jmp .Lor{ok}"));
                     if !last {
                         self.place(&nextalt);
                     }
                 }
                 self.place(&format!(".Lor{ok}"));
+                if let Some(sel) = sel {
+                    let mut maps: Vec<HashMap<String, Bind>> =
+                        per_alt.into_iter().map(|l| l.into_iter().map(|b| (b.name.clone(), b)).collect()).collect();
+                    for (name, bty, slot) in shared {
+                        let sources: Vec<Source> = maps.iter_mut().map(|m| m.remove(&name).unwrap().source).collect();
+                        binds.push(Bind {
+                            name,
+                            ty: bty,
+                            value: Self::slot_addr(slot),
+                            source: Source::Choice(Self::slot_addr(sel), sources),
+                        });
+                    }
+                }
+            }
+            Pattern::Float(x) => {
+                if *ty != Ty::Float {
+                    return Err(format!("line {line}: cannot match a {ty} against the float {x}"));
+                }
+                self.emit(&format!("mov rax, {val}"));
+                self.emit(&format!("mov rcx, {}", x.to_bits() as i64));
+                self.emit("movq xmm0, rax");
+                self.emit("movq xmm1, rcx");
+                self.emit("ucomisd xmm0, xmm1");
+                self.emit(&format!("jne {fail}"));
+                self.emit(&format!("jp {fail}")); // NaN matches nothing
             }
         }
         Ok(())

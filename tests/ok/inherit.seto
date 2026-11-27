@@ -88,7 +88,7 @@ print(d.speak())
 x: Animal = d.clone()                            # a clone keeps its real class
 print(x.speak())
 print(x == d)
-print(Dog.named("auto").speak())                 # cls is the class where the classmethod is defined
+print(Animal.named("auto").speak())
 print(Animal.named("auto").speak())
 print(len(zoo))
 print("end")

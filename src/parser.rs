@@ -261,6 +261,7 @@ pub enum Pattern {
     Wild,
     Capture(String),
     Int(i128),
+    Float(f64),
     Str(String),
     Bool(bool),
     /// `Shape.Circle(r)` (an enum variant) or `Point(x, y)` (a class, `variant` is None).
@@ -687,8 +688,9 @@ impl Parser {
         };
         let is_classmethod = decos.iter().any(|d| d == "classmethod");
         let (own_generics, own_bounds) = self.generic_params()?;
-        let generics = if owner.is_some() { self.tparams.clone() } else { own_generics.clone() };
-        let bounds = if owner.is_some() { Vec::new() } else { own_bounds };
+        let class_count = self.tparams.len() - own_generics.len();
+        let generics = if owner.is_some() { self.tparams[..class_count].to_vec() } else { own_generics.clone() };
+        let bounds = own_bounds;
         let name = match (owner, decos.iter().find_map(|d| d.strip_prefix("setter:"))) {
             (Some(o), Some(prop)) if prop == name => format!("{o}.{name}__set"),
             (Some(_), Some(prop)) => return Err(format!("line {line}: @{prop}.setter must decorate a method named '{prop}'")),
@@ -808,6 +810,17 @@ impl Parser {
                 match self.next().tok {
                     Tok::Ident(b) if b == "Enum" => is_enum = true,
                     Tok::Ident(b) if b == "Protocol" => is_protocol = true,
+                    Tok::Ident(b) if *self.peek() == Tok::LBracket => {
+                        // A generic base with type arguments: class Derived[T](Base[T])
+                        self.next();
+                        let mut args = vec![self.type_name()?];
+                        while *self.peek() == Tok::Comma {
+                            self.next();
+                            args.push(self.type_name()?);
+                        }
+                        self.expect(Tok::RBracket, "']'")?;
+                        bases.push(Ty::App(b, args).to_string());
+                    }
                     Tok::Ident(b) => bases.push(b),
                     _ => return Err(format!("line {line}: expected a base class name")),
                 }
@@ -1073,8 +1086,10 @@ impl Parser {
         let line = t.line;
         match t.tok {
             Tok::Int(n) => Ok(Pattern::Int(n as i128)),
+            Tok::Float(x) => Ok(Pattern::Float(x)),
             Tok::Minus => match self.next().tok {
                 Tok::Int(n) => Ok(Pattern::Int(-(n as i128))),
+                Tok::Float(x) => Ok(Pattern::Float(-x)),
                 other => Err(format!("line {line}: expected a number after '-', found {other:?}")),
             },
             Tok::Str(s) => Ok(Pattern::Str(s)),

@@ -1,0 +1,7 @@
+# expect: 'xs' is used twice in this call, and one use moves it or borrows it mutably
+def swap(a: mut[i64], b: mut[i64]):
+    t = a
+    a = b
+    b = t
+xs = [1, 2, 3]
+swap(xs[0], xs[2])

@@ -167,6 +167,7 @@ impl Gen {
             ret,
             vslot: None,
             islot: None,
+            init_call: false,
         };
         let t = self.call_sig(&sig, name, &[recv], line)?;
         Ok(Some(t.map(|t| {

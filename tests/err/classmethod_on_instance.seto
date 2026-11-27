@@ -1,0 +1,9 @@
+# expect: is a classmethod: call it on the class, as Animal.named(...)
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+    @classmethod
+    def named(cls, name: str) -> Animal:
+        return cls(name)
+a = Animal("x")
+b = a.named("y")

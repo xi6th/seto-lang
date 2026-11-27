@@ -19,6 +19,7 @@ fn sig(sym: String, params: Vec<Ty>, ret: Option<Ty>) -> Sig {
         ret,
         vslot: None,
         islot: None,
+        init_call: false,
     }
 }
 

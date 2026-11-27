@@ -1,0 +1,37 @@
+# cls is the class a classmethod was called on, so Dog.named(...) builds a Dog
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+
+    def speak(self) -> str:
+        return "..."
+
+    @classmethod
+    def named(cls, name: str) -> Animal:
+        return cls(name)
+
+    @classmethod
+    def twin(cls, name: str) -> Animal:
+        return cls.named(name + "2")           # forwards the class it was called on
+
+    @classmethod
+    def count_label(cls) -> str:
+        return "animals"
+
+class Dog(Animal):
+    def speak(self) -> str:
+        return "woof"
+
+class Cat(Animal):
+    def speak(self) -> str:
+        return "meow"
+
+print(Animal.named("a").speak())
+print(Dog.named("d").speak())
+print(Cat.named("c").speak())
+print(Dog.twin("t").speak())
+print(Dog.twin("t").name)
+print(Cat.count_label())
+x: Animal = Dog.named("k")
+print(isinstance(x, Dog))
+print(isinstance(Animal.named("z"), Dog))

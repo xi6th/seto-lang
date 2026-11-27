@@ -38,6 +38,7 @@ struct Sig {
     ret: Option<Ty>,
     vslot: Option<usize>, // call through this vtable slot instead of directly
     islot: Option<(String, usize)>, // call through a protocol's method table: (protocol, slot)
+    init_call: bool, // call the object's own __init__ through its descriptor (cls(...) in a classmethod)
 }
 
 struct Builtin {
@@ -114,7 +115,7 @@ pub struct Gen {
     globals: BTreeMap<String, Ty>,     // top-level variables of main, stored in .bss
     global_order: Vec<String>,         // ... in the order they were first assigned (dropped in reverse)
     global_decl: HashSet<String>,      // names declared `global` in the current function
-    loops: Vec<(String, String)>,      // (continue label, break label) of enclosing loops
+    loops: Vec<(String, String, usize)>, // (continue label, break label, scope depth of the body) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
     types: HashMap<String, TypeDef>,   // classes and enums
@@ -131,6 +132,9 @@ pub struct Gen {
     closure_info: HashMap<String, closures::ClosureInfo>, // what each lambda / nested def captures
     fn_values: std::collections::BTreeSet<String>, // functions used as values (they need a thunk and a static object)
     closure_borrow: bool,              // the lambda being lowered is a ref[Callable] argument: borrow, do not move
+    cls_builders: HashSet<String>,     // "Owner.method" of classmethods that build instances with cls(...)
+    generic_parents: HashSet<String>,  // names that some class (possibly generic) inherits from
+    prepared: HashSet<String>,         // classes whose fields and constructor are settled
     defers: Vec<concurrency::Deferred>, // `defer`s of the current function, run in its epilogue
     zero_slots: Vec<usize>,            // non-owned slots that must start out as 0 (defer flags)
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
@@ -207,7 +211,7 @@ struct Snapshot {
     moved: HashMap<String, usize>,
     temps: Vec<usize>,
     diverged: bool,
-    loops: Vec<(String, String)>,
+    loops: Vec<(String, String, usize)>,
     loop_borrows: Vec<String>,
     scopes: Vec<Vec<String>>,
     back: HashMap<String, usize>,
@@ -244,6 +248,9 @@ impl Gen {
             closure_info: HashMap::new(),
             fn_values: std::collections::BTreeSet::new(),
             closure_borrow: false,
+            cls_builders: HashSet::new(),
+            generic_parents: HashSet::new(),
+            prepared: HashSet::new(),
             defers: Vec::new(),
             zero_slots: Vec::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None, closure: false },
@@ -278,8 +285,20 @@ impl Gen {
             }
         }
         let mut plain: Vec<Func> = Vec::new();
+        for td in &prog.types {
+            for b in &td.bases {
+                self.generic_parents.insert(b.split('[').next().unwrap_or(b).to_string());
+            }
+        }
+        for n in self.generic_parents.clone() {
+            // Calls on a class that has subclasses must be virtual, even when a generic subclass is
+            // only instantiated later.
+            if matches!(self.types.get(&n).map(|t| &t.kind), Some(crate::parser::TypeKind::Struct(_))) {
+                self.has_children.insert(n);
+            }
+        }
         for f in &prog.funcs {
-            if f.generics.is_empty() {
+            if f.generics.is_empty() && f.method_generics.is_empty() {
                 plain.push(f.clone());
             } else if let Some((owner, _)) = f.name.split_once('.') {
                 if self.generic_types.contains_key(owner) {
@@ -363,6 +382,9 @@ impl Gen {
             self.register_sig(f)?;
             if f.decorators.iter().any(|d| d == "required") {
                 self.required.insert(f.name.clone());
+            }
+            if f.decorators.iter().any(|d| d == "classmethod") && generics::body_mentions(f, "cls") {
+                self.cls_builders.insert(f.name.clone());
             }
         }
 
@@ -461,6 +483,11 @@ impl Gen {
         let closure = self.closure_info.get(&f.name).cloned();
         self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main, cls, owner, closure: closure.is_some() };
 
+        let is_classmethod = f.decorators.iter().any(|d| d == "classmethod");
+        if is_classmethod {
+            self.declare_var("$cls", Ty::INT, Kind::Owned); // the class it was called on
+        }
+        let nparams = f.params.len() + usize::from(is_classmethod);
         for (name, ty) in &f.params {
             let (kind, inner) = split_ref(ty);
             self.declare_var(name, inner, kind);
@@ -492,10 +519,10 @@ impl Gen {
         if frame > 0 {
             let _ = writeln!(out, "    sub rsp, {frame}");
         }
-        for (i, reg) in ARG_REGS.iter().enumerate().take(f.params.len()) {
+        for (i, reg) in ARG_REGS.iter().enumerate().take(nparams) {
             let _ = writeln!(out, "    mov {}, {reg}", Self::slot_addr(i));
         }
-        for &slot in self.owned_slots.iter().filter(|&&s| s >= f.params.len()) {
+        for &slot in self.owned_slots.iter().filter(|&&s| s >= nparams) {
             let _ = writeln!(out, "    mov qword ptr {}, 0", Self::slot_addr(slot));
         }
         for &slot in &self.zero_slots {
@@ -648,6 +675,27 @@ impl Gen {
         }
     }
 
+    /// Emit drops for the owned heap variables of every open scope from index `depth` inward,
+    /// without closing the scopes (code after a `break` or `continue` is still compiled).
+    fn drop_scopes_from(&mut self, depth: usize) {
+        let mut slots: Vec<usize> = Vec::new();
+        for scope in self.scopes[depth.min(self.scopes.len())..].iter().rev() {
+            for name in scope.iter().rev() {
+                if let Some(v) = self.vars.get(name) {
+                    if v.kind == Kind::Owned && v.ty.is_heap() {
+                        slots.push(v.slot);
+                    }
+                }
+            }
+        }
+        for slot in slots {
+            let addr = Self::slot_addr(slot);
+            self.emit(&format!("mov rdi, {addr}"));
+            self.call("rt_drop");
+            self.emit(&format!("mov qword ptr {addr}, 0"));
+        }
+    }
+
     fn block(&mut self, stmts: &[Stmt]) -> R<()> {
         self.push_scope();
         for s in stmts {
@@ -698,6 +746,15 @@ impl Gen {
             }
         }
         let loc = if let Some(v) = self.vars.get(name).cloned() {
+            if v.kind == Kind::MutRef && !v.ty.is_heap() {
+                // A mut[int]-style parameter holds the address of the caller's variable: write through it.
+                if !self.compatible(&ty, &v.ty) {
+                    return Err(mismatch(&v.ty));
+                }
+                self.emit(&format!("mov rcx, {}", Self::slot_addr(v.slot)));
+                self.emit("mov [rcx], rax");
+                return Ok(());
+            }
             if v.kind != Kind::Owned {
                 return Err(format!("line {line}: cannot assign to '{name}': it is a borrowed parameter or loop variable"));
             }
@@ -763,6 +820,9 @@ impl Gen {
             self.emit(&format!("mov rax, [rax + {off}]")); // read the captured value from the environment
         }
         if !ty.is_heap() {
+            if kind == Kind::MutRef && is_local {
+                self.emit("mov rax, [rax]"); // the slot holds an address: read through it
+            }
             return Ok((ty, Own::Value));
         }
         // Null means the variable was never assigned (or its block was skipped).
@@ -778,6 +838,28 @@ impl Gen {
             Own::Place { name: name.to_string(), loc }
         };
         Ok((ty, own))
+    }
+
+    // ---- values in flight --------------------------------------------------------------------
+
+    /// An owned heap value is about to be pushed on the machine stack while the rest of the
+    /// expression is still being lowered. Keep a second reference to it in a hidden owned slot, so
+    /// that an early exit in the meantime (`try_()`) drops it with the function's other locals.
+    /// `release_held` clears the slots once the value has been handed over.
+    fn hold_owned(&mut self, ty: &Ty) -> Option<usize> {
+        if !ty.is_heap() {
+            return None;
+        }
+        let id = self.label();
+        let slot = self.hidden_ty(format!("$in{id}"), ty.clone(), Kind::Owned);
+        self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        Some(slot)
+    }
+
+    fn release_held(&mut self, slots: &[usize]) {
+        for s in slots {
+            self.emit(&format!("mov qword ptr {}, 0", Self::slot_addr(*s)));
+        }
     }
 
     // ---- temporaries -------------------------------------------------------------------------
@@ -1021,10 +1103,12 @@ impl Gen {
                 }
             }
             Stmt::Break(line) | Stmt::Continue(line) => {
-                let Some((cont, brk)) = self.loops.last().cloned() else {
+                let Some((cont, brk, depth)) = self.loops.last().cloned() else {
                     return Err(format!("line {line}: 'break' or 'continue' outside a loop"));
                 };
                 let target = if matches!(s, Stmt::Break(_)) { brk } else { cont };
+                // Leaving the iteration drops what the loop body owns, right now (not at function exit).
+                self.drop_scopes_from(depth);
                 self.emit(&format!("jmp {target}"));
                 let at_exit = self.moved.clone();
                 if matches!(s, Stmt::Break(_)) {
@@ -1089,7 +1173,7 @@ impl Gen {
                 self.cond(cond, "while", *line)?;
                 self.emit("cmp rax, 0");
                 self.emit(&format!("je .Lend{id}"));
-                self.loops.push((format!(".Ltop{id}"), format!(".Lend{id}")));
+                self.loops.push((format!(".Ltop{id}"), format!(".Lend{id}"), self.scopes.len()));
                 let saved = self.loop_enter();
                 self.diverged = false;
                 self.block(body)?;
@@ -1130,7 +1214,7 @@ impl Gen {
                 };
                 self.emit(&format!("{exit} .Lend{id}"));
                 self.store_var(name, Ty::Int(ity), *line)?;
-                self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
+                self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}"), self.scopes.len()));
                 let saved = self.loop_enter();
                 self.diverged = false;
                 self.block(body)?;
@@ -1223,7 +1307,7 @@ impl Gen {
         } else {
             self.store_var(var, elem.clone(), line)?;
         }
-        self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
+        self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}"), self.scopes.len()));
         let saved = self.loop_enter();
         self.diverged = false;
         self.block(body)?;
@@ -1346,6 +1430,7 @@ impl Gen {
                 ret: b.ret.clone(),
                 vslot: None,
                 islot: None,
+                init_call: false,
             })
             .ok_or(format!("line {line}: unknown function '{name}'"))
     }
@@ -1483,6 +1568,12 @@ impl Gen {
                 }
             }
         }
+        if name == "cls" && self.vars.contains_key("$cls") && !self.vars.contains_key("cls") {
+            let owner = self.cur.cls.clone().unwrap_or_default();
+            if self.find_method(&owner, "__init__").is_some() {
+                return self.construct_dynamic(&owner, args, line).map(Some);
+            }
+        }
         if self.is_type_name(name) {
             let tn = self.type_name_of(name);
             return self.construct_struct(&tn, args, line).map(Some);
@@ -1499,6 +1590,7 @@ impl Gen {
         // (variable, exclusive) for every argument rooted in a variable, to reject aliasing like
         // f(xs, xs) when one of them may change or move xs.
         let mut uses: Vec<(String, bool)> = Vec::new();
+        let mut held: Vec<usize> = Vec::new();
         for (a, pty) in bound.iter().zip(&sig.params) {
             let a: &Expr = a;
             let (kind, inner) = split_ref(pty);
@@ -1522,6 +1614,7 @@ impl Gen {
             let got = match kind {
                 Kind::Owned => self.expr_hint(a, Some(&inner))?,
                 Kind::Ref => self.expr_ref_hint(a, Some(&inner))?,
+                Kind::MutRef if !inner.is_heap() => self.place_addr(a, line)?,
                 Kind::MutRef => {
                     self.require_mut_place(a, line)?;
                     self.expr_ref_hint(a, Some(&inner))?
@@ -1530,6 +1623,9 @@ impl Gen {
             self.closure_borrow = false;
             if !self.compatible(&got, &inner) {
                 return Err(format!("line {line}: {name} expects {pty}, got {got}"));
+            }
+            if kind == Kind::Owned {
+                held.extend(self.hold_owned(&inner));
             }
             self.emit("push rax");
             self.depth += 1;
@@ -1550,8 +1646,16 @@ impl Gen {
             self.emit(&format!("pop {}", ARG_REGS[i]));
             self.depth -= 1;
         }
+        self.release_held(&held); // the callee owns the arguments now
         if through_protocol {
             self.call_reg("r11");
+            return Ok(sig.ret.clone());
+        }
+        if sig.init_call {
+            // The object's own class decides which __init__ runs (rdi is the new object).
+            self.emit("mov rax, [rdi + 16]");
+            self.emit("mov rax, [rax + 96]");
+            self.call_reg("rax");
             return Ok(sig.ret.clone());
         }
         match sig.vslot {
@@ -1700,7 +1804,33 @@ impl Gen {
         if let Some(tn) = &head {
             if let Some(key) = self.find_method(tn, name) {
                 let sig = self.sigs[&key].clone();
-                let refs: Vec<&Expr> = args.iter().collect();
+                // A classmethod gets the class it is called on (`Dog` in Dog.named(...), or its own
+                // `cls` when forwarded) as a hidden first argument.
+                if self.cls_builders.contains(&key) {
+                    // cls(...) runs the __init__ of the class it was called on: it must accept
+                    // the same arguments as the owner's.
+                    let owner = key.split('.').next().unwrap_or("").to_string();
+                    let forwarded = matches!(recv, Expr::Var(v, _) if v == "cls") && self.cur.cls.is_some();
+                    let target = if forwarded { self.cur.cls.clone().unwrap_or_default() } else { tn.clone() };
+                    if let (Some(ok), Some(tk)) = (self.find_method(&owner, "__init__"), self.find_method(&target, "__init__")) {
+                        if self.sigs[&tk].params[1..] != self.sigs[&ok].params[1..] {
+                            return Err(format!(
+                                "line {line}: {target}.__init__ takes different parameters than {owner}.__init__, but {key} builds its instances with cls(...)"
+                            ));
+                        }
+                    }
+                }
+                let class_arg = if sig.names.first().is_some_and(|n| n == "$cls") {
+                    Some(if matches!(recv, Expr::Var(v, _) if v == "cls") && self.vars.contains_key("$cls") {
+                        Expr::Var("$cls".to_string(), line)
+                    } else {
+                        Expr::Call("__class_desc".to_string(), vec![Expr::Str(tn.clone())], line)
+                    })
+                } else {
+                    None
+                };
+                let mut refs: Vec<&Expr> = class_arg.iter().collect();
+                refs.extend(args.iter());
                 let t = self.call_sig(&sig, &key, &refs, line)?;
                 return Ok(t.map(|t| {
                     let own = if t.is_heap() { Own::Owned } else { Own::Value };
@@ -1713,8 +1843,30 @@ impl Gen {
         // A method of a class or enum defined in the program.
         if name != "clone" {
             if let Ty::Named(tn) = self.type_of(recv)? {
+                // A method with its own type parameters (def map_to[U](self, ...)): a template that is
+                // instantiated per call, like a generic function. It is called directly, not virtually.
+                let mut owner = Some(tn.clone());
+                while let Some(o) = owner {
+                    let tkey = format!("{o}.{name}");
+                    if self.generic_funcs.contains_key(&tkey) {
+                        let mut all: Vec<&Expr> = vec![recv];
+                        all.extend(args.iter());
+                        if let Some(inst) = self.generic_call(&tkey, &all, hint, line)? {
+                            let sig = self.sigs[&inst].clone();
+                            let t = self.call_sig(&sig, &inst, &all, line)?;
+                            return Ok(t.map(|t| {
+                                let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                                (t, own)
+                            }));
+                        }
+                    }
+                    owner = self.types.get(&o).and_then(|t| t.parent.clone());
+                }
                 if let Some(key) = self.find_method(&tn, name) {
                     let mut sig = self.sigs[&key].clone();
+                    if sig.names.first().is_some_and(|n| n == "$cls") {
+                        return Err(format!("line {line}: '{name}' is a classmethod: call it on the class, as {tn}.{name}(...)"));
+                    }
                     // A method of a class that has subclasses is looked up in the object's own class.
                     if self.has_children.contains(&tn) {
                         sig.vslot = self.vt_layout.get(&tn).and_then(|l| l.iter().position(|m| m == name));
@@ -1968,11 +2120,13 @@ impl Gen {
                 };
                 // Lower every item (each moves into the list) onto the stack, then build the
                 // list from them in one runtime call.
+                let mut held: Vec<usize> = Vec::new();
                 for el in elems {
                     let got = self.expr_hint(el, Some(&elem_ty))?;
                     if !self.compatible(&got, &elem_ty) {
                         return Err(format!("line {line}: list items must all have one type: found {got} after {elem_ty}"));
                     }
+                    held.extend(self.hold_owned(&elem_ty));
                     self.emit("push rax");
                     self.depth += 1;
                 }
@@ -1980,6 +2134,7 @@ impl Gen {
                 self.emit(&format!("mov rsi, {}", elem_ty.tag()));
                 self.emit("mov rdx, rsp");
                 self.call("rt_list_from_rev");
+                self.release_held(&held);
                 if !elems.is_empty() {
                     self.emit(&format!("add rsp, {}", 8 * elems.len()));
                     self.depth -= elems.len();
@@ -2035,6 +2190,11 @@ impl Gen {
             Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {
                 self.method(recv, name, args, *line, hint)?.ok_or(format!("line {line}: '{name}' returns nothing"))
+            }
+            Expr::Call(name, args, _) if name == "__class_desc" => {
+                let Some(Expr::Str(c)) = args.first() else { unreachable!("built by the compiler") };
+                self.emit(&format!("lea rax, [rip + .LD_{}]", generics::mangle(c)));
+                Ok((Ty::INT, Own::Value))
             }
             Expr::Call(name, args, line) => {
                 if name == "print" {
