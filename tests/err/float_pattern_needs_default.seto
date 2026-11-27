@@ -1,0 +1,5 @@
+# expect: non-exhaustive match: not covered: other values
+x = 2.0
+match x:
+    case 1.0:
+        print(1)

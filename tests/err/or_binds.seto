@@ -1,4 +1,4 @@
-# expect: an or-pattern cannot bind variables yet
+# expect: every alternative of an or-pattern must bind the same variables with the same types
 class Shape(Enum):
     Circle: f64
     Rect: tuple[f64, f64]

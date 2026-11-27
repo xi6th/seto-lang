@@ -1,0 +1,7 @@
+# expect: cannot match a i64 against the float 1.5
+x = 3
+match x:
+    case 1.5:
+        print(1)
+    case _:
+        print(2)

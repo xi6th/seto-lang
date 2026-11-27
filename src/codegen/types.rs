@@ -115,6 +115,9 @@ enum Source {
     Whole(String),
     /// A field of an object: (operand holding the object pointer, byte offset).
     Field(String, usize),
+    /// A name bound by every alternative of an or-pattern: which alternative matched (the
+    /// selector operand) says which source to move out of.
+    Choice(String, Vec<Source>),
 }
 
 struct Bind {
@@ -1107,13 +1110,7 @@ impl Gen {
                         v.kind = Kind::Owned;
                     }
                     self.owned_slots.push(*s);
-                    match &b.source {
-                        Source::Whole(op) => self.emit(&format!("mov qword ptr {op}, 0")),
-                        Source::Field(obj, off) => {
-                            self.emit(&format!("mov rax, {obj}"));
-                            self.emit(&format!("mov qword ptr [rax + {off}], 0"));
-                        }
-                    }
+                    self.null_source(&b.source);
                 }
             }
             for s in &arm.body {
@@ -1154,6 +1151,26 @@ impl Gen {
         }
         self.pop_scope();
         Ok(())
+    }
+
+    /// Take a bound value out of the scrutinee: null the place it came from.
+    fn null_source(&mut self, s: &Source) {
+        match s {
+            Source::Whole(op) => self.emit(&format!("mov qword ptr {op}, 0")),
+            Source::Field(obj, off) => {
+                self.emit(&format!("mov rax, {obj}"));
+                self.emit(&format!("mov qword ptr [rax + {off}], 0"));
+            }
+            Source::Choice(sel, sources) => {
+                let l = self.label();
+                for (i, src) in sources.iter().enumerate() {
+                    self.emit(&format!("cmp qword ptr {sel}, {i}"));
+                    self.emit(&format!("jne .Lchs{l}_{i}"));
+                    self.null_source(src);
+                    self.place(&format!(".Lchs{l}_{i}"));
+                }
+            }
+        }
     }
 
     /// Emit a test of `pat` against the value in operand `val`; jump to `fail` if it does not
@@ -1253,20 +1270,71 @@ impl Gen {
                 }
             }
             Pattern::Or(alts) => {
-                if alts.iter().any(has_capture) {
-                    return Err(format!("line {line}: an or-pattern cannot bind variables yet"));
-                }
+                // Alternatives may bind variables if every one binds the same names with the same
+                // types; each bound value is copied into a shared slot once its alternative matched.
                 let ok = self.label();
+                let any_binds = alts.iter().any(has_capture);
+                let sel = if any_binds { Some(self.hidden(format!("$orsel{ok}"))) } else { None };
+                let mut shared: Vec<(String, Ty, usize)> = Vec::new();
+                let mut per_alt: Vec<Vec<Bind>> = Vec::new();
                 for (j, alt) in alts.iter().enumerate() {
                     let last = j + 1 == alts.len();
                     let nextalt = if last { fail.to_string() } else { format!(".Lalt{}_{j}", self.label()) };
-                    self.pattern(alt, ty, val, &nextalt, binds, None, line)?;
+                    let mut local: Vec<Bind> = Vec::new();
+                    self.pattern(alt, ty, val, &nextalt, &mut local, None, line)?;
+                    if let Some(sel) = sel {
+                        let mut mine: Vec<(&str, &Ty)> = local.iter().map(|b| (b.name.as_str(), &b.ty)).collect();
+                        mine.sort_by(|a, b| a.0.cmp(b.0));
+                        if j == 0 {
+                            for (n, t) in &mine {
+                                let slot = self.hidden(format!("$orb{ok}_{n}"));
+                                shared.push((n.to_string(), (*t).clone(), slot));
+                            }
+                            shared.sort_by(|a, b| a.0.cmp(&b.0));
+                        } else if mine.len() != shared.len() || mine.iter().zip(&shared).any(|(m, s)| m.0 != s.0 || *m.1 != s.1) {
+                            return Err(format!(
+                                "line {line}: every alternative of an or-pattern must bind the same variables with the same types"
+                            ));
+                        }
+                        self.emit(&format!("mov qword ptr {}, {j}", Self::slot_addr(sel)));
+                        for b in &local {
+                            let slot = shared.iter().find(|s| s.0 == b.name).map(|s| s.2).unwrap();
+                            self.emit(&format!("mov rax, {}", b.value));
+                            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+                        }
+                    }
+                    per_alt.push(local);
                     self.emit(&format!("jmp .Lor{ok}"));
                     if !last {
                         self.place(&nextalt);
                     }
                 }
                 self.place(&format!(".Lor{ok}"));
+                if let Some(sel) = sel {
+                    let mut maps: Vec<HashMap<String, Bind>> =
+                        per_alt.into_iter().map(|l| l.into_iter().map(|b| (b.name.clone(), b)).collect()).collect();
+                    for (name, bty, slot) in shared {
+                        let sources: Vec<Source> = maps.iter_mut().map(|m| m.remove(&name).unwrap().source).collect();
+                        binds.push(Bind {
+                            name,
+                            ty: bty,
+                            value: Self::slot_addr(slot),
+                            source: Source::Choice(Self::slot_addr(sel), sources),
+                        });
+                    }
+                }
+            }
+            Pattern::Float(x) => {
+                if *ty != Ty::Float {
+                    return Err(format!("line {line}: cannot match a {ty} against the float {x}"));
+                }
+                self.emit(&format!("mov rax, {val}"));
+                self.emit(&format!("mov rcx, {}", x.to_bits() as i64));
+                self.emit("movq xmm0, rax");
+                self.emit("movq xmm1, rcx");
+                self.emit("ucomisd xmm0, xmm1");
+                self.emit(&format!("jne {fail}"));
+                self.emit(&format!("jp {fail}")); // NaN matches nothing
             }
         }
         Ok(())

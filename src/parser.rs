@@ -204,6 +204,7 @@ pub enum Pattern {
     Wild,
     Capture(String),
     Int(i128),
+    Float(f64),
     Str(String),
     Bool(bool),
     /// `Shape.Circle(r)` (an enum variant) or `Point(x, y)` (a class, `variant` is None).
@@ -930,8 +931,10 @@ impl Parser {
         let line = t.line;
         match t.tok {
             Tok::Int(n) => Ok(Pattern::Int(n as i128)),
+            Tok::Float(x) => Ok(Pattern::Float(x)),
             Tok::Minus => match self.next().tok {
                 Tok::Int(n) => Ok(Pattern::Int(-(n as i128))),
+                Tok::Float(x) => Ok(Pattern::Float(-x)),
                 other => Err(format!("line {line}: expected a number after '-', found {other:?}")),
             },
             Tok::Str(s) => Ok(Pattern::Str(s)),
