@@ -104,7 +104,7 @@ pub struct Gen {
     globals: BTreeMap<String, Ty>,     // top-level variables of main, stored in .bss
     global_order: Vec<String>,         // ... in the order they were first assigned (dropped in reverse)
     global_decl: HashSet<String>,      // names declared `global` in the current function
-    loops: Vec<(String, String)>,      // (continue label, break label) of enclosing loops
+    loops: Vec<(String, String, usize)>, // (continue label, break label, scope depth of the body) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
     types: HashMap<String, TypeDef>,   // classes and enums
@@ -190,7 +190,7 @@ struct Snapshot {
     moved: HashMap<String, usize>,
     temps: Vec<usize>,
     diverged: bool,
-    loops: Vec<(String, String)>,
+    loops: Vec<(String, String, usize)>,
     loop_borrows: Vec<String>,
     scopes: Vec<Vec<String>>,
     back: HashMap<String, usize>,
@@ -612,6 +612,27 @@ impl Gen {
         }
     }
 
+    /// Emit drops for the owned heap variables of every open scope from index `depth` inward,
+    /// without closing the scopes (code after a `break` or `continue` is still compiled).
+    fn drop_scopes_from(&mut self, depth: usize) {
+        let mut slots: Vec<usize> = Vec::new();
+        for scope in self.scopes[depth.min(self.scopes.len())..].iter().rev() {
+            for name in scope.iter().rev() {
+                if let Some(v) = self.vars.get(name) {
+                    if v.kind == Kind::Owned && v.ty.is_heap() {
+                        slots.push(v.slot);
+                    }
+                }
+            }
+        }
+        for slot in slots {
+            let addr = Self::slot_addr(slot);
+            self.emit(&format!("mov rdi, {addr}"));
+            self.call("rt_drop");
+            self.emit(&format!("mov qword ptr {addr}, 0"));
+        }
+    }
+
     fn block(&mut self, stmts: &[Stmt]) -> R<()> {
         self.push_scope();
         for s in stmts {
@@ -966,10 +987,12 @@ impl Gen {
                 }
             }
             Stmt::Break(line) | Stmt::Continue(line) => {
-                let Some((cont, brk)) = self.loops.last().cloned() else {
+                let Some((cont, brk, depth)) = self.loops.last().cloned() else {
                     return Err(format!("line {line}: 'break' or 'continue' outside a loop"));
                 };
                 let target = if matches!(s, Stmt::Break(_)) { brk } else { cont };
+                // Leaving the iteration drops what the loop body owns, right now (not at function exit).
+                self.drop_scopes_from(depth);
                 self.emit(&format!("jmp {target}"));
                 let at_exit = self.moved.clone();
                 if matches!(s, Stmt::Break(_)) {
@@ -1034,7 +1057,7 @@ impl Gen {
                 self.cond(cond, "while", *line)?;
                 self.emit("cmp rax, 0");
                 self.emit(&format!("je .Lend{id}"));
-                self.loops.push((format!(".Ltop{id}"), format!(".Lend{id}")));
+                self.loops.push((format!(".Ltop{id}"), format!(".Lend{id}"), self.scopes.len()));
                 let saved = self.loop_enter();
                 self.diverged = false;
                 self.block(body)?;
@@ -1075,7 +1098,7 @@ impl Gen {
                 };
                 self.emit(&format!("{exit} .Lend{id}"));
                 self.store_var(name, Ty::Int(ity), *line)?;
-                self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
+                self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}"), self.scopes.len()));
                 let saved = self.loop_enter();
                 self.diverged = false;
                 self.block(body)?;
@@ -1163,7 +1186,7 @@ impl Gen {
         } else {
             self.store_var(var, elem.clone(), line)?;
         }
-        self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
+        self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}"), self.scopes.len()));
         let saved = self.loop_enter();
         self.diverged = false;
         self.block(body)?;

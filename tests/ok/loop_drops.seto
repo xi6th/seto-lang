@@ -1,0 +1,55 @@
+# break and continue drop the loop body's owned variables immediately
+class Tracker:
+    def __init__(self, name: str):
+        self.name = name
+
+    def __del__(self):
+        print("drop " + self.name)
+
+def run():
+    for i in range(4):
+        t = Tracker("t" + str(i))
+        if i == 1:
+            print("continue")
+            continue
+        if i == 2:
+            print("break")
+            break
+        print("end of body " + str(i))
+    print("after loop")
+
+def nested():
+    for i in range(2):
+        outer = Tracker("outer" + str(i))
+        for j in range(3):
+            inner = Tracker("inner" + str(i) + str(j))
+            if j == 1:
+                break
+        print("inner loop done")
+    print("nested done")
+
+def in_match():
+    names = ["a", "b", "c"]
+    for n in names:
+        keep = Tracker("keep-" + n)
+        match n:
+            case "b":
+                scratch = Tracker("scratch")
+                continue
+            case _:
+                pass
+        print("plain " + n)
+
+def while_loop():
+    k = 0
+    while True:
+        w = Tracker("w" + str(k))
+        k += 1
+        if k == 2:
+            break
+    print("while done")
+
+run()
+nested()
+in_match()
+while_loop()

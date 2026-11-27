@@ -1,0 +1,25 @@
+end of body 0
+drop t0
+continue
+drop t1
+break
+drop t2
+after loop
+drop inner00
+drop inner01
+inner loop done
+drop outer0
+drop inner10
+drop inner11
+inner loop done
+drop outer1
+nested done
+plain a
+drop keep-a
+drop scratch
+drop keep-b
+plain c
+drop keep-c
+drop w0
+drop w1
+while done
