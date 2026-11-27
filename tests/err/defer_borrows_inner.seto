@@ -1,0 +1,8 @@
+# expect: a deferred call may only borrow a variable that lives until the function ends
+def look(s: ref[str]):
+    print(s)
+def f():
+    if True:
+        inner = "a" + "b"
+        defer(look(inner))
+f()

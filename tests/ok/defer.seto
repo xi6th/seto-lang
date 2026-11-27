@@ -1,0 +1,89 @@
+# defer: runs at function exit, last deferred first; arguments are evaluated when defer runs
+def say(s: ref[str]):
+    print(s)
+
+def show(n: i64):
+    print("n=" + str(n))
+
+def order():
+    defer(print("first deferred"))
+    defer(print("second deferred"))
+    print("body")
+
+def args_now():
+    x = 1
+    defer(show(x))              # captures x == 1 now
+    x = 2
+    print("x is " + str(x))
+
+def early(flag: bool) -> i64:
+    defer(print("cleanup"))
+    if flag:
+        return 1                # the deferred call still runs
+    print("not early")
+    return 2
+
+def owned_arg():
+    msg = "moved in" + "!"
+    defer(say(msg))             # a ref parameter: msg must live to the end
+    print("working")
+
+def moves(s: str):
+    defer(print(s))             # an owned heap value is moved into the deferred call
+    print("before")
+
+class Res:
+    def __init__(self, name: str):
+        self.name = name
+    def close(self):
+        print("close " + self.name)
+    def __exit__(self):
+        print("exit " + self.name)
+
+def with_methods():
+    a = Res("a")
+    b = Res("b")
+    defer(a.close())
+    defer(b.close())
+    print("using a and b")
+
+def conditional(flag: bool):
+    if flag:
+        defer(print("only when flag"))
+    print("body done")
+
+def result_early(x: i64) -> Result[i64, str]:
+    defer(print("result cleanup"))
+    if x < 0:
+        return Err("negative")
+    r: Result[i64, str] = Ok(x)
+    y = r.try_()
+    return Ok(y + 1)
+
+def failing() -> Result[i64, str]:
+    defer(print("failing cleanup"))
+    n: Result[i64, str] = Err("boom")
+    return Ok(n.try_())
+
+order()
+args_now()
+print(early(True))
+print(early(False))
+owned_arg()
+moves("deferred string")
+with_methods()
+conditional(True)
+conditional(False)
+print(result_early(5))
+print(result_early(-1))
+print(failing())
+
+with Res("w") as r:
+    print("inside with " + r.name)
+print("after with")
+
+with Res("anon"):
+    print("anonymous resource")
+
+defer(print("main deferred"))
+print("end of main")

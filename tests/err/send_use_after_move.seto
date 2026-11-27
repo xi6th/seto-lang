@@ -1,0 +1,7 @@
+# expect: use of moved value 'msg'
+def work(s: str):
+    print(s)
+ch = Channel[str]()
+msg = "hi" + "!"
+ch.send(msg)
+print(msg)

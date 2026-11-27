@@ -1,0 +1,4 @@
+# expect: work expects str, got i64
+def work(s: str):
+    print(s)
+spawn(work, 5)

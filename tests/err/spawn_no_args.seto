@@ -1,0 +1,2 @@
+# expect: spawn takes a function name and its arguments
+spawn()

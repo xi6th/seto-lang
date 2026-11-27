@@ -11,7 +11,7 @@ for f in tests/ok/*.seto; do
     # Passing programs must also finish without leaking heap objects and without stderr output.
     flags=$(head -1 "$f" | sed -n 's/^# flags: //p')
     # shellcheck disable=SC2086
-    if ./target/debug/setoc "$f" $flags -o "$tmp/t" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 "$tmp/t" >"$tmp/out" 2>>"$tmp/err" \
+    if ./target/debug/setoc "$f" $flags -o "$tmp/t" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 timeout 60 "$tmp/t" >"$tmp/out" 2>>"$tmp/err" \
         && diff -u "${f%.seto}.out" "$tmp/out" && [ ! -s "$tmp/err" ]; then
         echo "ok    $f"
     else echo "FAIL  $f"; cat "$tmp/err"; fail=1; fi
@@ -26,7 +26,7 @@ done
 for f in tests/rt_err/*.seto; do
     want=$(head -1 "$f" | sed -n 's/^# expect: //p')
     if ! ./target/debug/setoc "$f" -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $f (did not compile)"; fail=1
-    elif "$tmp/t" >/dev/null 2>"$tmp/err"; then echo "FAIL  $f (ran successfully)"; fail=1
+    elif timeout 60 "$tmp/t" >/dev/null 2>"$tmp/err"; then echo "FAIL  $f (ran successfully)"; fail=1
     elif grep -qF -- "$want" "$tmp/err"; then echo "ok    $f"
     else echo "FAIL  $f: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
 done

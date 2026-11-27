@@ -1,0 +1,5 @@
+# expect: defer inside a loop is not supported
+def f():
+    for i in range(2):
+        defer(print("x"))
+f()

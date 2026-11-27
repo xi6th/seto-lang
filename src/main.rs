@@ -3,12 +3,13 @@ mod lexer;
 mod modules;
 mod parser;
 
-use modules::{Fail, SourceFile, FILE_STRIDE};
+use modules::{Fail, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 const RT_CPP: &str = include_str!("../runtime/rt.cpp");
 const RT_ASM: &str = include_str!("../runtime/sys.s");
+const RT_CONC: &str = include_str!("../runtime/conc.cpp");
 const PRELUDE: &str = include_str!("../runtime/prelude.seto");
 
 const HELP: &str = "\
@@ -46,7 +47,7 @@ fn compile(path: &Path, src: String, checked: bool) -> Result<(String, Vec<Sourc
     for t in ptoks.iter_mut() {
         t.line += FILE_STRIDE;
     }
-    let prelude = match parser::Parser::new(ptoks, &[]).program() {
+    let prelude = match parser::Parser::new(ptoks, KNOWN_GENERICS).program() {
         Ok(p) => p,
         Err(e) => return Err(fail(e, files)),
     };
@@ -93,10 +94,18 @@ fn link(asm: &str, out: &Path) -> Result<(), String> {
         std::fs::write(t("prog.s"), asm).map_err(|e| e.to_string())?;
         std::fs::write(t("sys.s"), RT_ASM).map_err(|e| e.to_string())?;
         std::fs::write(t("rt.cpp"), RT_CPP).map_err(|e| e.to_string())?;
+        std::fs::write(t("conc.cpp"), RT_CONC).map_err(|e| e.to_string())?;
         run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
         run(Command::new("as").arg(t("sys.s")).arg("-o").arg(t("sys.o")), "assembling runtime")?;
         run(Command::new("g++").args(["-O2", "-c"]).arg(t("rt.cpp")).arg("-o").arg(t("rt.o")), "compiling C++ runtime")?;
-        run(Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(t("rt.o")).arg("-o").arg(out), "linking")
+        run(
+            Command::new("g++").args(["-O2", "-pthread", "-c"]).arg(t("conc.cpp")).arg("-o").arg(t("conc.o")),
+            "compiling the concurrency runtime",
+        )?;
+        run(
+            Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(t("rt.o")).arg(t("conc.o")).arg("-pthread").arg("-o").arg(out),
+            "linking",
+        )
     })();
     let _ = std::fs::remove_dir_all(&tmp);
     result

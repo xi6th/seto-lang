@@ -189,6 +189,8 @@ pub enum Stmt {
     /// `self.field: T = value` in `__init__`: declares the field's type as it assigns it.
     FieldInit(String, Ty, Expr, usize),
     Match(Expr, Vec<Arm>, usize),
+    /// `with resource as name:` body; `resource.__exit__()` runs when the body ends.
+    With(Expr, Option<String>, Vec<Stmt>, usize),
     ForIn(String, Expr, Vec<Stmt>, usize),
     Break(usize),
     Continue(usize),
@@ -469,7 +471,7 @@ impl Parser {
             }
         };
         let alias = |p: &mut Self| -> R<Option<String>> {
-            if matches!(p.peek(), Tok::Ident(a) if a == "as") {
+            if matches!(p.peek(), Tok::As) {
                 p.next();
                 return ident(p, "a name after 'as'").map(Some);
             }
@@ -1092,6 +1094,21 @@ impl Parser {
                 Ok(Stmt::Global(names, line))
             }
             Tok::For => self.for_stmt(),
+            Tok::With => {
+                self.next();
+                let resource = self.expr()?;
+                let name = if *self.peek() == Tok::As {
+                    self.next();
+                    match self.next().tok {
+                        Tok::Ident(n) => Some(n),
+                        t => return Err(format!("line {line}: expected a name after 'as', found {t:?}")),
+                    }
+                } else {
+                    None
+                };
+                let body = self.block()?;
+                Ok(Stmt::With(resource, name, body, line))
+            }
             Tok::Ident(n) if n == "match" && self.looks_like_match() => self.match_stmt(),
             Tok::Elif | Tok::Else => Err(format!("line {line}: '{:?}' without a matching 'if'", self.peek())),
             Tok::While => {

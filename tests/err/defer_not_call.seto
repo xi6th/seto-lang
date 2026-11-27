@@ -1,0 +1,2 @@
+# expect: defer takes a call
+defer(1)

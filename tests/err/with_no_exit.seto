@@ -1,0 +1,5 @@
+# expect: has no __exit__ method
+class R:
+    n: i64
+with R(1):
+    pass

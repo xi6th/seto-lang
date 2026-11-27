@@ -1,0 +1,4 @@
+# expect: defer of a generic function call is not supported
+def g[T](x: T):
+    pass
+defer(g(1))

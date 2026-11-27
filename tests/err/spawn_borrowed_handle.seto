@@ -1,0 +1,6 @@
+# expect: cannot move a borrowed Channel[i64] value out of its owner
+def w(c: Channel[i64]):
+    c.send(1)
+def outer(c: ref[Channel[i64]]):
+    spawn(w, c)
+outer(Channel[i64]())

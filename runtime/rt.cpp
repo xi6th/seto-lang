@@ -1,6 +1,7 @@
 // Seto Script runtime, C++ layer: built-in functions callable from compiled programs.
 #include <arpa/inet.h>
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -51,11 +52,13 @@ struct Desc {
     const Desc *parent;       // base class, or null
     void *const *vtable;      // virtual methods by slot (see codegen: vtable at +72)
     const struct ITEntry *itable;  // protocols this class implements (at +80), ends with a null entry
+    Object *(*copy_fn)(Object *);  // __copy__: what .clone() does for this class (at +88), or null
 };
 struct ITEntry { const Desc *proto; void *const *table; };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
-static long live_objects = 0;  // for SETO_DEBUG_LEAKS
+static std::atomic<long> live_objects{0};  // atomic: tasks (threads) allocate and free objects too
+extern "C" long rt_conc_live();           // cores (tasks, channels, atomics) alive, from conc.cpp  // for SETO_DEBUG_LEAKS
 
 extern "C" {
 long rt_sys_write(long fd, const char *buf, long len);  // implemented in sys.s
@@ -75,9 +78,10 @@ long rt_sys_write(long fd, const char *buf, long len);  // implemented in sys.s
 }
 
 static void leak_report() {
-    if (live_objects != 0) {
+    long live = live_objects.load() + rt_conc_live();
+    if (live != 0) {
         char buf[64];
-        int n = std::snprintf(buf, sizeof buf, "seto: leaked %ld object(s)\n", live_objects);
+        int n = std::snprintf(buf, sizeof buf, "seto: leaked %ld object(s)\n", live);
         rt_sys_write(2, buf, n);
     }
 }
@@ -133,8 +137,9 @@ void rt_drop(void *p) {
 }
 
 void rt_print_str(Str *s) {
-    rt_sys_write(1, s->data, s->len);
-    rt_sys_write(1, "\n", 1);
+    std::string out(s->data, (size_t)s->len);  // one write, so lines from different threads do not mix
+    out += '\n';
+    rt_sys_write(1, out.data(), (long)out.size());
 }
 
 void rt_print_int(long v) {
@@ -382,6 +387,7 @@ static Object *obj_alloc(const Desc *d, long variant, long nfields) {
 
 static Object *obj_clone(const Object *o) {
     if (o->rc < 0) return (Object *)o;  // a unit variant: one immortal copy
+    if (o->desc->copy_fn) return o->desc->copy_fn((Object *)o);  // a user-defined __copy__
     const VDesc &v = o->desc->variants[o->variant];
     Object *r = obj_alloc(o->desc, o->variant, v.nfields);
     for (long i = 0; i < v.nfields; i++) r->f[i] = clone_val(v.tags[i], o->f[i]);

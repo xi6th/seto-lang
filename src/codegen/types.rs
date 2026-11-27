@@ -36,6 +36,8 @@ const SPECIAL: &[(&str, usize, Res)] = &[
     ("__getitem__", 1, Res::Any),
     ("__setitem__", 2, Res::Nothing),
     ("__del__", 0, Res::Nothing),
+    ("__copy__", 0, Res::Any),
+    ("__exit__", 0, Res::Nothing),
     ("__neg__", 0, Res::Any),
     ("__invert__", 0, Res::Any),
     ("__add__", 1, Res::Any),
@@ -628,7 +630,7 @@ impl Gen {
             let nm = self.str_lit(&crate::modules::display_name(&tn));
             if matches!(td.kind, TypeKind::Protocol(_)) {
                 // A protocol's descriptor is only an identity to look method tables up by.
-                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0");
+                let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0");
                 continue;
             }
             // (variant name, field names when it has them, payload types)
@@ -643,9 +645,10 @@ impl Gen {
             let parent = td.parent.as_ref().map_or("0".to_string(), |p| format!(".LD_{}", mangle(p)));
             let hook = |g: &Self, m: &str| g.method_sig(&tn, m).map_or("0".to_string(), |s| s.sym);
             let (h_str, h_repr, h_eq, h_del) = (hook(self, "__str__"), hook(self, "__repr__"), hook(self, "__eq__"), hook(self, "__del__"));
+            let h_copy = hook(self, "__copy__");
             let _ = writeln!(
                 out,
-                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}",
+                ".LD_{tl}:\n    .quad .LC{nm}+24, {kind}, {}, .LV_{tl}, {h_str}, {h_repr}, {h_eq}, {h_del}, {parent}, .LVT_{tl}, .LIL_{tl}, {h_copy}",
                 variants.len()
             );
             // The vtable: this class's implementation of each virtual method, by slot.

@@ -14,6 +14,7 @@
 //! * Blocks are scopes: owned variables are dropped when their block ends, temporaries at the end of
 //!   the statement, everything left at function exit.
 
+mod concurrency;
 mod generics;
 mod numeric;
 mod types;
@@ -116,6 +117,8 @@ pub struct Gen {
     generic_methods: HashMap<String, Vec<Func>>, // the methods of each generic class
     pending: Vec<Func>,                // instantiated functions still to compile
     required: HashSet<String>,         // "Proto.method" of protocol methods without a body
+    defers: Vec<concurrency::Deferred>, // `defer`s of the current function, run in its epilogue
+    zero_slots: Vec<usize>,            // non-owned slots that must start out as 0 (defer flags)
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
@@ -219,6 +222,8 @@ impl Gen {
             generic_methods: HashMap::new(),
             pending: Vec::new(),
             required: HashSet::new(),
+            defers: Vec::new(),
+            zero_slots: Vec::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None },
             labels: 0,
             depth: 0,
@@ -314,7 +319,7 @@ impl Gen {
             if self.types.contains_key(&f.name) || self.generic_types.contains_key(&f.name) {
                 return Err(format!("line {}: '{}' is already a class", f.line, f.name));
             }
-            if f.name == "print" || f.name == "isinstance" || f.name == "move" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
+            if f.name == "print" || f.name == "isinstance" || f.name == "move" || f.name == "spawn" || f.name == "defer" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
@@ -405,6 +410,8 @@ impl Gen {
         self.temps.clear();
         self.back.clear();
         self.brk.clear();
+        self.defers.clear();
+        self.zero_slots.clear();
         let cls = f
             .decorators
             .iter()
@@ -423,10 +430,15 @@ impl Gen {
         for s in &f.body {
             self.stmt(s)?;
         }
+        // Deferred calls run after the return value is saved and before locals are dropped.
+        let body_text = std::mem::take(&mut self.body);
+        let has_defers = !self.defers.is_empty();
+        self.emit_defers()?;
+        let defer_text = std::mem::take(&mut self.body);
 
         // Whatever is still owned (parameters, locals, temporaries) is dropped on the way out,
         // in reverse order of declaration. Moved-from and already-dropped slots are null.
-        let ret_slot = if self.owned_slots.is_empty() { None } else { Some(self.new_slot()) };
+        let ret_slot = if self.owned_slots.is_empty() && !has_defers { None } else { Some(self.new_slot()) };
         let frame = (self.nslots * 8).div_ceil(16) * 16;
         let mut out = String::new();
         let _ = writeln!(out, "{sym}:\n    push rbp\n    mov rbp, rsp");
@@ -439,10 +451,17 @@ impl Gen {
         for &slot in self.owned_slots.iter().filter(|&&s| s >= f.params.len()) {
             let _ = writeln!(out, "    mov qword ptr {}, 0", Self::slot_addr(slot));
         }
-        out.push_str(&self.body);
+        for &slot in &self.zero_slots {
+            let _ = writeln!(out, "    mov qword ptr {}, 0", Self::slot_addr(slot));
+        }
+        out.push_str(&body_text);
         let _ = writeln!(out, ".Lret_{sym}:");
+        if is_main {
+            out.push_str("    call rt_wait_all\n"); // threads still running finish before anything is freed
+        }
         if let Some(r) = ret_slot {
             let _ = writeln!(out, "    mov {}, rax", Self::slot_addr(r));
+            out.push_str(&defer_text);
             for &slot in self.owned_slots.iter().rev() {
                 let _ = writeln!(out, "    mov rdi, {}\n    call rt_drop", Self::slot_addr(slot));
             }
@@ -1042,6 +1061,11 @@ impl Gen {
                 })?;
             }
             Stmt::ForIn(var, iter, body, line) => self.for_in(var, iter, body, *line)?,
+            Stmt::With(resource, name, body, line) => self.with_stmt(resource, name.as_deref(), body, *line)?,
+            Stmt::Expr(Expr::Call(n, args, line)) if n == "defer" && !self.sigs.contains_key("defer") => {
+                self.defer_stmt(args, *line)?;
+                self.flush_temps(false);
+            }
             Stmt::Expr(e) => {
                 self.expr_stmt(e)?;
                 self.flush_temps(false);
@@ -1192,6 +1216,9 @@ impl Gen {
         if let Some(s) = self.sigs.get(name) {
             return Ok(s.clone());
         }
+        if let Some(sig) = self.conc_builtin(name) {
+            return Ok(sig);
+        }
         BUILTINS
             .iter()
             .find(|b| b.name == name)
@@ -1293,6 +1320,14 @@ impl Gen {
             self.emit(&format!("lea rsi, [rip + .LD_{}]", generics::mangle(tn)));
             self.call(if self.is_protocol(tn) { "rt_implements" } else { "rt_isinstance" });
             return Ok(Some(Ty::Bool));
+        }
+        if name.starts_with("__") {
+            if let Some(t) = self.intrinsic(name, args, line)? {
+                return Ok(Some(t));
+            }
+        }
+        if name == "spawn" && !self.sigs.contains_key("spawn") {
+            return self.spawn_call(args, line).map(Some);
         }
         // move(x): use a variable by value, so a match can consume it.
         if name == "move" && !self.sigs.contains_key("move") {

@@ -215,6 +215,10 @@ impl Mapper<'_> {
                 self.expr(e);
                 arms.iter_mut().for_each(|a| self.arm(a));
             }
+            Stmt::With(e, _, body, _) => {
+                self.expr(e);
+                self.block(body);
+            }
             Stmt::Break(_) | Stmt::Continue(_) | Stmt::Global(..) | Stmt::Pass => {}
         }
     }

@@ -19,6 +19,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// Each file's line numbers are shifted by this times its id (entry = 0, prelude = 1).
+/// Generic names that may be applied to types in expressions (`Channel[i64](4)`, `__from_word[T](w)`).
+/// Some are compiler intrinsics the prelude uses without declaring them.
+pub const KNOWN_GENERICS: &[&str] = &["Option", "Result", "Channel", "Mutex", "__from_word", "__is_heap"];
+
 pub const FILE_STRIDE: usize = 1_000_000;
 
 pub struct SourceFile {
@@ -129,7 +133,7 @@ fn scan_imports(toks: &[Token]) -> Vec<(String, usize)> {
                     while let Some(Tok::Ident(m)) = toks.get(j).map(|t| &t.tok) {
                         out.push((m.clone(), line));
                         j += 1;
-                        if matches!(toks.get(j).map(|t| &t.tok), Some(Tok::Ident(a)) if a == "as") {
+                        if matches!(toks.get(j).map(|t| &t.tok), Some(Tok::As)) {
                             j += 2;
                         }
                         if matches!(toks.get(j).map(|t| &t.tok), Some(Tok::Comma)) {
@@ -228,7 +232,7 @@ pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str) 
         next += 1;
     }
     // Generic names from every file, so `Box[i64](...)` is a type application in all of them.
-    let mut known: Vec<String> = vec!["Option".to_string(), "Result".to_string()];
+    let mut known: Vec<String> = KNOWN_GENERICS.iter().map(|s| s.to_string()).collect();
     for m in &modules {
         for w in m.tokens.windows(3) {
             if let (Tok::Class | Tok::Def, Tok::Ident(n), Tok::LBracket) = (&w[0].tok, &w[1].tok, &w[2].tok) {
@@ -613,6 +617,13 @@ impl Rn<'_> {
             Stmt::ForIn(v, e, body, _) => {
                 self.target(v);
                 self.expr(e);
+                self.block(body);
+            }
+            Stmt::With(e, name, body, _) => {
+                self.expr(e);
+                if let Some(n) = name {
+                    self.target(n);
+                }
                 self.block(body);
             }
             Stmt::IndexAssign(a, b, c, _) => {
