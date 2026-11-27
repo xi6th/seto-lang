@@ -1,0 +1,14 @@
+class Counter:
+    def __init__(self):
+        self.n = 0
+
+    def add(self: mut[Counter], k: i64):
+        self.n += k
+
+    def get(self) -> i64:
+        return self.n
+
+c = Counter()
+for i in range(30000000):
+    c.add(i % 5)
+print(c.get())

@@ -1,6 +1,7 @@
 mod codegen;
 mod lexer;
 mod modules;
+mod optimize;
 mod parser;
 
 use modules::{Fail, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
@@ -27,6 +28,7 @@ options:
   -o <file>        name of the executable (default: the file name without .seto)
   --emit-asm       write the generated assembly (<file>.s) instead of an executable
   --release, -O    wrap on integer overflow instead of stopping with an error
+  --no-opt, -O0    skip the assembly optimizer (also SETOC_OPT=0)
   -h, --help       show this help
 
 Programs may `import` other .seto files from their own directory and from the directories in
@@ -178,6 +180,7 @@ fn main() {
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut emit_asm = false;
+    let mut opt = std::env::var("SETOC_OPT").map_or(true, |v| v != "0"); // --no-opt / -O0 / SETOC_OPT=0 turn the peephole optimizer off
     let mut checked = true; // --release turns the integer overflow checks into wrapping arithmetic
     let mut prog_args: Vec<String> = Vec::new();
 
@@ -191,6 +194,7 @@ fn main() {
             "-o" => output = Some(args.next().unwrap_or_else(|| usage())),
             "--emit-asm" => emit_asm = true,
             "--release" | "-O" => checked = false,
+            "--no-opt" | "-O0" => opt = false,
             _ if input.is_none() => input = Some(a),
             _ if run_mode => {
                 // everything after the file belongs to the program
@@ -210,6 +214,8 @@ fn main() {
         report(&input, &f);
         exit(1);
     });
+
+    let asm = if opt { optimize::optimize(&asm, checked) } else { asm };
 
     let stem = Path::new(&input).file_stem().and_then(|s| s.to_str()).unwrap_or("a").to_string();
     if emit_asm {

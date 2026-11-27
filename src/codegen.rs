@@ -1776,11 +1776,11 @@ impl Gen {
                     return Err(format!("line {line}: '{word}' needs bool operands"));
                 }
                 self.emit("cmp rax, 0");
-                self.emit(&format!("{} .Lend{id}", if *is_and { "je" } else { "jne" }));
+                self.emit(&format!("{} .Llog{id}", if *is_and { "je" } else { "jne" }));
                 if self.expr(r)? != Ty::Bool {
                     return Err(format!("line {line}: '{word}' needs bool operands"));
                 }
-                self.place(&format!(".Lend{id}"));
+                self.place(&format!(".Llog{id}"));
                 Ok((Ty::Bool, Own::Value))
             }
             Expr::Bin(op, l, r, line) => {

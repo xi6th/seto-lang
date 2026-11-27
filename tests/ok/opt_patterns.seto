@@ -1,0 +1,113 @@
+# Patterns the optimizer rewrites: it must change nothing observable.
+g = 10                                   # a global operand
+
+def id(x: i64) -> i64:
+    return x
+
+def add3(a: i64, b: i64, c: i64) -> i64:
+    return a * 100 + b * 10 + c
+
+def pick(flag: bool, a: i64, b: i64) -> i64:
+    if flag:
+        return a
+    return b
+
+# simple operands on the left, calls on the right (odd stack depth at the calls)
+def mixed(a: i64, b: i64) -> i64:
+    return a + id(b) * 2 - id(a - b) + g
+
+print(mixed(5, 3))
+print(add3(1, id(2), id(3) + id(4)))
+print(add3(id(1), 2, 3) + add3(4, id(5), 6))
+print(a_plus_call(7))
+
+def a_plus_call(n: i64) -> i64:
+    return n + id(n) + n * id(2)
+
+# comparisons used as branches, as values, and with short-circuit operators
+def cmp_all(a: i64, b: i64) -> i64:
+    n = 0
+    if a < b:
+        n += 1
+    if a <= b:
+        n += 2
+    if a > b:
+        n += 4
+    if a >= b:
+        n += 8
+    if a == b:
+        n += 16
+    if a != b:
+        n += 32
+    return n
+
+print(cmp_all(1, 2))
+print(cmp_all(2, 2))
+print(cmp_all(3, 2))
+print(cmp_all(-3, 2))
+
+lt = 1 < 2
+both = (3 > 2) and (g == 10)
+either = (3 < 2) or (g != 10)
+neither = not (g > 5 or g < 0)
+print(lt)
+print(both)
+print(either)
+print(neither)
+
+def chain(a: i64, b: i64, c: i64) -> bool:
+    return a < b and b < c or a == c
+
+print(chain(1, 2, 3))
+print(chain(3, 2, 1))
+print(chain(5, 1, 5))
+
+# unsigned, narrow and float comparisons
+u: u64 = 18446744073709551615
+v: u64 = 1
+print(u > v)
+print(u < v)
+if u >= v:
+    print("unsigned ge")
+x8: i8 = -5
+y8: i8 = 3
+print(x8 < y8)
+b8: u8 = 250
+print(b8 > 5)
+nan = 0.0 / 0.0
+one = 1.0
+print(nan < one)
+print(nan >= one)
+print(nan != nan)
+if nan < one:
+    print("wrong")
+else:
+    print("nan is not less")
+if one < 2.0:
+    print("float lt")
+
+# loops with fused conditions
+i = 0
+total = 0
+while i < 10 and total < 30:
+    total += i * 3
+    i += 1
+print(total)
+print(i)
+
+# arithmetic with immediates and slots on both sides
+a = 7
+b = 3
+print(a + 5 - b * 4)
+print(5 + a * 2)
+print(a * b - 1)
+print((a + b) * (a - b))
+print(a // 2 + a % 2)
+print(-a // 2)
+print(-a % 3)
+print(a << 3 | b)
+print(a & 6 ^ b)
+k = 0
+for n in range(1, 8):
+    k += n * 8 + n // 4 + n % 4
+print(k)

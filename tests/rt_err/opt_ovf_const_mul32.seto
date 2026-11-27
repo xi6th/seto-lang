@@ -1,0 +1,4 @@
+# expect: integer overflow
+def f(a: i32) -> i32:
+    return a * 65536
+print(f(40000))
