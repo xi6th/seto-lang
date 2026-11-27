@@ -584,7 +584,7 @@ impl Gen {
         match own {
             Own::Value | Own::Owned => {}
             Own::Place { name, loc } => {
-                if self.loop_borrows.iter().any(|n| *n == name) {
+                if self.loop_borrows.contains(&name) {
                     return Err(format!("line {}: cannot move '{name}' while a loop is iterating over it", expr_line(e)));
                 }
                 self.emit(&format!("mov qword ptr {loc}, 0"));
