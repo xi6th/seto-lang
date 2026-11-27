@@ -1,0 +1,3 @@
+# expect: max() of an empty list
+xs: list[f64] = []
+print(max(xs))

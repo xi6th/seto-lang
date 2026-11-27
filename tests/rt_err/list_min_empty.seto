@@ -1,0 +1,3 @@
+# expect: min() of an empty list
+xs: list[i64] = []
+print(min(xs))

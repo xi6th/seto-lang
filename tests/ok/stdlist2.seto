@@ -1,0 +1,32 @@
+# Where list methods differ from Python on purpose: no exceptions, so remove() says whether it
+# removed something, index() gives -1 when absent, and reversed() / sorted() return lists.
+xs = [5, 7, 9]
+print(xs.remove(7))
+print(xs.remove(42))
+print(xs.index(9))
+print(xs.index(99))
+print(reversed([1, 2, 3]))
+print(reversed(["a", "b"]))
+print(sorted(["b", "a"]))
+
+# strings in lists are owned: methods that move them in and out must not leak or double free
+names = ["ann", "bob"]
+names.insert(1, "cy" + "d")
+print(names)
+taken = names.pop(0)
+print(taken + "!")
+names.extend(["x" * 2, "y"])
+print(names)
+print(names.remove("xx"))
+print(names)
+grid = [[1, 2], [3]]
+grid.insert(0, [0])
+print(grid)
+row = grid.pop(1)
+print(row)
+copy = grid.copy()
+copy[0].append(99)
+print(grid)
+print(copy)
+print(min([2.5, 0.5]))
+print(max([-3, -9]))

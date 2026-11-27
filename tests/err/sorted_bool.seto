@@ -1,0 +1,2 @@
+# expect: sorted needs a list of integers, floats or strings
+print(sorted([True, False]))

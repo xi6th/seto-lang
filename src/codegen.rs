@@ -1513,7 +1513,7 @@ impl Gen {
             return self.try_expr(recv, line).map(Some);
         }
         if let Some(r) = self.std_method(recv, name, args, line)? {
-            return Ok(Some(r));
+            return Ok(r);
         }
         // super().method(...): the parent's implementation, called directly on this object.
         if let Expr::Call(f, a, _) = recv {

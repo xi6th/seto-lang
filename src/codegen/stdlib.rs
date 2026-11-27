@@ -133,7 +133,8 @@ fn list_method_sig(e: &Ty, name: &str, nargs: usize) -> Option<Sig> {
 
 impl Gen {
     /// A method of `str` (and, below, of lists and dicts) that the standard library provides.
-    pub(super) fn std_method(&mut self, recv: &Expr, name: &str, args: &[Expr], line: usize) -> R<Option<(Ty, Own)>> {
+    /// `Ok(None)`: not a standard-library method. `Ok(Some(None))`: handled, and it returns nothing.
+    pub(super) fn std_method(&mut self, recv: &Expr, name: &str, args: &[Expr], line: usize) -> R<Option<Option<(Ty, Own)>>> {
         if !is_std_method(name) {
             return Ok(None);
         }
@@ -157,10 +158,10 @@ impl Gen {
         let mut all: Vec<&Expr> = vec![recv];
         all.extend(args.iter());
         let t = self.call_sig(&sig, name, &all, line)?;
-        Ok(t.map(|t| {
+        Ok(Some(t.map(|t| {
             let own = if t.is_heap() { Own::Owned } else { Own::Value };
             (t, own)
-        }))
+        })))
     }
 
     /// Calls the compiler treats specially. `Ok(None)`: not one of them.
