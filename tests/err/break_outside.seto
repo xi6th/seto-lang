@@ -1,0 +1,2 @@
+# expect: 'break' or 'continue' outside a loop
+break

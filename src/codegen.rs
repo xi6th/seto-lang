@@ -3,7 +3,7 @@
 //! at [rbp - 8*(slot+1)]; arguments arrive in rdi, rsi, rdx, rcx, r8, r9.
 
 use crate::parser::{Expr, Func, Op, Program, Stmt, Ty};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
 
 #[derive(Clone)]
@@ -40,6 +40,9 @@ pub struct Gen {
     body: String,
     strings: Vec<String>,
     vars: HashMap<String, (usize, Ty)>,
+    globals: BTreeMap<String, Ty>,   // top-level variables, stored in .bss
+    global_decl: HashSet<String>,    // names declared `global` in the current function
+    loops: Vec<(String, String)>,    // (continue label, break label) of enclosing loops
     sigs: HashMap<String, Sig>,
     cur: Cur,
     labels: usize,
@@ -62,6 +65,9 @@ impl Gen {
             body: String::new(),
             strings: Vec::new(),
             vars: HashMap::new(),
+            globals: BTreeMap::new(),
+            global_decl: HashSet::new(),
+            loops: Vec::new(),
             sigs: HashMap::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true },
             labels: 0,
@@ -88,12 +94,13 @@ impl Gen {
         }
 
         // Pass 2: generate code.
+        // `main` goes first: its assignments define the globals that functions may read.
         let mut text = String::new();
+        let main = Func { name: "main".into(), params: vec![], ret: None, body: prog.main.clone(), line: 0 };
+        text.push_str(&self.emit_function("main", &main, true)?);
         for f in &prog.funcs {
             text.push_str(&self.function(f)?);
         }
-        let main = Func { name: "main".into(), params: vec![], ret: None, body: prog.main.clone(), line: 0 };
-        text.push_str(&self.emit_function("main", &main, true)?);
 
         let mut out = String::new();
         out.push_str(".intel_syntax noprefix\n.section .rodata\n");
@@ -110,6 +117,13 @@ impl Gen {
         }
         out.push_str(".text\n.globl main\n");
         out.push_str(&text);
+        if !self.globals.is_empty() {
+            out.push_str(".bss\n.balign 8\n");
+            for name in self.globals.keys() {
+                let _ = writeln!(out, "{}:\n    .zero 8", Self::global_sym(name));
+            }
+            out.push_str(".text\n");
+        }
         out.push_str(".section .note.GNU-stack,\"\",@progbits\n");
         Ok(out)
     }
@@ -123,6 +137,8 @@ impl Gen {
         self.body.clear();
         self.vars.clear();
         self.depth = 0;
+        self.global_decl.clear();
+        self.loops.clear();
         self.cur = Cur { sym: sym.to_string(), ret: f.ret, is_main };
 
         for (name, ty) in &f.params {
@@ -182,6 +198,57 @@ impl Gen {
         }
     }
 
+    fn global_sym(name: &str) -> String {
+        format!("seto_g_{name}")
+    }
+
+    /// Hidden compiler-made local (loop counters); the `$` keeps it clear of user names.
+    fn hidden(&mut self, tag: String) -> usize {
+        let slot = self.vars.len();
+        self.vars.insert(tag, (slot, Ty::Int));
+        slot
+    }
+
+    /// Store rax into variable `name` of type `got`, declaring it on first assignment.
+    /// Top-level variables are globals; in functions they are locals unless declared `global`.
+    fn store_var(&mut self, name: &str, got: Ty, line: usize) -> R<()> {
+        let check = |want: Ty| -> R<()> {
+            if got != want {
+                return Err(format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}"));
+            }
+            Ok(())
+        };
+        if let Some(&(slot, want)) = self.vars.get(name) {
+            check(want)?;
+            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        } else if (self.cur.is_main && !name.starts_with('$')) || self.global_decl.contains(name) {
+            match self.globals.get(name) {
+                Some(&want) => check(want)?,
+                None => {
+                    self.globals.insert(name.to_string(), got);
+                }
+            }
+            self.emit(&format!("mov [rip + {}], rax", Self::global_sym(name)));
+        } else {
+            let slot = self.vars.len();
+            self.vars.insert(name.to_string(), (slot, got));
+            self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+        }
+        Ok(())
+    }
+
+    fn load_var(&mut self, name: &str, line: usize) -> R<Ty> {
+        if let Some(&(slot, ty)) = self.vars.get(name) {
+            self.emit(&format!("mov rax, {}", Self::slot_addr(slot)));
+            Ok(ty)
+        } else if let Some(&ty) = self.globals.get(name) {
+            self.emit(&format!("mov rax, [rip + {}]", Self::global_sym(name)));
+            Ok(ty)
+        } else {
+            Err(format!("line {line}: unknown variable '{name}'"))
+        }
+    }
+
     fn slot_addr(slot: usize) -> String {
         format!("[rbp - {}]", 8 * (slot + 1))
     }
@@ -190,20 +257,52 @@ impl Gen {
         match s {
             Stmt::Assign(name, e, line) => {
                 let got = self.expr(e)?;
-                let slot = match self.vars.get(name) {
-                    Some(&(slot, want)) => {
-                        if got != want {
-                            return Err(format!("line {line}: '{name}' is {want:?}, cannot assign {got:?}"));
+                self.store_var(name, got, *line)?;
+            }
+            Stmt::Global(names, line) => {
+                if !self.cur.is_main {
+                    for n in names {
+                        if self.vars.contains_key(n) {
+                            return Err(format!("line {line}: '{n}' is used as a local before its 'global' declaration"));
                         }
-                        slot
+                        self.global_decl.insert(n.clone());
                     }
-                    None => {
-                        let slot = self.vars.len();
-                        self.vars.insert(name.clone(), (slot, got));
-                        slot
-                    }
+                }
+            }
+            Stmt::Break(line) | Stmt::Continue(line) => {
+                let Some((cont, brk)) = self.loops.last().cloned() else {
+                    return Err(format!("line {line}: 'break' or 'continue' outside a loop"));
                 };
-                self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
+                let target = if matches!(s, Stmt::Break(_)) { brk } else { cont };
+                self.emit(&format!("jmp {target}"));
+            }
+            Stmt::ForRange(name, start, stop, step, body, line) => {
+                let id = self.label();
+                let bounds_err = format!("line {line}: range bounds must be Ints");
+                if self.expr(start)? != Ty::Int {
+                    return Err(bounds_err);
+                }
+                let ctr = self.hidden(format!("$ctr{id}"));
+                self.emit(&format!("mov {}, rax", Self::slot_addr(ctr)));
+                if self.expr(stop)? != Ty::Int {
+                    return Err(bounds_err);
+                }
+                let lim = self.hidden(format!("$lim{id}"));
+                self.emit(&format!("mov {}, rax", Self::slot_addr(lim)));
+                self.place(&format!(".Ltop{id}"));
+                self.emit(&format!("mov rax, {}", Self::slot_addr(ctr)));
+                self.emit(&format!("cmp rax, {}", Self::slot_addr(lim)));
+                self.emit(&format!("{} .Lend{id}", if *step > 0 { "jge" } else { "jle" }));
+                self.store_var(name, Ty::Int, *line)?;
+                self.loops.push((format!(".Lcont{id}"), format!(".Lend{id}")));
+                for s in body {
+                    self.stmt(s)?;
+                }
+                self.loops.pop();
+                self.place(&format!(".Lcont{id}"));
+                self.emit(&format!("add qword ptr {}, {step}", Self::slot_addr(ctr)));
+                self.emit(&format!("jmp .Ltop{id}"));
+                self.place(&format!(".Lend{id}"));
             }
             Stmt::Pass => {}
             Stmt::Return(e, line) => {
@@ -245,9 +344,11 @@ impl Gen {
                 self.cond(cond, "while", *line)?;
                 self.emit("cmp rax, 0");
                 self.emit(&format!("je .Lend{id}"));
+                self.loops.push((format!(".Ltop{id}"), format!(".Lend{id}")));
                 for s in body {
                     self.stmt(s)?;
                 }
+                self.loops.pop();
                 self.emit(&format!("jmp .Ltop{id}"));
                 self.place(&format!(".Lend{id}"));
             }
@@ -336,9 +437,7 @@ impl Gen {
                 Ok(Ty::Str)
             }
             Expr::Var(name, line) => {
-                let (slot, ty) = *self.vars.get(name).ok_or(format!("line {line}: unknown variable '{name}'"))?;
-                self.emit(&format!("mov rax, {}", Self::slot_addr(slot)));
-                Ok(ty)
+                self.load_var(name, *line)
             }
             Expr::Not(inner, line) => {
                 if self.expr(inner)? != Ty::Bool {

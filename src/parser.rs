@@ -42,6 +42,10 @@ pub enum Stmt {
     While(Expr, Vec<Stmt>, usize),
     Expr(Expr),
     Return(Option<Expr>, usize),
+    ForRange(String, Expr, Expr, i64, Vec<Stmt>, usize), // for v in range(start, stop, literal step)
+    Break(usize),
+    Continue(usize),
+    Global(Vec<String>, usize),
     Pass,
 }
 
@@ -66,6 +70,18 @@ pub struct Parser {
 }
 
 type R<T> = Result<T, String>;
+
+/// An integer literal, possibly negated (`-2` parses as `0 - 2`).
+fn const_int(e: &Expr) -> Option<i64> {
+    match e {
+        Expr::Int(n) => Some(*n),
+        Expr::Bin(Op::Sub, a, b, _) => match (&**a, &**b) {
+            (Expr::Int(0), Expr::Int(n)) => n.checked_neg(),
+            _ => None,
+        },
+        _ => None,
+    }
+}
 
 impl Parser {
     pub fn new(toks: Vec<Token>) -> Self {
@@ -211,6 +227,44 @@ impl Parser {
         Ok(Stmt::If(cond, then, els, line))
     }
 
+    /// for v in range(stop) | range(start, stop) | range(start, stop, <integer literal>):
+    fn for_stmt(&mut self) -> R<Stmt> {
+        let line = self.line();
+        self.next(); // for
+        let var = match self.next().tok {
+            Tok::Ident(n) => n,
+            t => return Err(format!("line {line}: expected a loop variable after 'for', found {t:?}")),
+        };
+        self.expect(Tok::In, "'in'")?;
+        match self.next().tok {
+            Tok::Ident(n) if n == "range" => {}
+            _ => return Err(format!("line {line}: only 'for {var} in range(...)' is supported so far")),
+        }
+        self.expect(Tok::LParen, "'('")?;
+        let mut args = vec![self.expr()?];
+        while *self.peek() == Tok::Comma && args.len() < 3 {
+            self.next();
+            args.push(self.expr()?);
+        }
+        self.expect(Tok::RParen, "')'")?;
+        let (start, stop, step) = match args.len() {
+            1 => (Expr::Int(0), args.remove(0), 1),
+            2 => {
+                let stop = args.remove(1);
+                (args.remove(0), stop, 1)
+            }
+            _ => {
+                let step = const_int(&args[2])
+                    .filter(|s| *s != 0)
+                    .ok_or(format!("line {line}: the range step must be a non-zero integer literal"))?;
+                let stop = args.remove(1);
+                (args.remove(0), stop, step)
+            }
+        };
+        let body = self.block()?;
+        Ok(Stmt::ForRange(var, start, stop, step, body, line))
+    }
+
     fn stmt(&mut self) -> R<Stmt> {
         let line = self.line();
         match self.peek().clone() {
@@ -221,7 +275,54 @@ impl Parser {
                 self.end_of_stmt()?;
                 Ok(Stmt::Assign(name, e, line))
             }
+            Tok::Ident(name)
+                if matches!(
+                    self.peek_at(1),
+                    Tok::PlusEq | Tok::MinusEq | Tok::StarEq | Tok::DSlashEq | Tok::PercentEq
+                ) =>
+            {
+                self.next();
+                let op = match self.next().tok {
+                    Tok::PlusEq => Op::Add,
+                    Tok::MinusEq => Op::Sub,
+                    Tok::StarEq => Op::Mul,
+                    Tok::DSlashEq => Op::Div,
+                    _ => Op::Mod,
+                };
+                let rhs = self.expr()?;
+                self.end_of_stmt()?;
+                let cur = Expr::Var(name.clone(), line);
+                Ok(Stmt::Assign(name, Expr::Bin(op, Box::new(cur), Box::new(rhs), line), line))
+            }
             Tok::If => self.if_stmt(),
+            Tok::Break => {
+                self.next();
+                self.end_of_stmt()?;
+                Ok(Stmt::Break(line))
+            }
+            Tok::Continue => {
+                self.next();
+                self.end_of_stmt()?;
+                Ok(Stmt::Continue(line))
+            }
+            Tok::Global => {
+                self.next();
+                let mut names = Vec::new();
+                loop {
+                    match self.next().tok {
+                        Tok::Ident(n) => names.push(n),
+                        t => return Err(format!("line {line}: expected a variable name after 'global', found {t:?}")),
+                    }
+                    if *self.peek() == Tok::Comma {
+                        self.next();
+                    } else {
+                        break;
+                    }
+                }
+                self.end_of_stmt()?;
+                Ok(Stmt::Global(names, line))
+            }
+            Tok::For => self.for_stmt(),
             Tok::Elif | Tok::Else => Err(format!("line {line}: '{:?}' without a matching 'if'", self.peek())),
             Tok::While => {
                 self.next();

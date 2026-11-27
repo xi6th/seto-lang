@@ -1,0 +1,3 @@
+# expect: range bounds must be Ints
+for i in range("a"):
+    pass

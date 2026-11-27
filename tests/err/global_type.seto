@@ -1,0 +1,6 @@
+# expect: 'v' is Int, cannot assign Str
+v = 1
+def f():
+    global v
+    v = "s"
+f()

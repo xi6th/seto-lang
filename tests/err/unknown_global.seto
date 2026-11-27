@@ -1,0 +1,4 @@
+# expect: unknown variable 'nope'
+def f() -> int:
+    return nope
+print(f())

@@ -1,0 +1,3 @@
+# expect: only 'for i in range(...)' is supported so far
+for i in "abc":
+    pass
