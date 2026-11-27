@@ -1,0 +1,5 @@
+import base
+from base import twice
+print("right loaded")
+def right_value() -> i64:
+    return twice(5) + base.value

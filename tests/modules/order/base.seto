@@ -1,0 +1,6 @@
+print("base loaded")
+value = 10
+def twice(n: i64) -> i64:
+    return n * 2
+if __name__ == "__main__":
+    print("base run directly")

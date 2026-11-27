@@ -1,0 +1,25 @@
+# a module: functions, a class, a global, private names
+counter = 0
+_secret = 42
+
+class Point:
+    def __init__(self, x: i64, y: i64):
+        self.x = x
+        self.y = y
+
+    def norm1(self) -> i64:
+        return self.x + self.y
+
+def bump() -> i64:
+    global counter
+    counter += 1
+    return counter
+
+def origin() -> Point:
+    return Point(0, 0)
+
+def _hidden() -> i64:
+    return _secret
+
+def reveal() -> i64:
+    return _hidden() + counter

@@ -1,0 +1,27 @@
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+
+    def area(self) -> f64:
+        match self:
+            case Shape.Circle(r):
+                return 3.0 * r * r
+            case Shape.Rect(w, h):
+                return w * h
+
+class Pair:
+    a: i64
+    b: i64
+
+class Animal:
+    def __init__(self, name: str):
+        self.name = name
+    def speak(self) -> str:
+        return "..."
+
+class Dog(Animal):
+    def speak(self) -> str:
+        return "woof"
+
+class Speaker(Protocol):
+    def speak(self) -> str: ...

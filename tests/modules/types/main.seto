@@ -1,0 +1,27 @@
+import shapes as s
+from shapes import Dog, Speaker
+
+def describe(x: ref[s.Shape]) -> str:
+    match x:
+        case s.Shape.Circle(r):
+            return "circle"
+        case s.Shape.Rect(w, _):
+            return "rect " + str(w)
+
+def first(p: ref[s.Pair]) -> i64:
+    match p:
+        case s.Pair(a, b):
+            return a + b
+
+print(describe(s.Shape.Circle(1.0)))
+print(describe(s.Shape.Rect(2.0, 3.0)))
+print(s.Shape.Rect(2.0, 3.0).area())
+print(first(s.Pair(4, 5)))
+animals: list[s.Animal] = [s.Animal("generic"), Dog("rex")]
+for a in animals:
+    print(a.speak())
+x: Speaker = Dog("fido")
+print(x.speak())
+print(isinstance(animals[1], s.Dog))
+print(s.Pair(1, 2))
+print(Dog("rex"))

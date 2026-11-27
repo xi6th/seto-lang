@@ -1,0 +1,4 @@
+import base
+print("left loaded")
+def left_value() -> i64:
+    return base.twice(base.value)

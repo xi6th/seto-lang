@@ -1,0 +1,8 @@
+class Box[T]:
+    def __init__(self, value: T):
+        self.value = value
+    def get(self) -> T:
+        return self.value.clone()
+
+def first[T](xs: ref[list[T]]) -> T:
+    return xs[0].clone()

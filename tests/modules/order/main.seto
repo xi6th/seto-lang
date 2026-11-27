@@ -1,0 +1,9 @@
+import left
+import right
+import base
+print("main starts")
+print(left.left_value())
+print(right.right_value())
+print(base.value)
+if __name__ == "__main__":
+    print("main is the entry")

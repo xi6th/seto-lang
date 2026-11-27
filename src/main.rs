@@ -1,7 +1,9 @@
 mod codegen;
 mod lexer;
+mod modules;
 mod parser;
 
+use modules::{Fail, SourceFile, FILE_STRIDE};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -9,20 +11,68 @@ const RT_CPP: &str = include_str!("../runtime/rt.cpp");
 const RT_ASM: &str = include_str!("../runtime/sys.s");
 const PRELUDE: &str = include_str!("../runtime/prelude.seto");
 
+const HELP: &str = "\
+setoc: the Seto compiler
+
+usage:
+  setoc build <file.seto> [-o output] [--emit-asm] [--release]
+  setoc run   <file.seto> [--release] [program arguments...]
+  setoc <file.seto> [-o output] [--emit-asm] [--release]        (same as build)
+
+options:
+  -o <file>        name of the executable (default: the file name without .seto)
+  --emit-asm       write the generated assembly (<file>.s) instead of an executable
+  --release, -O    wrap on integer overflow instead of stopping with an error
+  -h, --help       show this help
+
+Programs may `import` other .seto files from their own directory and from the directories in
+the SETO_PATH environment variable.";
+
 fn usage() -> ! {
-    eprintln!("usage: setoc <file.seto> [-o output] [--emit-asm] [--release]");
+    eprintln!("{HELP}");
     exit(2);
 }
 
-fn compile(src: &str, checked: bool) -> Result<String, String> {
-    // The prelude (Option, Result) is parsed separately and put in front of the program.
-    let mut prog = parser::Parser::new(lexer::lex(src)?, &["Option", "Result"]).program()?;
-    let prelude = parser::Parser::new(lexer::lex(PRELUDE).map_err(|e| format!("prelude: {e}"))?, &[])
-        .program()
-        .map_err(|e| format!("prelude: {e}"))?;
-    prog.types.splice(0..0, prelude.types);
-    prog.funcs.splice(0..0, prelude.funcs);
-    codegen::Gen::new(checked).compile(&prog)
+/// Parse and merge the program (with the prelude and every imported module), then generate code.
+fn compile(path: &Path, src: String, checked: bool) -> Result<(String, Vec<SourceFile>), Fail> {
+    let mut loaded = modules::load(path, src, PRELUDE, "<prelude>")?;
+    let files = std::mem::take(&mut loaded.files);
+    let fail = |msg: String, files: Vec<SourceFile>| Fail { msg, files };
+    // The prelude (Option, Result) is file id 1.
+    let mut ptoks = match lexer::lex(PRELUDE) {
+        Ok(t) => t,
+        Err(e) => return Err(fail(format!("prelude: {e}"), files)),
+    };
+    for t in ptoks.iter_mut() {
+        t.line += FILE_STRIDE;
+    }
+    let prelude = match parser::Parser::new(ptoks, &[]).program() {
+        Ok(p) => p,
+        Err(e) => return Err(fail(e, files)),
+    };
+    loaded.program.types.splice(0..0, prelude.types);
+    loaded.program.funcs.splice(0..0, prelude.funcs);
+    match codegen::Gen::new(checked).compile(&loaded.program) {
+        Ok(asm) => Ok((asm, files)),
+        Err(msg) => Err(fail(msg, files)),
+    }
+}
+
+/// Print a compile error: `file: error: line N: message`, then the offending source line.
+fn report(input: &str, f: &Fail) {
+    let msg = modules::display_name(&modules::strip_offsets(&f.msg));
+    match modules::locate(&f.msg) {
+        Some((id, line)) if id < f.files.len() => {
+            eprintln!("{}: error: {msg}", f.files[id].path);
+            if let Some(text) = f.files[id].text.lines().nth(line.saturating_sub(1)).filter(|_| line > 0) {
+                let lead = text.len() - text.trim_start().len();
+                let width = text.trim().chars().count().max(1);
+                eprintln!("  {line:>4} | {text}");
+                eprintln!("       | {}{}", " ".repeat(lead), "^".repeat(width));
+            }
+        }
+        _ => eprintln!("{input}: error: {msg}"),
+    }
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
@@ -34,20 +84,64 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     }
 }
 
+/// Assemble the program and link it with the runtime into `out`.
+fn link(asm: &str, out: &Path) -> Result<(), String> {
+    let tmp: PathBuf = std::env::temp_dir().join(format!("setoc-{}", std::process::id()));
+    std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
+    let t = |n: &str| tmp.join(n);
+    let result = (|| -> Result<(), String> {
+        std::fs::write(t("prog.s"), asm).map_err(|e| e.to_string())?;
+        std::fs::write(t("sys.s"), RT_ASM).map_err(|e| e.to_string())?;
+        std::fs::write(t("rt.cpp"), RT_CPP).map_err(|e| e.to_string())?;
+        run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
+        run(Command::new("as").arg(t("sys.s")).arg("-o").arg(t("sys.o")), "assembling runtime")?;
+        run(Command::new("g++").args(["-O2", "-c"]).arg(t("rt.cpp")).arg("-o").arg(t("rt.o")), "compiling C++ runtime")?;
+        run(Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(t("rt.o")).arg("-o").arg(out), "linking")
+    })();
+    let _ = std::fs::remove_dir_all(&tmp);
+    result
+}
+
 fn main() {
+    let mut argv: Vec<String> = std::env::args().skip(1).collect();
+    let mut run_mode = false;
+    match argv.first().map(|s| s.as_str()) {
+        Some("run") => {
+            run_mode = true;
+            argv.remove(0);
+        }
+        Some("build") => {
+            argv.remove(0);
+        }
+        Some("help") => {
+            println!("{HELP}");
+            return;
+        }
+        _ => {}
+    }
+
     let mut input: Option<String> = None;
     let mut output: Option<String> = None;
     let mut emit_asm = false;
     let mut checked = true; // --release turns the integer overflow checks into wrapping arithmetic
+    let mut prog_args: Vec<String> = Vec::new();
 
-    let mut args = std::env::args().skip(1);
+    let mut args = argv.into_iter();
     while let Some(a) = args.next() {
         match a.as_str() {
+            "-h" | "--help" => {
+                println!("{HELP}");
+                return;
+            }
             "-o" => output = Some(args.next().unwrap_or_else(|| usage())),
             "--emit-asm" => emit_asm = true,
-            "--release" => checked = false,
-            "-h" | "--help" => usage(),
+            "--release" | "-O" => checked = false,
             _ if input.is_none() => input = Some(a),
+            _ if run_mode => {
+                // everything after the file belongs to the program
+                prog_args.push(a);
+                prog_args.extend(args.by_ref());
+            }
             _ => usage(),
         }
     }
@@ -57,8 +151,8 @@ fn main() {
         exit(1);
     });
 
-    let asm = compile(&src, checked).unwrap_or_else(|e| {
-        eprintln!("{input}: error: {e}");
+    let (asm, _files) = compile(Path::new(&input), src, checked).unwrap_or_else(|f| {
+        report(&input, &f);
         exit(1);
     });
 
@@ -72,25 +166,25 @@ fn main() {
         return;
     }
 
-    let out = output.unwrap_or_else(|| stem.clone());
-    let tmp: PathBuf = std::env::temp_dir().join(format!("setoc-{}", std::process::id()));
-    std::fs::create_dir_all(&tmp).expect("cannot create temp dir");
-    let t = |n: &str| tmp.join(n);
+    if run_mode {
+        let bin = std::env::temp_dir().join(format!("seto-run-{}", std::process::id()));
+        if let Err(e) = link(&asm, &bin) {
+            eprintln!("setoc: {e}");
+            exit(1);
+        }
+        let status = Command::new(&bin).args(&prog_args).status();
+        let _ = std::fs::remove_file(&bin);
+        match status {
+            Ok(s) => exit(s.code().unwrap_or(1)),
+            Err(e) => {
+                eprintln!("setoc: could not run the program: {e}");
+                exit(1);
+            }
+        }
+    }
 
-    let result = (|| -> Result<(), String> {
-        std::fs::write(t("prog.s"), &asm).map_err(|e| e.to_string())?;
-        std::fs::write(t("sys.s"), RT_ASM).map_err(|e| e.to_string())?;
-        std::fs::write(t("rt.cpp"), RT_CPP).map_err(|e| e.to_string())?;
-        run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
-        run(Command::new("as").arg(t("sys.s")).arg("-o").arg(t("sys.o")), "assembling runtime")?;
-        run(Command::new("g++").args(["-O2", "-c"]).arg(t("rt.cpp")).arg("-o").arg(t("rt.o")), "compiling C++ runtime")?;
-        run(
-            Command::new("g++").arg(t("prog.o")).arg(t("sys.o")).arg(t("rt.o")).arg("-o").arg(&out),
-            "linking",
-        )
-    })();
-    let _ = std::fs::remove_dir_all(&tmp);
-    if let Err(e) = result {
+    let out = output.unwrap_or(stem);
+    if let Err(e) = link(&asm, Path::new(&out)) {
         eprintln!("setoc: {e}");
         exit(1);
     }

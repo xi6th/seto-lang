@@ -1,0 +1,22 @@
+import geometry
+import geometry as g
+from geometry import Point, origin as zero, bump
+
+p = Point(3, 4)              # imported name
+q = geometry.Point(1, 2)     # qualified through the module
+print(p.norm1())
+print(q.norm1())
+print(g.origin().norm1())
+print(zero())
+print(bump())
+print(geometry.bump())
+print(g.counter)             # a module variable, read through the module
+print(geometry.reveal())     # private names work inside their module
+counter = 100                # the importer's own variable is a different one
+print(counter)
+print(g.counter)
+
+def counter_of(pt: ref[geometry.Point]) -> i64:     # module-qualified type
+    counter = pt.x               # a local named like a module variable
+    return counter
+print(counter_of(p))

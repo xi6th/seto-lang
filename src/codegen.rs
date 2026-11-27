@@ -887,7 +887,7 @@ impl Gen {
                 self.emit("pop rsi");
                 self.emit("pop rdi");
                 self.depth -= 2;
-                self.emit(&format!("mov rcx, {line}"));
+                self.emit(&format!("mov rcx, {}", line % 1_000_000));
                 self.call("rt_list_set");
                 self.flush_temps(false);
             }
@@ -1093,7 +1093,7 @@ impl Gen {
         if it_ty == Ty::Str {
             self.emit("mov rdi, rax");
             self.emit(&format!("mov rsi, {}", Self::slot_addr(ctr)));
-            self.emit(&format!("mov rdx, {line}"));
+            self.emit(&format!("mov rdx, {}", line % 1_000_000));
             self.call("rt_str_index"); // a fresh one-character string
         } else {
             self.emit("mov rax, [rax + 40]"); // list data pointer
@@ -1611,7 +1611,7 @@ impl Gen {
             (Ty::List(elem), "pop") => {
                 want_args(0)?;
                 self.emit("mov rdi, rax");
-                self.emit(&format!("mov rsi, {line}"));
+                self.emit(&format!("mov rsi, {}", line % 1_000_000));
                 self.call("rt_list_pop"); // the item moves out of the list
                 let own = if elem.is_heap() { Own::Owned } else { Own::Value };
                 Ok(Some(((**elem).clone(), own)))
@@ -1799,7 +1799,7 @@ impl Gen {
                 self.emit("mov rsi, rax");
                 self.emit("pop rdi");
                 self.depth -= 1;
-                self.emit(&format!("mov rdx, {line}"));
+                self.emit(&format!("mov rdx, {}", line % 1_000_000));
                 match ot {
                     Ty::Str => {
                         self.call("rt_str_index");

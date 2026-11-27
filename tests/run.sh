@@ -30,4 +30,18 @@ for f in tests/rt_err/*.seto; do
     elif grep -qF -- "$want" "$tmp/err"; then echo "ok    $f"
     else echo "FAIL  $f: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
 done
+# Multi-file programs: tests/modules/<case>/main.seto, with expected.out (its output) or
+# expected.err (a message the compiler must print).
+for d in tests/modules/*/; do
+    if [ -f "$d/expected.out" ]; then
+        if ./target/debug/setoc "$d/main.seto" -o "$tmp/t" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 "$tmp/t" >"$tmp/out" 2>>"$tmp/err" \
+            && diff -u "$d/expected.out" "$tmp/out" && [ ! -s "$tmp/err" ]; then echo "ok    $d"
+        else echo "FAIL  $d"; cat "$tmp/err"; fail=1; fi
+    else
+        want=$(cat "$d/expected.err")
+        if ./target/debug/setoc "$d/main.seto" -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $d (compiled)"; fail=1
+        elif grep -qF -- "$want" "$tmp/err"; then echo "ok    $d"
+        else echo "FAIL  $d: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
+    fi
+done
 exit $fail

@@ -1,0 +1,9 @@
+from box import Box, first
+import box
+
+b = Box(5)
+print(b.get())
+print(Box[str]("s").get())
+print(first([7, 8]))
+print(box.first(["a", "b"]))
+print(b)

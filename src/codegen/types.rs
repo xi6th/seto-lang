@@ -625,7 +625,7 @@ impl Gen {
         for tn in names {
             let td = self.types[&tn].clone();
             let tl = mangle(&tn);
-            let nm = self.str_lit(&tn);
+            let nm = self.str_lit(&crate::modules::display_name(&tn));
             if matches!(td.kind, TypeKind::Protocol(_)) {
                 // A protocol's descriptor is only an identity to look method tables up by.
                 let _ = writeln!(out, ".LD_{tl}:\n    .quad .LC{nm}+24, 5, 0, 0, 0, 0, 0, 0, 0, 0, 0");
