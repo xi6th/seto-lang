@@ -1,0 +1,5 @@
+# expect: cannot inherit from the enum 'E'
+class E(Enum):
+    A: None
+class C(E):
+    x: i64

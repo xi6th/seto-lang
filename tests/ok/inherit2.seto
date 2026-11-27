@@ -1,0 +1,67 @@
+# Inheritance without __init__ (dataclass style), inherited properties and operators, invariance
+@dataclass
+class Base:
+    id: i64
+    label: str = "base"
+
+    @property
+    def tag(self) -> str:
+        return self.label + "#" + str(self.id)
+
+    def __eq__(self, other: Base) -> bool:
+        return self.id == other.id
+
+    def __add__(self, other: Base) -> i64:
+        return self.id + other.id
+
+@dataclass
+class Derived(Base):
+    extra: f64 = 1.5
+
+    def scaled(self) -> f64:
+        return f64(self.id) * self.extra
+
+b = Base(1)
+d = Derived(2)
+e = Derived(3, "named", 2.0)
+print(b)
+print(d)
+print(e)
+print(e.tag)                      # an inherited property
+print(d.scaled())
+print(e.scaled())
+print(b + d)                      # an inherited operator, with a subclass operand
+print(d + e)
+print(b == Derived(1))            # inherited __eq__ compares by id
+print(b == d)
+
+def total(items: ref[list[Base]]) -> i64:
+    t = 0
+    for it in items:
+        t += it.id
+    return t
+
+mixed: list[Base] = [Base(10), Derived(20), Derived(30)]
+print(total(mixed))
+print(len(mixed))
+mixed.append(Derived(40))
+print(total(mixed))
+
+class Counter:
+    def __init__(self):
+        self.n = 0
+    def bump(self: mut[Counter]) -> i64:
+        self.n += 1
+        return self.n
+
+class Loud(Counter):
+    def bump(self: mut[Counter]) -> i64:
+        return super().bump() * 100
+
+def run(c: mut[Counter]) -> i64:
+    return c.bump() + c.bump()
+
+c1 = Counter()
+c2 = Loud()
+print(run(c1))
+print(run(c2))

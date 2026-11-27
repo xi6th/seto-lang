@@ -1,0 +1,5 @@
+# expect: field 'name' is already defined in Animal
+class Animal:
+    name: str
+class Dog(Animal):
+    name: str

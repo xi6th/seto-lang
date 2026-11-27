@@ -1,0 +1,8 @@
+# expect: overrides Animal.speak with a different signature
+class Animal:
+    name: str
+    def speak(self, loud: bool) -> str:
+        return "a"
+class Dog(Animal):
+    def speak(self) -> str:
+        return "d"

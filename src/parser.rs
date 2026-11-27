@@ -213,6 +213,8 @@ pub enum TypeKind {
 pub struct TypeDef {
     pub name: String,
     pub kind: TypeKind,
+    /// The base class of `class Dog(Animal)`.
+    pub parent: Option<String>,
     /// Default of each field of a class (same length as its fields; empty for an enum).
     pub defaults: Vec<Option<Expr>>,
     pub line: usize,
@@ -482,11 +484,16 @@ impl Parser {
             t => return Err(format!("line {line}: expected a class name, found {t:?}")),
         };
         let mut is_enum = false;
+        let mut parent = None;
         if *self.peek() == Tok::LParen {
             self.next();
             match self.next().tok {
                 Tok::Ident(b) if b == "Enum" => is_enum = true,
-                _ => return Err(format!("line {line}: classes cannot inherit; only (Enum) is allowed (share behavior with traits)")),
+                Tok::Ident(b) => parent = Some(b),
+                _ => return Err(format!("line {line}: expected a base class name")),
+            }
+            if *self.peek() == Tok::Comma {
+                return Err(format!("line {line}: a class can have only one base class"));
             }
             self.expect(Tok::RParen, "')'")?;
         }
@@ -552,7 +559,7 @@ impl Parser {
             return Err(format!("line {line}: enum '{name}' needs at least one variant"));
         }
         let kind = if is_enum { TypeKind::Enum(variants) } else { TypeKind::Struct(fields) };
-        Ok(TypeDef { name, kind, defaults: field_defaults, line })
+        Ok(TypeDef { name, kind, parent, defaults: field_defaults, line })
     }
 
     /// The type after `Variant:` in an enum: None, one type, or tuple[a, b, ...].

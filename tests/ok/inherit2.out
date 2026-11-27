@@ -1,0 +1,15 @@
+Base(id=1, label='base')
+Derived(id=2, label='base', extra=1.5)
+Derived(id=3, label='named', extra=2.0)
+named#3
+3.0
+6.0
+3
+5
+true
+false
+60
+3
+100
+3
+300

@@ -1,0 +1,5 @@
+# expect: 'A' inherits from itself
+class A(B):
+    x: i64
+class B(A):
+    y: i64

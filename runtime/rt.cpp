@@ -48,6 +48,8 @@ struct Desc {
     Str *(*repr_fn)(Object *);
     long (*eq_fn)(Object *, Object *);
     void (*del_fn)(Object *);
+    const Desc *parent;       // base class, or null
+    void *const *vtable;      // virtual methods by slot (see codegen: vtable at +72)
 };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
@@ -380,8 +382,10 @@ static Object *obj_clone(const Object *o) {
 }
 
 static bool obj_eq(const Object *a, const Object *b) {
+    // A user-defined __eq__ is used when both objects share that very implementation (so its
+    // parameter type is a common ancestor and reading either object through it is safe).
+    if (a->desc->eq_fn && a->desc->eq_fn == b->desc->eq_fn) return a->desc->eq_fn((Object *)a, (Object *)b) != 0;
     if (a->desc != b->desc) return false;
-    if (a->desc->eq_fn) return a->desc->eq_fn((Object *)a, (Object *)b) != 0;  // a user-defined __eq__
     if (a->variant != b->variant) return false;
     const VDesc &v = a->desc->variants[a->variant];
     for (long i = 0; i < v.nfields; i++)
@@ -461,6 +465,13 @@ Object *rt_obj_from_rev(const Desc *d, long variant, long n, const long *rev) {
 
 // An instance with every field zeroed (null), to be filled in by __init__.
 Object *rt_obj_new(const Desc *d, long variant, long n) { return obj_alloc(d, variant, n); }
+
+// isinstance(x, C): is x's class C or a subclass of it?
+long rt_isinstance(Object *o, const Desc *c) {
+    for (const Desc *d = o->desc; d; d = d->parent)
+        if (d == c) return 1;
+    return 0;
+}
 
 Object *rt_obj_clone(Object *o) { return obj_clone(o); }
 long rt_obj_eq(Object *a, Object *b) { return obj_eq(a, b); }

@@ -1,0 +1,37 @@
+generic says ...
+animal generic4
+Animal(generic)
+generic/4
+rex says woof
+trained dog rex
+Animal(rex)
+rex/4
+bit says yip (woof)
+puppy bit
+Puppy bit
+bit/4
+tweety says tweet
+animal tweety2
+Animal(tweety)
+tweety/2
+true
+false
+true
+false
+fido fetches
+woof
+woof
+true
+...
+free auto
+...
+free auto
+4
+end
+free fido
+free fido
+free generic
+free rex
+free bit
+bird gone
+free tweety

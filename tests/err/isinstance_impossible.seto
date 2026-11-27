@@ -1,0 +1,13 @@
+# expect: a Rock can never be a Dog
+class Animal:
+    name: str
+    def speak(self) -> str:
+        return "..."
+class Dog(Animal):
+    tricks: i64
+    def fetch(self) -> str:
+        return "ball"
+class Rock:
+    n: i64
+r = Rock(1)
+print(isinstance(r, Dog))

@@ -29,6 +29,7 @@ struct Sig {
     names: Vec<String>,
     defaults: Vec<Option<Expr>>,
     ret: Option<Ty>,
+    vslot: Option<usize>, // call through this vtable slot instead of directly
 }
 
 struct Builtin {
@@ -87,6 +88,7 @@ struct Cur {
     ret: Option<Ty>,
     is_main: bool,
     cls: Option<String>, // inside a @classmethod: the class that `cls` stands for
+    owner: Option<String>, // the class a method belongs to (for super())
 }
 
 pub struct Gen {
@@ -103,6 +105,9 @@ pub struct Gen {
     types: HashMap<String, TypeDef>,   // classes and enums
     prop_getters: HashSet<String>,     // "Type.name" of every @property
     prop_setters: HashSet<String>,     // "Type.name" of every @name.setter
+    vt_layout: HashMap<String, Vec<String>>, // virtual methods of each class, by slot (parent's first)
+    has_children: HashSet<String>,     // classes that some other class inherits from
+    topo: Vec<String>,                 // classes with parents before children
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
@@ -197,7 +202,10 @@ impl Gen {
             types: HashMap::new(),
             prop_getters: HashSet::new(),
             prop_setters: HashSet::new(),
-            cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None },
+            vt_layout: HashMap::new(),
+            has_children: HashSet::new(),
+            topo: Vec::new(),
+            cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None },
             labels: 0,
             depth: 0,
             nslots: 0,
@@ -221,6 +229,7 @@ impl Gen {
                 return Err(format!("line {}: '{}' is already defined", td.line, td.name));
             }
         }
+        self.check_hierarchy(&prog.types)?;
         for td in &prog.types {
             if td.defaults.iter().flatten().any(|d| !self.is_const_default(d)) {
                 return Err(format!("line {}: a field default in '{}' must be a constant", td.line, td.name));
@@ -247,7 +256,7 @@ impl Gen {
                     return Err(format!("line {}: the default of '{}' must be a constant (literals, simple arithmetic, lists, enum variants)", f.line, p.0));
                 }
             }
-            if f.name == "print" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
+            if f.name == "print" || f.name == "isinstance" || is_conversion(&f.name) || BUILTINS.iter().any(|b| b.name == f.name) {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             if self.sigs.contains_key(&f.name) {
@@ -264,12 +273,14 @@ impl Gen {
                     names: f.params.iter().map(|p| p.0.clone()).collect(),
                     defaults: f.defaults.clone(),
                     ret: f.ret.clone(),
+                    vslot: None,
                 },
             );
         }
 
         self.register_methods(&funcs)?;
-        self.infer_init_fields(&funcs)?;
+        self.prepare_classes(&funcs)?;
+        self.build_vtables(&funcs)?;
 
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
@@ -347,7 +358,8 @@ impl Gen {
             .iter()
             .any(|d| d == "classmethod")
             .then(|| f.name.split('.').next().unwrap_or("").to_string());
-        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main, cls };
+        let owner = f.name.split_once('.').map(|x| x.0.to_string());
+        self.cur = Cur { sym: sym.to_string(), ret: f.ret.clone(), is_main, cls, owner };
 
         for (name, ty) in &f.params {
             let (kind, inner) = split_ref(ty);
@@ -428,6 +440,18 @@ impl Gen {
             self.emit("sub rsp, 8");
         }
         self.emit(&format!("call {sym}"));
+        if pad {
+            self.emit("add rsp, 8");
+        }
+    }
+
+    /// Like `call`, through a register.
+    fn call_reg(&mut self, reg: &str) {
+        let pad = self.depth % 2 == 1;
+        if pad {
+            self.emit("sub rsp, 8");
+        }
+        self.emit(&format!("call {reg}"));
         if pad {
             self.emit("add rsp, 8");
         }
@@ -542,13 +566,13 @@ impl Gen {
             if v.kind != Kind::Owned {
                 return Err(format!("line {line}: cannot assign to '{name}': it is a borrowed parameter or loop variable"));
             }
-            if v.ty != ty {
+            if !self.compatible(&ty, &v.ty) {
                 return Err(mismatch(&v.ty));
             }
             Self::slot_addr(v.slot)
         } else if self.is_global_target(name) {
             match self.globals.get(name).cloned() {
-                Some(want) if want != ty => return Err(mismatch(&want)),
+                Some(want) if !self.compatible(&ty, &want) => return Err(mismatch(&want)),
                 Some(_) => {}
                 None => {
                     self.globals.insert(name.to_string(), ty.clone());
@@ -776,7 +800,7 @@ impl Gen {
             Stmt::AnnAssign(name, ty, e, line) => {
                 self.check_type(ty, *line)?;
                 let got = self.expr_hint(e, Some(ty))?;
-                if got != *ty {
+                if !self.compatible(&got, ty) {
                     return Err(format!("line {line}: '{name}' is declared {ty}, cannot assign {got}"));
                 }
                 self.store_var(name, ty.clone(), *line)?;
@@ -784,10 +808,10 @@ impl Gen {
             }
             Stmt::IndexAssign(obj, idx, val, line) => {
                 if let Ty::Named(tn) = self.type_of(obj)? {
-                    let key = format!("{tn}.__setitem__");
-                    let Some(sig) = self.sigs.get(&key).cloned() else {
+                    let Some(key) = self.find_method(&tn, "__setitem__") else {
                         return Err(format!("line {line}: a {tn} does not support item assignment: define __setitem__"));
                     };
+                    let sig = self.sigs[&key].clone();
                     self.call_sig(&sig, &key, &[obj, idx, val], *line)?;
                     self.flush_temps(false);
                     return Ok(());
@@ -803,7 +827,7 @@ impl Gen {
                 self.emit("push rax");
                 self.depth += 1;
                 let got = self.expr_hint(val, Some(elem))?;
-                if got != **elem {
+                if !self.compatible(&got, elem) {
                     return Err(format!("line {line}: this list holds {elem}, cannot store {got}"));
                 }
                 self.emit("mov rdx, rax");
@@ -857,7 +881,7 @@ impl Gen {
                 match (self.cur.ret.clone(), e) {
                     (Some(want), Some(e)) => {
                         let got = self.expr_hint(e, Some(&want))?;
-                        if got != want {
+                        if !self.compatible(&got, &want) {
                             return Err(format!("line {line}: function returns {want}, found {got}"));
                         }
                     }
@@ -1125,6 +1149,7 @@ impl Gen {
                 names: b.params.iter().map(|_| "_".to_string()).collect(), // positional only
                 defaults: b.params.iter().map(|_| None).collect(),
                 ret: b.ret.clone(),
+                vslot: None,
             })
             .ok_or(format!("line {line}: unknown function '{name}'"))
     }
@@ -1139,7 +1164,7 @@ impl Gen {
         let t = self.expr_ref(&args[0])?;
         let cannot = || format!("line {line}: cannot convert a {t} with {name}()");
         if let ("len", Ty::Named(tn)) = (name, &t) {
-            let Some(sig) = self.sigs.get(&format!("{tn}.__len__")).cloned() else {
+            let Some(sig) = self.method_sig(tn, "__len__") else {
                 return Err(format!("line {line}: a {t} has no len(): define __len__"));
             };
             self.emit("mov rdi, rax");
@@ -1194,6 +1219,23 @@ impl Gen {
         if is_conversion(name) {
             return self.convert(name, args, line).map(Some);
         }
+        if name == "isinstance" {
+            let [obj, Expr::Var(tn, _)] = args else {
+                return Err(format!("line {line}: isinstance takes a value and a class name"));
+            };
+            if !self.types.contains_key(tn) {
+                return Err(format!("line {line}: isinstance needs a class name, '{tn}' is not one"));
+            }
+            let ot = self.expr_ref(obj)?;
+            match &ot {
+                Ty::Named(o) if self.is_subclass(tn, o) || self.is_subclass(o, tn) => {}
+                _ => return Err(format!("line {line}: a {ot} can never be a {tn}")),
+            }
+            self.emit("mov rdi, rax");
+            self.emit(&format!("lea rsi, [rip + .LD_{tn}]"));
+            self.call("rt_isinstance");
+            return Ok(Some(Ty::Bool));
+        }
         if self.is_type_name(name) {
             let tn = self.type_name_of(name);
             return self.construct_struct(&tn, args, line).map(Some);
@@ -1234,7 +1276,7 @@ impl Gen {
                     self.expr_ref_hint(a, Some(&inner))?
                 }
             };
-            if got != inner {
+            if !self.compatible(&got, &inner) {
                 return Err(format!("line {line}: {name} expects {pty}, got {got}"));
             }
             self.emit("push rax");
@@ -1244,7 +1286,16 @@ impl Gen {
             self.emit(&format!("pop {}", ARG_REGS[i]));
             self.depth -= 1;
         }
-        self.call(&sig.sym);
+        match sig.vslot {
+            Some(slot) => {
+                // Virtual call: the object's class (its descriptor) says which method runs.
+                self.emit("mov rax, [rdi + 16]");
+                self.emit("mov rax, [rax + 72]");
+                self.emit(&format!("mov rax, [rax + {}]", 8 * slot));
+                self.call_reg("rax");
+            }
+            None => self.call(&sig.sym),
+        }
         Ok(sig.ret.clone())
     }
 
@@ -1339,12 +1390,35 @@ impl Gen {
             }
             Ok(())
         };
+        // super().method(...): the parent's implementation, called directly on this object.
+        if let Expr::Call(f, a, _) = recv {
+            if f == "super" && a.is_empty() {
+                let Some(owner) = self.cur.owner.clone() else {
+                    return Err(format!("line {line}: super() only works inside a method"));
+                };
+                let Some(parent) = self.types[&owner].parent.clone() else {
+                    return Err(format!("line {line}: {owner} has no base class, so super() has nothing to call"));
+                };
+                let Some(key) = self.find_method(&parent, name) else {
+                    return Err(format!("line {line}: {parent} has no method '{name}'"));
+                };
+                let sig = self.sigs[&key].clone();
+                let this = Expr::Var("self".to_string(), line);
+                let mut all: Vec<&Expr> = vec![&this];
+                all.extend(args.iter());
+                let t = self.call_sig(&sig, &key, &all, line)?;
+                return Ok(t.map(|t| {
+                    let own = if t.is_heap() { Own::Owned } else { Own::Value };
+                    (t, own)
+                }));
+            }
+        }
         // Type-qualified: Point.origin(), Shape.Circle(2.0)
         if let Expr::Var(tn, _) = recv {
             if self.is_type_name(tn) {
                 let tn = &self.type_name_of(tn);
-                let key = format!("{tn}.{name}");
-                if let Some(sig) = self.sigs.get(&key).cloned() {
+                if let Some(key) = self.find_method(tn, name) {
+                    let sig = self.sigs[&key].clone();
                     let refs: Vec<&Expr> = args.iter().collect();
                     let t = self.call_sig(&sig, &key, &refs, line)?;
                     return Ok(t.map(|t| {
@@ -1359,8 +1433,12 @@ impl Gen {
         // A method of a class or enum defined in the program.
         if name != "clone" {
             if let Ty::Named(tn) = self.type_of(recv)? {
-                let key = format!("{tn}.{name}");
-                if let Some(sig) = self.sigs.get(&key).cloned() {
+                if let Some(key) = self.find_method(&tn, name) {
+                    let mut sig = self.sigs[&key].clone();
+                    // A method of a class that has subclasses is looked up in the object's own class.
+                    if self.has_children.contains(&tn) {
+                        sig.vslot = self.vt_layout.get(&tn).and_then(|l| l.iter().position(|m| m == name));
+                    }
                     let mut all: Vec<&Expr> = vec![recv];
                     all.extend(args.iter());
                     let t = self.call_sig(&sig, &key, &all, line)?;
@@ -1402,7 +1480,7 @@ impl Gen {
                 self.emit("push rax");
                 self.depth += 1;
                 let got = self.expr_hint(&args[0], Some(elem))?; // the item moves into the list
-                if got != **elem {
+                if !self.compatible(&got, elem) {
                     return Err(format!("line {line}: this list holds {elem}, cannot append {got}"));
                 }
                 self.emit("mov rsi, rax");
@@ -1564,7 +1642,7 @@ impl Gen {
                 // list from them in one runtime call.
                 for el in elems {
                     let got = self.expr_hint(el, Some(&elem_ty))?;
-                    if got != elem_ty {
+                    if !self.compatible(&got, &elem_ty) {
                         return Err(format!("line {line}: list items must all have one type: found {got} after {elem_ty}"));
                     }
                     self.emit("push rax");
@@ -1582,10 +1660,10 @@ impl Gen {
             }
             Expr::Index(obj, idx, line) if matches!(self.type_of(obj)?, Ty::Named(_)) => {
                 let Ty::Named(tn) = self.type_of(obj)? else { unreachable!() };
-                let key = format!("{tn}.__getitem__");
-                let Some(sig) = self.sigs.get(&key).cloned() else {
+                let Some(key) = self.find_method(&tn, "__getitem__") else {
                     return Err(format!("line {line}: a {tn} cannot be indexed: define __getitem__"));
                 };
+                let sig = self.sigs[&key].clone();
                 let t = self.call_sig(&sig, &key, &[&**obj, &**idx], *line)?.expect("__getitem__ returns a value");
                 Ok(fresh(t))
             }
@@ -1662,7 +1740,9 @@ impl Gen {
             (Ty::Str, Ty::Str, Op::Eq | Op::Ne) => ("rt_str_eq", Ty::Bool),
             (Ty::List(a), Ty::List(b), Op::Add) if a == b => ("rt_list_concat", lt.clone()),
             (Ty::List(a), Ty::List(b), Op::Eq | Op::Ne) if a == b => ("rt_list_eq", Ty::Bool),
-            (Ty::Named(a), Ty::Named(b), Op::Eq | Op::Ne) if a == b => ("rt_obj_eq", Ty::Bool),
+            (Ty::Named(a), Ty::Named(b), Op::Eq | Op::Ne) if self.is_subclass(a, b) || self.is_subclass(b, a) => {
+                ("rt_obj_eq", Ty::Bool)
+            }
             (Ty::Str, Ty::Str, Op::In | Op::NotIn) => ("rt_str_contains", Ty::Bool),
             (needle, Ty::List(elem), Op::In | Op::NotIn) if needle == &**elem => ("rt_list_contains", Ty::Bool),
             _ => ("", Ty::Bool),

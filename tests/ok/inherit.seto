@@ -1,0 +1,94 @@
+# Single inheritance: fields, super(), virtual methods, isinstance, downcasting match
+class Animal:
+    def __init__(self, name: str, legs: i64 = 4):
+        self.name = name
+        self.legs = legs
+
+    def speak(self) -> str:
+        return "..."
+
+    def intro(self) -> str:                      # calls a virtual method (template method)
+        return self.name + " says " + self.speak()
+
+    def __str__(self) -> str:
+        return "Animal(" + self.name + ")"
+
+    @property
+    def description(self) -> str:
+        return self.name + "/" + str(self.legs)
+
+    @classmethod
+    def named(cls, name: str) -> Animal:
+        return cls(name)
+
+    def __del__(self):
+        print("free " + self.name)
+
+class Dog(Animal):
+    def __init__(self, name: str, tricks: i64):
+        super().__init__(name)
+        self.tricks = tricks
+
+    def speak(self) -> str:                      # override
+        return "woof"
+
+    def fetch(self) -> str:
+        return self.name + " fetches"
+
+class Puppy(Dog):
+    def __init__(self, name: str):
+        super().__init__(name, 0)
+
+    def speak(self) -> str:
+        return "yip (" + super().speak() + ")"   # the parent's version
+
+    def __str__(self) -> str:
+        return "Puppy " + self.name
+
+class Bird(Animal):
+    def __init__(self, name: str):
+        super().__init__(name, 2)
+
+    def speak(self) -> str:
+        return "tweet"
+
+    def __del__(self):
+        print("bird gone")
+        super().__del__()
+
+def talk(a: ref[Animal]) -> str:                 # accepts any subclass
+    return a.intro()
+
+def kind(a: ref[Animal]) -> str:
+    match a:
+        case Puppy(n, _, t):                     # downcast patterns bind the subclass's fields
+            return "puppy " + n
+        case Dog(n, _, t) if t > 3:
+            return "trained dog " + n
+        case Dog(n, _, _):
+            return "dog " + n
+        case Animal(n, legs):
+            return "animal " + n + str(legs)
+
+zoo: list[Animal] = [Animal("generic"), Dog("rex", 5), Puppy("bit"), Bird("tweety")]
+for a in zoo:
+    print(talk(a))
+    print(kind(a))
+    print(a)
+    print(a.description)
+
+print(isinstance(zoo[1], Dog))
+print(isinstance(zoo[1], Puppy))
+print(isinstance(zoo[2], Dog))
+print(isinstance(zoo[0], Dog))
+
+d = Dog("fido", 2)
+print(d.fetch())
+print(d.speak())
+x: Animal = d.clone()                            # a clone keeps its real class
+print(x.speak())
+print(x == d)
+print(Dog.named("auto").speak())                 # cls is the class where the classmethod is defined
+print(Animal.named("auto").speak())
+print(len(zoo))
+print("end")

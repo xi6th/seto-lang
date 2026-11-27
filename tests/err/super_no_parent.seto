@@ -1,0 +1,6 @@
+# expect: Rock has no base class, so super() has nothing to call
+class Rock:
+    n: i64
+    def f(self) -> i64:
+        return super().f()
+Rock(1).f()

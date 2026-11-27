@@ -1,0 +1,7 @@
+# expect: Animal has no method 'nothing'
+class Animal:
+    name: str
+class Dog(Animal):
+    def f(self) -> i64:
+        return super().nothing()
+Dog("x").f()
