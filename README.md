@@ -99,5 +99,6 @@ does not need Rust beyond building the compiler.
 
 ## Status
 
-Early but working. Known gaps include closures and lambdas, multiple
-inheritance, generic classes that inherit, and a larger standard library.
+Early but working. Functions are values: `Callable[[A], R]` types, lambdas, nested
+`def` closures with `nonlocal`, and `Option`/`Result` combinators (see docs/TOUR.md).
+Known gaps include multiple inheritance, generic classes that inherit, and a larger standard library.

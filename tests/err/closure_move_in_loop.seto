@@ -1,0 +1,7 @@
+# expect: use of moved value 'prefix'
+def f(prefix: str, words: ref[list[str]]) -> list[str]:
+    out: list[str] = []
+    for w in words:
+        out.append(Some(w.clone()).map(lambda s: s + prefix).unwrap())
+    return out
+print(f("x", ["a"]))

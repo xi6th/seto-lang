@@ -1,0 +1,8 @@
+# expect: declare `nonlocal n` first
+def f() -> Callable[[], i64]:
+    n = 0
+    def inc() -> i64:
+        n += 1
+        return n
+    return inc
+print(f()())

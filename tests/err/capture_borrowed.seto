@@ -1,0 +1,4 @@
+# expect: cannot capture 'xs': it is only borrowed here
+def f(xs: ref[list[i64]]) -> Callable[[], i64]:
+    return lambda: len(xs)
+print(f([1])())

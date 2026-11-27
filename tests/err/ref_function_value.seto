@@ -1,0 +1,4 @@
+# expect: takes a ref[...] or mut[...] parameter, so it cannot be used as a function value
+def peek(s: ref[str]) -> i64:
+    return len(s)
+f: Callable[[str], i64] = peek

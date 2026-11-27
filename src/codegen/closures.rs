@@ -89,6 +89,10 @@ impl Free {
                 self.expr(r);
                 args.iter().for_each(|a| self.expr(a));
             }
+            Expr::CallValue(f, args, _) => {
+                self.expr(f);
+                args.iter().for_each(|a| self.expr(a));
+            }
             Expr::Lambda(ps, body, _) => {
                 let mut inner = Free::default();
                 inner.declared.extend(ps.iter().cloned());

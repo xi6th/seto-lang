@@ -204,6 +204,10 @@ impl Mapper<'_> {
                 args.iter_mut().for_each(|a| self.expr(a));
             }
             Expr::Lambda(_, body, _) => self.expr(body),
+            Expr::CallValue(f, args, _) => {
+                self.expr(f);
+                args.iter_mut().for_each(|a| self.expr(a));
+            }
             Expr::Int(_) | Expr::Float(_) | Expr::Str(_) | Expr::Bool(_) => {}
         }
     }

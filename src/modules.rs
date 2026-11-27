@@ -755,6 +755,12 @@ impl Rn<'_> {
                 self.expr(r);
                 args.iter_mut().for_each(|a| self.expr(a));
             }
+            Expr::CallValue(f, args, _) => {
+                self.expr(f);
+                for a in args.iter_mut() {
+                    self.expr(a);
+                }
+            }
             Expr::Lambda(params, body, _) => {
                 let saved = self.locals.clone();
                 self.locals.extend(params.iter().cloned());

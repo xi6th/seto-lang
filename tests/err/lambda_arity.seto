@@ -1,0 +1,2 @@
+# expect: this lambda takes 2 parameter(s) but a Callable with 1 is expected
+f: Callable[[i64], i64] = lambda x, y: x

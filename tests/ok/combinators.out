@@ -1,0 +1,19 @@
+Option[i64].Some(40)
+Option[str].Some('3!')
+Option[i64].Nothing
+Option[i64].Some(4)
+Option[i64].Nothing
+Option[i64].Some(1)
+-1
+5
+Result[i64, str].Ok(6)
+Result[i64, str].Err('boom')
+Result[i64, i64].Err(4)
+8
+Result[i64, str].Ok(3)
+Result[i64, str].Err('non-positive')
+Result[i64, i64].Ok(4)
+100
+true
+Result[i64, str].Err('bad x?')
+['a-x', 'b-x']

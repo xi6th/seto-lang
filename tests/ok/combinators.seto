@@ -1,0 +1,58 @@
+# Option and Result combinators take function values
+def half(n: i64) -> Option[i64]:
+    if n % 2 == 0:
+        return Some(n // 2)
+    return None
+
+def check(n: i64) -> Result[i64, str]:
+    if n > 0:
+        return Ok(n)
+    return Err("non-positive")
+
+def recover(e: str) -> Result[i64, i64]:
+    return Ok(len(e))
+
+def bad() -> Result[i64, str]:
+    return Err("boom")
+
+def parse(s: ref[str]) -> Result[i64, str]:
+    match s:
+        case "1": return Ok(1)
+        case "2": return Ok(2)
+        case _: return Err("bad " + s)
+
+o: Option[i64] = Some(4)
+print(o.map(lambda x: x * 10))
+print(Some(3).map(lambda x: str(x) + "!"))
+none_i: Option[i64] = None
+none_j: Option[i64] = None
+print(none_i.map(lambda x: x + 1))
+print(Some(8).and_then(half))
+print(Some(7).and_then(half))
+print(Some(8).and_then(half).and_then(half).and_then(half))
+print(none_j.unwrap_or_else(lambda: -1))
+print(Some(5).unwrap_or_else(lambda: -1))
+
+r: Result[i64, str] = Ok(5)
+print(r.map(lambda x: x + 1))
+print(bad().map(lambda x: x + 1))
+print(bad().map_err(lambda e: len(e)))
+print(bad().unwrap_or_else(lambda e: len(e) * 2))
+r3: Result[i64, str] = Ok(3)
+print(r3.and_then(check))
+r0: Result[i64, str] = Ok(0)
+print(r0.and_then(check))
+print(bad().or_else(recover))
+print(parse("1").map(lambda x: x * 100).unwrap())
+print(parse("2").map(lambda x: x * 100).map_err(lambda e: e + "?").is_ok())
+print(parse("x").map(lambda x: x * 100).map_err(lambda e: e + "?"))
+
+# captured values move into the closure that the combinator consumes
+def label_all(prefix: str, words: ref[list[str]]) -> list[str]:
+    out: list[str] = []
+    for w in words:
+        p = prefix.clone()                  # a fresh copy to move into each closure
+        out.append(Some(w.clone()).map(lambda s: s + "-" + p).unwrap())
+    return out
+
+print(label_all("x", ["a", "b"]))

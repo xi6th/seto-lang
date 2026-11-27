@@ -1,0 +1,7 @@
+# expect: the lambda borrows 'ys', which this call also moves or borrows mutably
+def f(xs: mut[list[i64]], g: ref[Callable[[], i64]]):
+    pass
+def h():
+    ys = [1]
+    f(ys, lambda: len(ys))
+h()

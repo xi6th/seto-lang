@@ -191,6 +191,8 @@ pub enum Expr {
     Call(String, Vec<Expr>, usize),
     /// `lambda x, y: body`
     Lambda(Vec<String>, Box<Expr>, usize),
+    /// Calling the value of an expression: `make_adder(3)(4)`, `(lambda x: x)(1)`, `fs[0](2)`.
+    CallValue(Box<Expr>, Vec<Expr>, usize),
 }
 
 #[derive(Debug, Clone)]
@@ -1406,6 +1408,10 @@ impl Parser {
                     let hi = if *self.peek() == Tok::RBracket { None } else { Some(Box::new(self.expr()?)) };
                     self.expect(Tok::RBracket, "']'")?;
                     e = Expr::Slice(Box::new(e), lo, hi, line);
+                }
+                Tok::LParen => {
+                    let args = self.call_args()?;
+                    e = Expr::CallValue(Box::new(e), args, line);
                 }
                 Tok::Dot => {
                     self.next();

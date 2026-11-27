@@ -170,6 +170,7 @@ fn expr_line(e: &Expr) -> usize {
         | Expr::Field(_, _, l)
         | Expr::Kw(_, _, l)
         | Expr::Lambda(_, _, l)
+        | Expr::CallValue(_, _, l)
         | Expr::List(_, l)
         | Expr::Method(_, _, _, l) => *l,
         _ => 0,
@@ -732,6 +733,12 @@ impl Gen {
         } else {
             return match self.function_value(name, line)? {
                 Some(r) => Ok(r),
+                None if self.types.contains_key(name) || self.generic_types.contains_key(name) => {
+                    Err(format!("line {line}: '{name}' is a class, not a value; call it to make an instance, e.g. {name}(...)"))
+                }
+                None if self.cur.closure => Err(format!(
+                    "line {line}: unknown variable '{name}' (to assign a variable of the enclosing function, declare `nonlocal {name}` first)"
+                )),
                 None => Err(format!("line {line}: unknown variable '{name}'")),
             };
         };
@@ -1251,6 +1258,17 @@ impl Gen {
             if let Some(t) = self.call_named(name, args, *line, None)? {
                 if t.is_heap() {
                     self.drop_rax(); // a result nobody uses is dropped right away
+                }
+            }
+            return Ok(());
+        }
+        if let Expr::CallValue(callee, args, line) = e {
+            let Ty::Fn(ps, ret) = self.type_of(callee)? else {
+                return Err(format!("line {line}: only a function value can be called"));
+            };
+            if let Some(t) = self.call_fn_value(callee, args, &ps, ret.as_deref(), *line)? {
+                if t.is_heap() {
+                    self.drop_rax();
                 }
             }
             return Ok(());
@@ -1941,6 +1959,14 @@ impl Gen {
                 }
             }
             Expr::Lambda(params, body, line) => self.lower_lambda(params, body, *line, hint),
+            Expr::CallValue(callee, args, line) => {
+                let Ty::Fn(ps, ret) = self.type_of(callee)? else {
+                    return Err(format!("line {line}: only a function value can be called"));
+                };
+                let t = self.call_fn_value(callee, args, &ps, ret.as_deref(), *line)?;
+                let t = t.ok_or(format!("line {line}: this function value returns nothing"))?;
+                Ok(fresh(t))
+            }
             Expr::Field(obj, name, line) => self.field_expr(obj, name, *line, hint),
             Expr::Kw(name, _, line) => Err(format!("line {line}: '{name}=...' is only allowed inside a call's arguments")),
             Expr::Method(recv, name, args, line) => {
