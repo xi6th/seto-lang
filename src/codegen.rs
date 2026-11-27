@@ -666,6 +666,15 @@ impl Gen {
     fn store_var(&mut self, name: &str, ty: Ty, line: usize) -> R<()> {
         let mismatch = |want: &Ty| format!("line {line}: '{name}' is {want}, cannot assign {ty}");
         let loc = if let Some(v) = self.vars.get(name).cloned() {
+            if v.kind == Kind::MutRef && !v.ty.is_heap() {
+                // A mut[int]-style parameter holds the address of the caller's variable: write through it.
+                if !self.compatible(&ty, &v.ty) {
+                    return Err(mismatch(&v.ty));
+                }
+                self.emit(&format!("mov rcx, {}", Self::slot_addr(v.slot)));
+                self.emit("mov [rcx], rax");
+                return Ok(());
+            }
             if v.kind != Kind::Owned {
                 return Err(format!("line {line}: cannot assign to '{name}': it is a borrowed parameter or loop variable"));
             }
@@ -718,6 +727,9 @@ impl Gen {
         };
         self.emit(&format!("mov rax, {loc}"));
         if !ty.is_heap() {
+            if kind == Kind::MutRef && is_local {
+                self.emit("mov rax, [rax]"); // the slot holds an address: read through it
+            }
             return Ok((ty, Own::Value));
         }
         // Null means the variable was never assigned (or its block was skipped).
@@ -1461,6 +1473,7 @@ impl Gen {
             let got = match kind {
                 Kind::Owned => self.expr_hint(a, Some(&inner))?,
                 Kind::Ref => self.expr_ref_hint(a, Some(&inner))?,
+                Kind::MutRef if !inner.is_heap() => self.place_addr(a, line)?,
                 Kind::MutRef => {
                     self.require_mut_place(a, line)?;
                     self.expr_ref_hint(a, Some(&inner))?

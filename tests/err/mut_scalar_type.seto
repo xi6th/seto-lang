@@ -1,0 +1,5 @@
+# expect: bump expects mut[i64], got str
+def bump(n: mut[i64]):
+    n += 1
+s = "a" + "b"
+bump(s)

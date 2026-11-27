@@ -853,6 +853,62 @@ impl Gen {
         matches!(self.type_of(inner), Ok(Ty::Named(tn)) if self.find_method(&tn, special).is_some())
     }
 
+    /// The address of a variable, list item or field holding a plain value (an integer, float or
+    /// bool), left in rax: what a `mut[i64]`-style parameter receives. Returns the value's type.
+    pub(super) fn place_addr(&mut self, e: &Expr, line: usize) -> R<Ty> {
+        self.require_mut_place(e, line)?;
+        match e {
+            Expr::Var(name, vline) => {
+                if let Some(v) = self.vars.get(name).cloned() {
+                    match v.kind {
+                        Kind::Owned => self.emit(&format!("lea rax, {}", Self::slot_addr(v.slot))),
+                        Kind::MutRef => self.emit(&format!("mov rax, {}", Self::slot_addr(v.slot))), // forward the address
+                        Kind::Ref => unreachable!("rejected by require_mut_place"),
+                    }
+                    Ok(v.ty)
+                } else if let Some(ty) = self.globals.get(name).cloned() {
+                    self.emit(&format!("lea rax, [rip + {}]", Self::global_sym(name)));
+                    Ok(ty)
+                } else {
+                    Err(format!("line {vline}: unknown variable '{name}'"))
+                }
+            }
+            Expr::Index(obj, idx, iline) => {
+                let ot = self.expr_ref(obj)?;
+                let Ty::List(elem) = &ot else {
+                    return Err(format!("line {iline}: only a list item can be passed as mut[...], not an item of a {ot}"));
+                };
+                if elem.is_heap() {
+                    return Err(format!("line {iline}: this list holds {elem}, which is passed by pointer already: use a mut[{elem}] on the list itself"));
+                }
+                self.emit("push rax");
+                self.depth += 1;
+                self.int_operand(idx, "index", *iline)?;
+                self.emit("mov rsi, rax");
+                self.emit("pop rdi");
+                self.depth -= 1;
+                self.emit(&format!("mov rdx, {}", iline % 1_000_000));
+                self.call("rt_list_addr");
+                Ok((**elem).clone())
+            }
+            Expr::Field(obj, fname, fline) => {
+                let ot = self.expr_ref(obj)?;
+                let Ty::Named(tn) = &ot else {
+                    return Err(format!("line {fline}: a {ot} has no field '{fname}'"));
+                };
+                let Some(fields) = self.struct_fields(tn) else {
+                    return Err(format!("line {fline}: '{tn}' has no fields"));
+                };
+                let Some(i) = fields.iter().position(|f| f.0 == *fname) else {
+                    return Err(format!("line {fline}: {tn} has no field '{fname}'"));
+                };
+                self.emit(&format!("lea rax, [rax + {}]", FIELDS + 8 * i));
+                Ok(fields[i].1.clone())
+            }
+            _ => Err(format!("line {line}: only a variable, a list item or a field can be passed as a mut[...] argument")),
+        }
+    }
+
     /// `-x` and `~x` on a class with `__neg__` / `__invert__`.
     pub(super) fn unary_overload(&mut self, inner: &Expr, special: &str) -> R<Option<Ty>> {
         let Ty::Named(tn) = self.type_of(inner)? else { return Ok(None) };

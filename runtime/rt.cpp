@@ -558,6 +558,12 @@ long rt_list_get(List *l, long i, long line) {
     return v;
 }
 
+// The address of an item, for passing it as a mut[int] / mut[f64] / mut[bool] parameter.
+long rt_list_addr(List *l, long i, long line) {
+    i = norm_index(i, l->len, line, "list index out of range");
+    return (long)&l->data[i];
+}
+
 void rt_list_set(List *l, long i, long v, long line) {
     if (i < 0) i += l->len;
     if (i < 0 || i >= l->len) {

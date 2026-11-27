@@ -1,0 +1,4 @@
+# expect: only a variable (or an item of one) can be changed in place
+def bump(n: mut[i64]):
+    n += 1
+bump(5)
