@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The assembler now pads branches (`-mbranches-within-32B-boundaries`, when `as` supports it; `SETOC_AS_PAD=0`
+  opts out): a hot loop no longer runs 3x slower because a jump crosses a 32-byte boundary (Intel JCC erratum).
 - IR back end for integer code (`compiler/src/ir/`): a function made only of `i64` and `bool` values, loops,
   branches and calls goes through a typed three-address IR, IR optimizations, a linear-scan register
   allocator and its own x86-64 emitter instead of the stack machine. Same traps and messages; everything

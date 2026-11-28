@@ -71,6 +71,11 @@ next, so a value read by an instruction may share a register with the value it d
 no free register the interval with the lowest use count (loop depth weighted) is spilled. Argument
 registers are filled with a parallel move that breaks cycles through `rax`.
 
+The assembler is run with `-mbranches-within-32B-boundaries` when it knows the option (`SETOC_AS_PAD=0`
+turns it off): on cores with the Intel JCC erratum a hot loop whose jump crosses a 32-byte boundary can
+run three times slower, which made timings depend on the exact position of every loop (see
+bench/RESULTS.md).
+
 Switches: `SETOC_IR=0` (and `--no-opt`) keep the stack-machine code for every function, which is how
 the fuzzer compares the two. `tools/fuzz/fuzz_ir.py` generates random subset programs (loops, branches,
 calls, recursion, variable divisors and shift amounts, 16 to 24 simultaneously live values) and

@@ -210,7 +210,7 @@ fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, St
     let mut built = Vec::new();
     for n in ["rtseto", "start", "thread"] {
         let obj = tmp.join(format!("{n}.o"));
-        run(Command::new("as").arg(tmp.join(format!("{n}.s"))).arg("-o").arg(&obj), &format!("assembling the {n} runtime"))?;
+        run(assembler().arg(tmp.join(format!("{n}.s"))).arg("-o").arg(&obj), &format!("assembling the {n} runtime"))?;
         built.push(obj);
     }
     if libc {
@@ -239,6 +239,24 @@ fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, St
     Ok(built)
 }
 
+/// The assembler. It is told to pad branches so that none crosses a 32-byte boundary: on Skylake-family
+/// cores the JCC erratum makes such a jump slow (a hot loop ran three times slower for the shift of one
+/// instruction). Skipped when `as` does not know the option; `SETOC_AS_PAD=0` turns it off.
+fn assembler() -> Command {
+    use std::sync::OnceLock;
+    const FLAG: &str = "-mbranches-within-32B-boundaries";
+    static PAD: OnceLock<bool> = OnceLock::new();
+    let pad = *PAD.get_or_init(|| {
+        std::env::var("SETOC_AS_PAD").map_or(true, |v| v != "0")
+            && Command::new("as").arg("--help").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(FLAG))
+    });
+    let mut cmd = Command::new("as");
+    if pad {
+        cmd.arg(FLAG);
+    }
+    cmd
+}
+
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
     let status = cmd.status().map_err(|e| format!("{what}: could not start ({e})"))?;
     if status.success() {
@@ -257,7 +275,7 @@ fn link(asm: &str, out: &Path, libc: bool, opt: bool) -> Result<(), String> {
     let t = |n: &str| tmp.join(n);
     let result = (|| -> Result<(), String> {
         std::fs::write(t("prog.s"), asm).map_err(|e| e.to_string())?;
-        run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
+        run(assembler().arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
         let objects = runtime_objects(&tmp, libc, opt)?;
         if libc {
             // `_start` comes from the C runtime start files
