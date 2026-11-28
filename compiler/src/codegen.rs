@@ -120,6 +120,7 @@ pub struct Gen {
     loops: Vec<(String, String, usize)>, // (continue label, break label, scope depth of the body) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
+    ir_bodies: HashMap<String, std::rc::Rc<Func>>, // plain functions the IR back end may inline
     types: HashMap<String, TypeDef>,   // classes and enums
     prop_getters: HashSet<String>,     // "Type.name" of every @property
     prop_setters: HashSet<String>,     // "Type.name" of every @name.setter
@@ -251,6 +252,7 @@ impl Gen {
             loops: Vec::new(),
             loop_borrows: Vec::new(),
             sigs: HashMap::new(),
+            ir_bodies: HashMap::new(),
             types: HashMap::new(),
             prop_getters: HashSet::new(),
             prop_setters: HashSet::new(),
@@ -419,6 +421,9 @@ impl Gen {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
+            if !self.runtime && link.is_none() {
+                self.ir_bodies.insert(f.name.clone(), std::rc::Rc::new(f.clone()));
+            }
             if let Some((export, sym)) = link {
                 self.sigs.get_mut(&f.name).expect("just registered").sym = sym.to_string();
                 if export {
@@ -701,7 +706,8 @@ impl Gen {
                 None => Some(None),
             };
             if let (Some(params), Some(ret)) = (params, ret) {
-                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ret });
+                let body = self.ir_bodies.get(name).cloned();
+                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ret, body });
             }
         }
         calls

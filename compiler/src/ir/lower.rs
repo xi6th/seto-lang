@@ -23,7 +23,19 @@ struct L<'a> {
     /// (continue target, break target) of the enclosing loops.
     loops: Vec<(usize, usize)>,
     ret: T,
+    /// The function being compiled (it may be unrolled once into itself).
+    top: String,
+    /// The functions being inlined right now: (name, register of the result, block after the call).
+    inl: Vec<(String, V, usize)>,
+    /// Instructions added by inlining so far (a function stops inlining when this is large).
+    grown: usize,
 }
+
+/// An inlined callee may add this many instructions (a self-call unrolled once may add more).
+const INLINE_MAX: usize = 40;
+const INLINE_SELF_MAX: usize = 70;
+const INLINE_TOTAL: usize = 400;
+const INLINE_DEPTH: usize = 3;
 
 pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
     if !f.decorators.is_empty()
@@ -38,7 +50,7 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         return None;
     }
     let ret = to_t(f.ret.as_ref()?)?;
-    let mut l = L { env, blocks: Vec::new(), cur: 0, vars: HashMap::new(), nv: f.params.len(), loops: Vec::new(), ret };
+    let mut l = L { env, blocks: Vec::new(), cur: 0, vars: HashMap::new(), nv: f.params.len(), loops: Vec::new(), ret, top: f.name.clone(), inl: Vec::new(), grown: 0 };
     l.new_block();
     for (i, (name, ty)) in f.params.iter().enumerate() {
         l.vars.insert(name.clone(), (i, to_t(ty)?));
@@ -186,7 +198,12 @@ impl L<'_> {
                 if t != self.ret {
                     return None;
                 }
-                self.terminate(Term::Ret(v));
+                if let Some(&(_, rv, join)) = self.inl.last() {
+                    self.emit(Inst::Mov(rv, v));
+                    self.terminate(Term::Jmp(join));
+                } else {
+                    self.terminate(Term::Ret(v));
+                }
                 self.kill();
                 Some(())
             }
@@ -212,9 +229,72 @@ impl L<'_> {
             }
             vals.push(v);
         }
+        if let Some(r) = self.try_inline(name, &sig, &vals) {
+            return Some(r);
+        }
         let dst = sig.ret.map(|_| self.fresh());
         self.emit(Inst::Call(dst, sig.sym.clone(), vals));
         Some((dst.map(Val::V), sig.ret))
+    }
+
+    /// Replace the call by the callee's body when that is small. The callee is lowered into the
+    /// current function with its own variables; each `return` becomes a move and a jump to the block
+    /// after the call. When the body is outside the subset or too big, everything is rolled back.
+    fn try_inline(&mut self, name: &str, sig: &CallSig, vals: &[Val]) -> Option<(Option<Val>, Option<T>)> {
+        let body = sig.body.clone()?;
+        let ret = sig.ret?;
+        let is_top = name == self.top;
+        let limit = if is_top { INLINE_SELF_MAX } else { INLINE_MAX };
+        if self.inl.len() >= INLINE_DEPTH || self.grown >= INLINE_TOTAL || self.inl.iter().any(|(n, _, _)| n == name) {
+            return None;
+        }
+        // the function itself is unrolled once; any other function may not recurse into the chain
+        if is_top && !self.inl.is_empty() {
+            return None;
+        }
+        if body.params.len() != vals.len() {
+            return None;
+        }
+        let (saved_cur, saved_nv) = (self.cur, self.nv);
+        let snapshot = (self.blocks.iter().map(|b| (b.insts.len(), b.term.clone())).collect::<Vec<_>>(), self.vars.clone(), self.loops.clone(), self.ret);
+        let size_before: usize = self.blocks.iter().map(|b| b.insts.len() + 1).sum();
+        let result = self.fresh();
+        let join = self.new_block();
+        let mut vars = HashMap::new();
+        for ((pname, pty), v) in body.params.iter().zip(vals) {
+            let t = to_t(pty)?;
+            let pv = self.fresh();
+            self.emit(Inst::Mov(pv, *v));
+            vars.insert(pname.clone(), (pv, t));
+        }
+        let old_vars = std::mem::replace(&mut self.vars, vars);
+        let old_loops = std::mem::take(&mut self.loops);
+        let old_ret = std::mem::replace(&mut self.ret, ret);
+        self.inl.push((name.to_string(), result, join));
+        let ok = self.stmts(&body.body).is_some();
+        self.inl.pop();
+        self.vars = old_vars;
+        self.loops = old_loops;
+        self.ret = old_ret;
+        let size_after: usize = self.blocks.iter().map(|b| b.insts.len() + 1).sum();
+        if ok && size_after - size_before <= limit {
+            self.grown += size_after - size_before;
+            self.terminate(Term::Jmp(join)); // falling off the end cannot happen in a checked function; harmless
+            self.cur = join;
+            return Some((Some(Val::V(result)), Some(ret)));
+        }
+        // roll back
+        self.cur = saved_cur;
+        self.nv = saved_nv;
+        self.blocks.truncate(snapshot.0.len());
+        for (b, (n, t)) in self.blocks.iter_mut().zip(snapshot.0) {
+            b.insts.truncate(n);
+            b.term = t;
+        }
+        self.vars = snapshot.1;
+        self.loops = snapshot.2;
+        self.ret = snapshot.3;
+        None
     }
 
     fn expr(&mut self, e: &Expr) -> Option<(Val, T)> {

@@ -181,6 +181,8 @@ pub struct CallSig {
     pub sym: String,
     pub params: Vec<T>,
     pub ret: Option<T>,
+    /// The checked body of the function, when the IR may inline it at a call site.
+    pub body: Option<std::rc::Rc<Func>>,
 }
 
 pub struct Env<'a> {

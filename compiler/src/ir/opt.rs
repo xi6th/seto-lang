@@ -14,7 +14,8 @@ use super::*;
 
 pub fn optimize(f: &mut IrFunc) {
     for _ in 0..12 {
-        let mut changed = propagate(f);
+        let mut changed = gprop(f);
+        changed |= propagate(f);
         changed |= simplify_cfg(f);
         changed |= coalesce(f);
         changed |= dce(f);
@@ -22,6 +23,112 @@ pub fn optimize(f: &mut IrFunc) {
             break;
         }
     }
+}
+
+/// Blocks that lie on a cycle of the CFG.
+fn in_cycle(f: &IrFunc) -> Vec<bool> {
+    let n = f.blocks.len();
+    (0..n)
+        .map(|b| {
+            let mut seen = vec![false; n];
+            let mut stack = succs(&f.blocks[b].term);
+            while let Some(x) = stack.pop() {
+                if x == b {
+                    return true;
+                }
+                if !std::mem::replace(&mut seen[x], true) {
+                    stack.extend(succs(&f.blocks[x].term));
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+/// Whole-function propagation. A register with one definition `v = imm` is that constant wherever it
+/// is read; one with one definition `v = s` is `s` wherever it is read when `s` itself cannot change
+/// after it is set (a parameter nothing assigns, or a register defined once outside any loop).
+fn gprop(f: &mut IrFunc) -> bool {
+    let nv = f.nvregs;
+    let mut ndefs = vec![0usize; nv];
+    let mut def_block = vec![0usize; nv];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for i in &b.insts {
+            if let Some(d) = def(i) {
+                ndefs[d] += 1;
+                def_block[d] = bi;
+            }
+        }
+    }
+    let cyc = in_cycle(f);
+    let stable = |s: V| if s < f.nparams { ndefs[s] == 0 } else { ndefs[s] == 1 && !cyc[def_block[s]] };
+    let mut map: HashMap<V, Val> = HashMap::new();
+    for b in &f.blocks {
+        for i in &b.insts {
+            if let Inst::Mov(d, src) = i {
+                if *d >= f.nparams && ndefs[*d] == 1 {
+                    match src {
+                        Val::Imm(_) => {
+                            map.insert(*d, *src);
+                        }
+                        Val::V(s) if s != d && stable(*s) => {
+                            map.insert(*d, *src);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if map.is_empty() {
+        return false;
+    }
+    // resolve chains
+    let keys: Vec<V> = map.keys().copied().collect();
+    for k in keys {
+        let mut cur = map[&k];
+        let mut hops = 0;
+        while let Val::V(x) = cur {
+            match map.get(&x) {
+                Some(&n) if hops < 64 => {
+                    cur = n;
+                    hops += 1;
+                }
+                _ => break,
+            }
+        }
+        map.insert(k, cur);
+    }
+    let mut changed = false;
+    let mut fix = |v: &mut Val| {
+        if let Val::V(x) = *v {
+            if let Some(&n) = map.get(&x) {
+                *v = n;
+                changed = true;
+            }
+        }
+    };
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            match i {
+                Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) => fix(a),
+                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) => {
+                    fix(a);
+                    fix(c);
+                }
+                Inst::Call(_, _, args) => args.iter_mut().for_each(&mut fix),
+            }
+        }
+        match &mut b.term {
+            Term::Ret(v) => fix(v),
+            Term::Br(_, a, c, ..) => {
+                fix(a);
+                fix(c);
+            }
+            Term::Jmp(_) => {}
+        }
+    }
+    changed
 }
 
 fn sub(map: &HashMap<V, Val>, v: Val) -> Val {
