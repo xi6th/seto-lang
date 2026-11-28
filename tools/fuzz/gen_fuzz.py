@@ -4,7 +4,7 @@ try_ and loops with break/continue. Every program must compile, run, and finish 
 (SETO_DEBUG_LEAKS=1) and without stderr output. Usage: gen_fuzz.py [count] [seed]"""
 import os, random, subprocess, sys, tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SETOC = os.path.join(ROOT, "target/debug/setoc")
 
 PRELUDE = """class Item:

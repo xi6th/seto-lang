@@ -1,0 +1,11 @@
+[package]
+name = "setoc"
+version = "0.1.0"
+edition = "2021"
+description = "Compiler for Seto Script, a native-compiled language for security scripting"
+
+[dependencies]
+
+[[bin]]
+name = "setoc"
+path = "src/main.rs"

@@ -23,7 +23,7 @@ enum Kind : long { K_STR = 1, K_LIST = 2, K_STRUCT = 3, K_ENUM = 4, K_TUPLE = 20
 // Must match Ty::tag() in parser.rs; tags >= T_STR are heap pointers.
 enum Tag : long { T_INT = 0, T_UINT = 1, T_FLOAT = 2, T_BOOL = 3, T_STR = 4, T_LIST = 5, T_OBJ = 6, T_TUPLE = 7 };
 // A tuple: n elements w[0..n) followed by their n element tags w[n..2n). Codegen reads element i at
-// byte offset 24 + 8*i, so keep the layout in step with src/codegen/tuples.rs.
+// byte offset 24 + 8*i, so keep the layout in step with compiler/src/codegen/tuples.rs.
 struct Tuple { long rc; long kind; long n; long w[]; };
 static bool tag_heap(long t) { return t >= T_STR; }
 

@@ -1,0 +1,39 @@
+# Contributing
+
+## Getting started
+
+```text
+cargo build            # builds setoc (compiler/) and seto (tools/seto/)
+./x test               # compile and run every test program
+./x all                # everything CI runs
+./x help               # the other commands
+```
+
+You need a Rust toolchain, `as` and `g++` (binutils and GCC), and Python 3 for the fuzzers.
+
+## Where things live
+
+| Folder | What | Written in |
+|---|---|---|
+| `compiler/` | the `setoc` compiler: front end, checks, x86-64 code generator, optimizer | Rust |
+| `library/` | the language's own library: prelude and standard library | Seto |
+| `runtime/` | native code linked into every program | C++ and assembly |
+| `tools/seto/` | the package manager | Rust |
+| `tools/fuzz/` | test generators and fuzzers | Python |
+| `tests/` | `run-pass`, `compile-fail`, `run-fail`, `modules`, `pkg`, and the runner scripts | Seto and shell |
+
+## Adding a language feature
+
+1. Lexer and parser (`compiler/src/lexer.rs`, `parser.rs`). Every AST walker needs an arm for a new
+   expression or statement: `modules.rs`, `codegen/generics.rs` and `codegen/closures.rs`.
+2. Type and ownership checking, then code generation (`compiler/src/codegen.rs` and `codegen/`).
+3. Runtime support in `runtime/`, or Seto code in `library/` when it can be written in the language.
+4. Tests in `tests/`: a `run-pass/<name>.seto` with its `.out`, plus a `compile-fail/` or `run-fail/`
+   program with the expected message in its first line.
+5. A section in `docs/TOUR.md`. Every `seto` fence there is compiled by `./x docs`.
+
+## Rules
+
+- Python syntax, not Python semantics. Compile to machine code; no VM and no garbage collector.
+- Every test must be leak-free (`SETO_DEBUG_LEAKS=1`) and the suite must pass with the optimizer on and off.
+- Clippy stays clean, `./x asan` stays clean, and tests/run.sh stays green before a change is merged.

@@ -8,14 +8,14 @@ use modules::{Fail, Package, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
-const RT_CPP: &str = include_str!("../runtime/rt.cpp");
-const RT_ASM: &str = include_str!("../runtime/sys.s");
-const RT_CONC: &str = include_str!("../runtime/conc.cpp");
-const RT_STD: &str = include_str!("../runtime/stdlib_rt.cpp");
-const RT_DICT: &str = include_str!("../runtime/dict_rt.cpp");
-const RT_FMT: &str = include_str!("../runtime/fmt.cpp");
-const PRELUDE: &str = include_str!("../runtime/prelude.seto");
-const STDLIB: &str = include_str!("../runtime/stdlib.seto");
+const RT_CPP: &str = include_str!("../../runtime/rt.cpp");
+const RT_ASM: &str = include_str!("../../runtime/sys.s");
+const RT_CONC: &str = include_str!("../../runtime/conc.cpp");
+const RT_STD: &str = include_str!("../../runtime/stdlib_rt.cpp");
+const RT_DICT: &str = include_str!("../../runtime/dict_rt.cpp");
+const RT_FMT: &str = include_str!("../../runtime/fmt.cpp");
+const PRELUDE: &str = include_str!("../../library/core/prelude.seto");
+const STDLIB: &str = include_str!("../../library/std/stdlib.seto");
 
 const HELP: &str = "\
 setoc: the Seto compiler

@@ -1,7 +1,7 @@
 //! The standard library's compiler side: tables of built-in functions and methods (strings, lists,
 //! math, I/O) that are thin calls into the runtime (runtime/stdlib_rt.cpp), plus the few forms
 //! that need the compiler (`abs`, `**`, `print(a, b, sep=..., end=...)`, `str * n`).
-//! Functions that return `Option` / `Result` are written in Seto (runtime/stdlib.seto) on top of
+//! Functions that return `Option` / `Result` are written in Seto (library/std/stdlib.seto) on top of
 //! the primitives here.
 
 use super::*;

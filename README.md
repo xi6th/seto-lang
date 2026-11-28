@@ -98,18 +98,34 @@ See [docs/PACKAGES.md](docs/PACKAGES.md) for the manifest, registry layout, lock
 
 ## Layout
 
-```
-src/lexer.rs, src/parser.rs     Python-style front end
-src/modules.rs                  imports: loads, renames and merges modules before code generation
-src/codegen.rs                  type checking, ownership checking, x86-64 code generation
-src/codegen/                    numbers, classes/enums/match, generics, protocols, closures, tuples,
-                                f-strings, concurrency, standard library, dict
-src/bin/seto/                   the seto package manager (toml, semver, resolver, lock file, registry, commands)
-src/optimize.rs                 peephole optimizer over the generated assembly (--no-opt disables it)
-runtime/rt.cpp, sys.s           the runtime linked into every program (plus conc, fmt, stdlib, dict)
-runtime/*.seto                  the preludes: Option, Result, Task, Channel, ... written in Seto
-tests/                          run.sh (everything), asan.sh, check_docs.sh and the test programs
-bench/                          benchmarks against C and Python (bench/RESULTS.md)
+The layout follows the big language repos (Rust, Go, Zig): the compiler, the standard library written in
+the language, and the native runtime each get their own top-level folder.
+
+```text
+compiler/            the setoc crate
+  src/lexer.rs, parser.rs   Python-style front end
+  src/modules.rs            imports and packages: loads, renames and merges modules
+  src/codegen.rs            type checking, ownership checking, x86-64 code generation
+  src/codegen/              numbers, classes/enums/match, generics, closures, tuples, f-strings,
+                            concurrency, standard library, dict
+  src/optimize.rs           peephole optimizer over the generated assembly (--no-opt disables it)
+library/             the language's own library, written in Seto
+  core/prelude.seto         Option, Result, Task, Channel, ...
+  std/stdlib.seto           assert, string and list helpers on top of the runtime
+runtime/             native code linked into every program: rt.cpp, sys.s, conc, fmt, stdlib_rt, dict_rt
+tools/
+  seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
+  fuzz/                     test generators and fuzzers (Rust oracle, ownership, optimizer)
+tests/
+  run-pass/                 compile, run, diff the output and check for leaks
+  compile-fail/             must be rejected with the expected message
+  run-fail/                 must compile and then fail at run time with the expected message
+  modules/  pkg/            module/package tests and the package-manager integration tests
+  run.sh asan.sh check_docs.sh run_modes.sh
+docs/                TOUR.md (the language), PACKAGES.md (the package manager)
+examples/            small programs to read and run
+bench/               benchmarks against C and Python (bench/RESULTS.md)
+x                    one entry point: ./x build | test | asan | docs | bench | fuzz | all
 ```
 
 ## Tests
@@ -122,7 +138,7 @@ tests/pkg/run.sh      # the package manager (fake setoc for most checks, the rea
 cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
 ```
 
-`tests/gen_numeric.py` and `tests/gen_match.py` generate large test programs whose expected output
+`tools/fuzz/gen_numeric.py` and `tools/fuzz/gen_match.py` generate large test programs whose expected output
 comes from equivalent Rust (run with `rustc`); the generated files are committed, so running the suite
 does not need Rust beyond building the compiler.
 

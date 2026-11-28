@@ -3,7 +3,7 @@
 // Ownership story: a value is owned by exactly one thread. Moving a value into a task or sending
 // it through a channel transfers that ownership; nothing else is shared. The only shared things
 // are the runtime cores below (channel, atomic), which are reference counted. The Seto classes
-// Channel / Mutex / Atomic (runtime/prelude.seto) hold one reference each; `.share()` takes
+// Channel / Mutex / Atomic (library/core/prelude.seto) hold one reference each; `.share()` takes
 // another, and their __del__ releases it.
 #include <atomic>
 #include <condition_variable>

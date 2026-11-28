@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# Regression tests: compile each tests/ok/*.seto and diff against .out (also checking for leaks);
-# tests/err/*.seto must fail to compile, and tests/rt_err/*.seto must fail at run time, with the
+# Regression tests: compile each tests/run-pass/*.seto and diff against .out (also checking for leaks);
+# tests/compile-fail/*.seto must fail to compile, and tests/run-fail/*.seto must fail at run time, with the
 # message in the first-line "# expect: ..." comment.
 set -u
 cd "$(dirname "$0")/.."
 cargo build -q || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0
-for f in tests/ok/*.seto; do
+for f in tests/run-pass/*.seto; do
     # Passing programs must also finish without leaking heap objects and without stderr output.
     flags=$(head -1 "$f" | sed -n 's/^# flags: //p')
     # shellcheck disable=SC2086
-    if ./target/debug/setoc "$f" $flags -o "$tmp/t" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 timeout 60 "$tmp/t" >"$tmp/out" 2>>"$tmp/err" \
+    if ./target/debug/setoc "$f" $flags -o "$tmp/t" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 timeout 60 "$tmp/t" </dev/null >"$tmp/out" 2>>"$tmp/err" \
         && diff -u "${f%.seto}.out" "$tmp/out" && [ ! -s "$tmp/err" ]; then
         echo "ok    $f"
     else echo "FAIL  $f"; cat "$tmp/err"; fail=1; fi
 done
-for f in tests/err/*.seto; do
+for f in tests/compile-fail/*.seto; do
     want=$(head -1 "$f" | sed -n 's/^# expect: //p')
     if ./target/debug/setoc "$f" -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $f (compiled)"; fail=1
     elif grep -qF -- "$want" "$tmp/err"; then echo "ok    $f"
     else echo "FAIL  $f: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
 done
 # Programs that compile but must stop at run time with the expected message and a non-zero exit.
-for f in tests/rt_err/*.seto; do
+for f in tests/run-fail/*.seto; do
     want=$(head -1 "$f" | sed -n 's/^# expect: //p')
     if ! ./target/debug/setoc "$f" -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $f (did not compile)"; fail=1
-    elif timeout 60 "$tmp/t" >/dev/null 2>"$tmp/err"; then echo "FAIL  $f (ran successfully)"; fail=1
+    elif timeout 60 "$tmp/t" </dev/null >/dev/null 2>"$tmp/err"; then echo "FAIL  $f (ran successfully)"; fail=1
     elif grep -qF -- "$want" "$tmp/err"; then echo "ok    $f"
     else echo "FAIL  $f: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
 done

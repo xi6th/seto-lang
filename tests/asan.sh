@@ -9,7 +9,7 @@ g++ -O1 -g -fsanitize=address,undefined -c runtime/rt.cpp -o "$tmp/rt.o" || exit
 g++ -O1 -g -pthread -fsanitize=address,undefined -c runtime/conc.cpp -o "$tmp/conc.o" || exit 1
 g++ -O1 -g -fsanitize=address,undefined -c runtime/fmt.cpp -o "$tmp/fmt.o" || exit 1
 fail=0
-for f in tests/ok/*.seto; do
+for f in tests/run-pass/*.seto; do
     flags=$(head -1 "$f" | sed -n 's/^# flags: //p')
     # shellcheck disable=SC2086
     if ./target/debug/setoc "$f" $flags --emit-asm -o "$tmp/t.s" 2>"$tmp/err" \

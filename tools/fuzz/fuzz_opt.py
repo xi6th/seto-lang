@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Differential fuzzer for the peephole optimizer: random programs are compiled with the
 optimizer on and off (SETOC_OPT=1/0, also in --release mode); stdout, stderr and the exit code
-must be identical (traps included). Usage: tests/fuzz_opt.py [first_seed] [count]."""
+must be identical (traps included). Usage: tools/fuzz/fuzz_opt.py [first_seed] [count]."""
 import os, random, subprocess, sys, tempfile
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 SETOC = os.path.join(ROOT, "target", "debug", "setoc")
 TYPES = ["i64", "i32", "i16", "i8", "u64", "u32", "u8"]
 LIMITS = {"i64": (-(1 << 63), (1 << 63) - 1), "i32": (-(1 << 31), (1 << 31) - 1), "i16": (-32768, 32767), "i8": (-128, 127),

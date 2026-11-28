@@ -14,13 +14,13 @@ jobs:
       - name: Build
         run: cargo build
       - name: Clippy
-        run: cargo clippy -- -D warnings
+        run: cargo clippy --workspace --all-targets -- -D warnings
       - name: Test suite, with the optimizer on and off
         run: tests/run_modes.sh
       - name: Optimizer unit tests and differential fuzz
         run: |
-          cargo test
-          python3 tests/fuzz_opt.py 0 40
+          cargo test --workspace
+          python3 tools/fuzz/fuzz_opt.py 0 40
       - name: Package manager
         run: tests/pkg/run.sh
       - name: Documentation examples

@@ -28,7 +28,7 @@ memory, arguments are pushed then popped into registers) and calls into the C++ 
 `float_math` is mostly bound by the latency of `divsd` and the loop-carried memory dependency of the
 global accumulator; closing the gap needs register allocation, not peepholes.
 
-## What the optimizer does (src/optimize.rs)
+## What the optimizer does (compiler/src/optimize.rs)
 
 * `push rax / mov rax, S / mov rcx, rax / pop rax` becomes `mov rcx, S`; `push R1 / pop R2` becomes a move.
 * A simple left operand (immediate, frame slot, global) is loaded after the right operand instead of
@@ -44,7 +44,7 @@ global accumulator; closing the gap needs register allocation, not peepholes.
 * Two float moves: forwarding a just-stored value and moving a float right operand register to register.
 
 Every overflow check (`jo`, `jc`) is kept next to the operation that sets its flags, and the trap
-messages and release-mode wraparound are unchanged (see `tests/ok/opt_*.seto`, `tests/rt_err/opt_*.seto`).
+messages and release-mode wraparound are unchanged (see `tests/run-pass/opt_*.seto`, `tests/run-fail/opt_*.seto`).
 
 ## Considered and rejected
 
@@ -59,8 +59,8 @@ messages and release-mode wraparound are unchanged (see `tests/ok/opt_*.seto`, `
 
 ## Soundness checks
 
-`tests/run_modes.sh` runs the whole suite with the optimizer on and off; `tests/fuzz_opt.py` compiles
+`tests/run_modes.sh` runs the whole suite with the optimizer on and off; `tools/fuzz/fuzz_opt.py` compiles
 random programs both ways (and in `--release`) and requires identical output, exit code and traps
 (260 programs, 0 mismatches); the magic-number sequences are checked against 64-bit division in
-`cargo test`; `tests/gen_opt.py` generates a program that compares constant-divisor division against
+`cargo test`; `tools/fuzz/gen_opt.py` generates a program that compares constant-divisor division against
 runtime-divisor division for every integer type.
