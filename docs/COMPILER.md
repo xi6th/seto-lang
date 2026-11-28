@@ -14,7 +14,7 @@ source -> lexer -> parser -> AST -> modules -> check + lower + emit -> assembly 
 | 3 | Parser | `compiler/src/parser.rs` | hand-written, produces the AST |
 | 4 | AST and tree passes | `parser.rs` (`Expr`, `Stmt`, `Pattern`, `Ty`), `modules.rs`, `codegen/generics.rs`, `codegen/closures.rs` | imports are merged; generics are monomorphized on demand; closures get their captures |
 | 5 | Semantic analysis | **inside** `codegen.rs` and `codegen/*` | types, ownership and moves, `match` exhaustiveness are checked while code is emitted |
-| 6 | Intermediate representation | `compiler/src/ir/` (a typed three-address IR, **for integer functions only**) and `lir.rs` (the x86-64 instruction stream every function ends up as) | see below |
+| 6 | Intermediate representation | `compiler/src/ir/` (a typed three-address IR, **for functions of `i64`, `bool` and `f64`, and for top-level loops over such variables**) and `lir.rs` (the x86-64 instruction stream every function ends up as) | see below |
 | 7 | Optimizer | `compiler/src/ir/opt.rs` (on the IR), `compiler/src/optimize.rs` (peephole, on the assembly text), `compiler/src/regalloc.rs` (register promotion) | `--no-opt` / `-O0` / `SETOC_OPT=0` turn all of them off |
 | 8 | Code generator | `compiler/src/codegen.rs` and `codegen/*` (stack machine: every expression leaves its value in `rax`); `compiler/src/ir/emit.rs` (register-allocated x86-64 for the IR functions) | |
 | 9 | Machine code | `as` (GNU assembler), then `g++` or `ld` | the system tools encode and link |
@@ -27,28 +27,48 @@ been done; see "What is not here yet".
 
 ## The IR back end (`compiler/src/ir/`)
 
-For a function made only of `i64` and `bool` values, calls to other such functions, and ordinary
+For a function made only of `i64`, `bool` and `f64` values, calls to other such functions, and ordinary
 control flow, the pipeline has the stages of the diagram, in order. The code generator first checks and
 emits the function as usual (so every diagnostic is the checker's, unchanged), then offers the
 checked AST to `ir::compile`; when that returns text it replaces the stack-machine text.
 
 ```text
-checked AST -> lower.rs -> three-address IR (blocks, virtual registers)
-            -> opt.rs   -> propagate, fold, coalesce, dead code, simplify the CFG (to a fixed point)
-            -> alloc.rs -> liveness, live intervals, linear scan over rbx r12-r15 / rsi rdi r8-r11
+checked AST -> lower.rs -> three-address IR (blocks, virtual registers; small callees inlined)
+            -> opt.rs   -> propagate, fold, CSE, coalesce, dead code, simplify the CFG (to a fixed point)
+                           -> loop rotation -> loop-invariant code motion -> block layout -> shrink-wrap plan
+            -> alloc.rs -> liveness, live intervals, linear scan: rbx r12-r15 / rsi rdi r8-r11 / xmm2-xmm15
             -> emit.rs  -> x86-64 text, marked `# seto-ir`
 ```
 
-What is in the subset: `i64` and `bool` parameters, variables and results; `+ - * // % & | ^ << >>`,
-unary `-` and `~`, `not`, `and`/`or`, the six comparisons; assignment, `if`/`elif`/`else`, `while`,
+What is in the subset: `i64`, `bool` and `f64` parameters, variables and results; `+ - * // % & | ^ << >>`,
+unary `-` and `~`, `not`, `and`/`or`, the six comparisons; for floats `+ - * / % **`, unary `-`, the six
+comparisons, `f64(x)` of an integer or bool, `i64(x)` of a float; assignment, `if`/`elif`/`else`, `while`,
 `for ... in range(a, b, step)`, `break`, `continue`, `return`; calls of functions of the same kind
-(including itself) with at most six arguments. Anything else (a float, an `i32`, a `str`, a list, a
+(including itself) with at most six arguments. Anything else (the other integer widths, a `str`, a list, a
 class, `print`, a default argument, a decorator, a method, a call of a built-in) leaves the function
 to the stack-machine code. A call is only compiled when the name is an ordinary function that no
 special form of the language (`call_named` in `codegen.rs`) would claim first.
 
+**Top-level loops.** A `for` or `while` statement at the top level of `main` is compiled by the stack
+machine like everything else; then, if the IR accepts it, the loop becomes a function of its own
+(`seto_loop_N`, no parameters, no result) and `main` calls it. The top-level variables the loop reads
+or writes are loaded from their globals (`seto_g_x`) when the function starts, live in registers while
+it runs and are stored back when it ends (`GLoad`/`GStore`). A variable that names a global in a
+`for` header is assigned on every iteration like any other assignment. This is invisible unless another
+function can look at the global while the loop runs, so the stack-machine text of the loop stays in
+`main` until the whole program has been generated and is put back whenever any function other than
+`main` mentions one of the globals (the same rule that lets `regalloc.rs` keep a global in a register).
+
+**Inlining.** A call of a function of the subset is replaced by the callee's body when that adds at most
+40 instructions (nested inlining up to four deep, 400 instructions per function): the body is lowered into
+the caller with its own variables, each `return` becomes a move and a jump to the block after the call,
+and if the callee turns out to be outside the subset or too big everything is rolled back and the call
+stays a call. The function being compiled is also unrolled twice into itself (up to 160 instructions), which
+roughly halves the calls of a recursive function such as `fib`.
+
 The IR (`ir/mod.rs`): a function is a list of blocks; a block is a list of instructions and one
-terminator. Values are virtual registers (`V`, the parameters first) or immediates.
+terminator. Values are virtual registers (`V`, the parameters first, each with a type that picks its
+register class) or immediates (an `f64` immediate is its bit pattern).
 
 | Instruction | Meaning |
 |---|---|
@@ -56,31 +76,56 @@ terminator. Values are virtual registers (`V`, the parameters first) or immediat
 | `Bin(d, op, a, b)` | `Add Sub Mul` trap on overflow in a checked build and wrap in a release build; `AddW` never traps (the counter of a `for`); `Div Mod` truncate toward zero and trap on a zero divisor; `And Or Xor`; `Shl Shr` trap (checked) or mask (release) an amount outside 0..64 |
 | `Neg(d, a)`, `Compl(d, a)`, `NotB(d, a)` | `-a` (traps on the minimum in a checked build), `~a`, `not a` |
 | `Cmp(d, cc, a, b)` | `d = (a cc b)` as 0 or 1 |
-| `Call(d, sym, args)` | System V call |
-| terminators | `Jmp(b)`, `Br(cc, a, b, then, else)` (compare and branch), `Ret(a)` |
+| `FBin(d, op, a, b)`, `FNeg`, `FCmp`, `CvtIF` | `f64` `+ - * /`, negation (flips the sign bit), comparison (false with a NaN except `!=`), `f64(i)` |
+| `Call(d, sym, args)` | System V call; `f64` values travel as raw bits in the integer registers, as everywhere else |
+| `GLoad(d, name)`, `GStore(name, a)` | read and write the global of a top-level variable (outlined loops only) |
+| terminators | `Jmp(b)`, `Br(cc, a, b, then, else)` and `FBr` (compare and branch), `Ret(a)` |
 
 Traps are part of the meaning: `opt.rs` never removes or reorders an instruction that can trap, and
 folds only when the operation would not have trapped. Division by a constant uses the same sequences
 as the peephole optimizer (`optimize::signed_div`: shifts for powers of two, a magic multiplication
 otherwise), and the traps jump to the same two stubs with the same messages.
 
-Allocation: `rax`, `rcx`, `rdx` are scratch. A value live across a call gets a callee-saved
-register (saved in the prologue, restored before each `ret`) or a stack slot; the others prefer
-caller-saved registers. Each instruction reads its operands at one point and writes its result at the
-next, so a value read by an instruction may share a register with the value it defines. When there is
-no free register the interval with the lowest use count (loop depth weighted) is spilled. Argument
-registers are filled with a parallel move that breaks cycles through `rax`.
+Optimizations (`opt.rs`), repeated to a fixed point unless noted:
+
+* propagation of constants and copies within a block, and across the function for a register that is
+  assigned once (`v = imm`, or `v = s` when `s` cannot change after it is set); folding and identities;
+* local common-subexpression elimination: an operation computed twice on unchanged operands is computed
+  once (the second could not trap, since the first did not);
+* coalescing of `t = a op b; v = t`, dead code removal, jump threading, merging of blocks;
+* once, after the fixed point: **loop rotation** (the test of a `while`/`for` header is copied to the end
+  of the body, so an iteration ends in one conditional branch), **loop-invariant code motion** (an
+  operation that cannot trap and whose operands do not change in the loop moves to a preheader; in a
+  checked build `+ - *` can trap and stay), a **block layout** that puts a block's likelier successor
+  after it (loop bodies before their exits) so the emitter falls through instead of jumping, and the
+  **shrink-wrap plan**.
+
+Allocation: `rax`, `rcx`, `rdx`, `xmm0` and `xmm1` are scratch. A value live across a call gets a
+callee-saved register (saved in the prologue, restored before each `ret`) or a stack slot; the others prefer
+caller-saved registers. Every SSE register is caller-saved, so an `f64` live across a call is in a stack
+slot. Each instruction reads its operands at one point and writes its result at the next, so a value read
+by an instruction may share a register with the value it defines. When there is no free register the
+interval with the lowest use count (loop depth weighted) is spilled. Argument registers are filled with
+a parallel move that breaks cycles through `rax`.
+
+Shrink-wrapping: when the entry block branches to a block `e` that only it reaches, all the calls are
+behind `e`, and everything behind `e` can only be entered through it (a recursive function that answers a
+base case first), the registers live into `e` are copied to new ones at its start, the blocks outside the
+region are laid out first (so a value the early exit returns does not look live across the calls),
+and the emitter saves the callee-saved registers at `e` and restores them only at the returns behind it. The
+early exit then costs a compare, a move and a `ret`. The emitter re-checks that no callee-saved register
+is written outside the region and falls back to the prologue if one is.
 
 The assembler is run with `-mbranches-within-32B-boundaries` when it knows the option (`SETOC_AS_PAD=0`
 turns it off): on cores with the Intel JCC erratum a hot loop whose jump crosses a 32-byte boundary can
 run three times slower, which made timings depend on the exact position of every loop (see
 bench/RESULTS.md).
 
-Switches: `SETOC_IR=0` (and `--no-opt`) keep the stack-machine code for every function, which is how
-the fuzzer compares the two. `tools/fuzz/fuzz_ir.py` generates random subset programs (loops, branches,
-calls, recursion, variable divisors and shift amounts, 16 to 24 simultaneously live values) and
-requires identical output, exit status and trap messages with the path off and on, in debug and
-release mode.
+Switches: `SETOC_IR=0` (and `--no-opt`) keep the stack-machine code for every function and loop, which is
+how the fuzzer compares the two. `tools/fuzz/fuzz_ir.py` generates random programs (loops, branches, small
+functions that get inlined, recursion, variable divisors and shift amounts, 16 to 24 simultaneously live
+values, top-level loops over globals, float functions with NaNs, infinities and conversions) and requires
+identical output, exit status and trap messages with the path off and on, in debug and release mode.
 
 ## The low-level IR (`compiler/src/lir.rs`)
 
@@ -160,14 +205,16 @@ SETOC_IR=0 setoc prog.seto ...             everything except the IR back end
 * **A checker that produces a typed program.** Types, ownership and `match` checks still run inside
   the code generator. Error messages and their line numbers depend on that traversal order, so a
   separate checker has to reproduce all of them. The IR back end sidesteps this: it only sees
-  functions the checker has already accepted.
-* **The IR for the whole language.** It covers `i64` and `bool` functions. Floats, the other integer
-  widths, strings, lists, classes and enums, closures, and the top-level code of a program (whose
-  variables are globals) still go through the stack machine and the assembly passes. Extending the
-  IR means giving it more types and calls into the runtime, with explicit moves and drops for the
-  heap values.
-* **More IR optimizations.** There is no common subexpression elimination, loop-invariant code
-  motion, loop rotation, inlining, or shrink-wrapping of the callee-saved registers.
+  functions and loops the checker has already accepted.
+* **The IR for the whole language.** It covers `i64`, `bool` and `f64`. The other integer widths (their
+  canonical sign- and zero-extended form and per-width overflow checks), strings, lists, classes and
+  enums, closures, `print`, and everything in the top-level code of a program that is not a loop over such
+  variables still go through the stack machine and the assembly passes. Extending the IR means giving
+  it more types and calls into the runtime, with explicit moves and drops for the heap values.
+* **More IR optimizations.** There is no global value numbering, strength reduction other than division
+  by constants, induction-variable elimination, or loop unrolling, and CSE and LICM only see pure
+  operations on registers (not loads).
 * **A register allocator for the stack-machine code.** There, promotion gives each hot variable one
   register for the whole function; expression temporaries still flow through `rax`, `rcx` and the
-  stack, and live ranges are not split.
+  stack, and live ranges are not split. The IR allocator is linear scan over flat intervals, without
+  splitting or hints.

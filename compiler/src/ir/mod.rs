@@ -1,17 +1,19 @@
-//! A typed three-address IR and its own back end, for functions made only of integer code.
+//! A typed three-address IR and its own back end, for numeric code.
 //!
 //! The code generator (`codegen.rs`) checks every function and emits stack-machine assembly. For a
-//! function that only uses `i64` and `bool` values, calls to other such functions, and the usual
+//! function that only uses `i64`, `bool` and `f64` values, calls to other such functions, and the usual
 //! control flow, this module builds a control-flow graph of three-address instructions from the
-//! checked AST, optimizes it, allocates registers with a linear scan and emits x86-64 directly. The
-//! result replaces the stack-machine text of that function. Anything outside the subset (heap
-//! values, floats, other integer widths, `print`, classes, ...) makes `compile` return `None` and the
-//! function keeps the code generator's output; the checker has already accepted it either way, so
-//! every diagnostic is unchanged.
+//! checked AST (inlining small callees), optimizes it, allocates registers with a linear scan and emits
+//! x86-64 directly. The result replaces the stack-machine text of that function. A top-level `for` or
+//! `while` loop of `main` over such variables gets the same treatment as a function of its own
+//! (`compile_loop`). Anything outside the subset (heap values, other integer widths, `print`, classes,
+//! ...) makes `compile` return `None` and the function keeps the code generator's output; the checker
+//! has already accepted it either way, so every diagnostic is unchanged.
 //!
-//! * `lower.rs`: AST to IR, the eligibility test, and the semantics of each operator.
-//! * `opt.rs`: constant and copy propagation, folding, dead code, jump threading, block merging.
-//! * `alloc.rs`: liveness, live intervals and the linear-scan register allocator.
+//! * `lower.rs`: AST to IR, inlining, the eligibility test, and the semantics of each operator.
+//! * `opt.rs`: propagation, folding, CSE, dead code, CFG simplification, loop rotation, loop-invariant
+//!   code motion, block layout and the shrink-wrap plan.
+//! * `alloc.rs`: liveness, live intervals and the linear-scan register allocator (general and SSE registers).
 //! * `emit.rs`: x86-64 text with the same traps and messages as the stack-machine code.
 //!
 //! `SETOC_IR=0` turns the whole path off (to compare outputs); `--emit-ir` shows which functions
@@ -38,6 +40,7 @@ pub fn to_t(t: &Ty) -> Option<T> {
     match t {
         Ty::Int(IntTy::I64) => Some(T::I64),
         Ty::Bool => Some(T::Bool),
+        Ty::Float => Some(T::F64),
         _ => None,
     }
 }
@@ -50,6 +53,18 @@ pub type V = usize;
 pub enum T {
     I64,
     Bool,
+    /// An `f64`. Elsewhere in the compiler (calls, globals, the stack machine) it travels as its raw 64
+    /// bits in an integer register; in the IR it lives in an SSE register (`xmm2`..`xmm15`) or a slot.
+    F64,
+}
+
+/// `+ - * /` on `f64`: IEEE semantics, nothing traps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +165,18 @@ pub enum Inst {
     Cmp(V, Cc, Val, Val),
     /// A call of a function with integer parameters (System V: rdi, rsi, rdx, rcx, r8, r9).
     Call(Option<V>, String, Vec<Val>),
+    /// `d = a op b` on `f64` values.
+    FBin(V, FOp, Val, Val),
+    /// `-x` on an `f64` (flips the sign bit).
+    FNeg(V, Val),
+    /// `d = (a cc b)` on `f64` values as 0 or 1: every comparison with a NaN is false except `!=`.
+    FCmp(V, Cc, Val, Val),
+    /// `f64(x)` for an `i64` or a `bool`.
+    CvtIF(V, Val),
+    /// Read the 8-byte global `seto_g_<name>` (a top-level variable of `main`; only in outlined loops).
+    GLoad(V, String),
+    /// Write it.
+    GStore(String, Val),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -157,7 +184,17 @@ pub enum Term {
     Jmp(usize),
     /// Compare, then go to the first block when it holds and to the second when it does not.
     Br(Cc, Val, Val, usize, usize),
+    /// The same on `f64` values, with the NaN rules of `FCmp`.
+    FBr(Cc, Val, Val, usize, usize),
     Ret(Val),
+}
+
+/// The two targets of a conditional branch.
+pub fn br_targets(t: &Term) -> Option<(usize, usize)> {
+    match t {
+        Term::Br(_, _, _, a, b) | Term::FBr(_, _, _, a, b) => Some((*a, *b)),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -172,6 +209,11 @@ pub struct IrFunc {
     pub nparams: usize,
     pub blocks: Vec<Block>,
     pub nvregs: usize,
+    /// The type of each virtual register (its register class: `F64` is an SSE register).
+    pub vt: Vec<T>,
+    /// Shrink-wrapping: the block at which the callee-saved registers are saved (everything reachable
+    /// from it restores them before returning); `None` saves them in the prologue.
+    pub wrap: Option<usize>,
     pub checked: bool,
 }
 
@@ -181,12 +223,17 @@ pub struct CallSig {
     pub sym: String,
     pub params: Vec<T>,
     pub ret: Option<T>,
+    /// The checked body of the function, when the IR may inline it at a call site.
+    pub body: Option<std::rc::Rc<Func>>,
 }
 
 pub struct Env<'a> {
     pub checked: bool,
     pub sym: &'a str,
     pub calls: &'a HashMap<String, CallSig>,
+    /// For an outlined top-level loop: the top-level variables of `main` of IR type that the loop
+    /// may read and write (as globals). Empty for an ordinary function.
+    pub outer: &'a HashMap<String, T>,
 }
 
 pub struct Compiled {
@@ -206,6 +253,21 @@ pub fn compile(f: &Func, env: &Env) -> Option<Compiled> {
     opt::optimize(&mut ir);
     let alloc = alloc::allocate(&ir);
     Some(emit::emit(&ir, &alloc))
+}
+
+/// The text of a top-level `for`/`while` statement of `main` as a function of its own (no parameters,
+/// no result), or `None` when the loop is outside the subset. The loop reads and writes the
+/// top-level variables listed in `env.outer` through their globals: each is loaded once on entry and
+/// stored once on exit, and lives in a register in between. Also returns the names of the globals
+/// it touches.
+pub fn compile_loop(s: &crate::parser::Stmt, env: &Env) -> Option<(Compiled, Vec<String>)> {
+    if !ENABLED.load(Ordering::Relaxed) || std::env::var("SETOC_IR").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let (mut ir, touched) = lower::lower_loop(s, env)?;
+    opt::optimize(&mut ir);
+    let alloc = alloc::allocate(&ir);
+    Some((emit::emit(&ir, &alloc), touched))
 }
 
 /// A readable dump of the IR (for tests and debugging).

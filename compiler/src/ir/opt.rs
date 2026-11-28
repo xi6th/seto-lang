@@ -8,13 +8,19 @@
 //!   predecessor, removal of unreachable blocks.
 //! * coalescing: `t = a op b; v = t` becomes `v = a op b` when `t` has no other use.
 //! * dead code: an instruction whose result is never used and that cannot trap is removed.
+//! * common subexpressions: within a block, a pure operation computed twice on unchanged operands is
+//!   computed once (the second one could not have trapped, the first did not).
+//! * loop-invariant code motion: an operation that cannot trap and whose operands do not change in the
+//!   loop is computed once before it, in a block of its own that only entry to the loop passes through.
 
-use super::alloc::{def, liveness, succs, term_uses, uses};
+use super::alloc::{def, liveness, map_def, map_uses, succs, term_uses, uses};
 use super::*;
 
 pub fn optimize(f: &mut IrFunc) {
     for _ in 0..12 {
-        let mut changed = propagate(f);
+        let mut changed = gprop(f);
+        changed |= propagate(f);
+        changed |= cse(f);
         changed |= simplify_cfg(f);
         changed |= coalesce(f);
         changed |= dce(f);
@@ -22,6 +28,461 @@ pub fn optimize(f: &mut IrFunc) {
             break;
         }
     }
+    if rotate_loops(f) {
+        simplify_cfg(f);
+    }
+    if hoist_invariants(f) {
+        simplify_cfg(f);
+    }
+    layout(f);
+    shrink_wrap(f);
+}
+
+/// Where the callee-saved registers can be saved later than the prologue. A function that tests its
+/// arguments first and answers some of them without a call (a recursive base case) should not pay for
+/// saving and restoring registers on that path. When the entry block branches to a block `e` that only
+/// the entry reaches, and everything reachable from `e` can only be entered through `e`, the calls are
+/// all behind `e`: the values live into `e` are copied to new registers there (so the entry code uses
+/// no callee-saved register) and the emitter saves the registers at `e` and restores them at the
+/// returns behind it.
+#[allow(clippy::needless_range_loop)]
+fn shrink_wrap(f: &mut IrFunc) {
+    f.wrap = None;
+    let n = f.blocks.len();
+    if n < 3 {
+        return;
+    }
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for s in succs(&blk.term) {
+            preds[s].push(b);
+        }
+    }
+    if !preds[0].is_empty() {
+        return;
+    }
+    let Some((a, b)) = br_targets(&f.blocks[0].term) else { return };
+    let has_call = |f: &IrFunc, x: usize| f.blocks[x].insts.iter().any(|i| matches!(i, Inst::Call(..)));
+    for e in [a, b] {
+        if e == 0 || preds[e] != [0] {
+            continue;
+        }
+        let mut region = reach_from(f, e);
+        region[e] = true;
+        if region[0] {
+            continue;
+        }
+        // every way into the region goes through `e`
+        if (0..n).any(|x| region[x] && x != e && preds[x].iter().any(|&p| !region[p])) {
+            continue;
+        }
+        if !(0..n).any(|x| region[x] && has_call(f, x)) || (0..n).any(|x| !region[x] && has_call(f, x)) {
+            continue;
+        }
+        // copy what is live into `e` to new registers inside the region
+        let live = liveness(f);
+        let mut copies = Vec::new();
+        for v in 0..f.nvregs {
+            if live.live_in[e][v] {
+                let nv = f.nvregs;
+                f.nvregs += 1;
+                f.vt.push(f.vt[v]);
+                copies.push((v, nv));
+            }
+        }
+        for x in 0..n {
+            if !region[x] {
+                continue;
+            }
+            for inst in &mut f.blocks[x].insts {
+                for &(v, nv) in &copies {
+                    map_uses(inst, &mut |u| {
+                        if *u == v {
+                            *u = nv
+                        }
+                    });
+                    map_def(inst, &mut |d| {
+                        if *d == v {
+                            *d = nv
+                        }
+                    });
+                }
+            }
+            let rename = |val: &mut Val| {
+                if let Val::V(u) = val {
+                    for &(v, nv) in &copies {
+                        if *u == v {
+                            *u = nv;
+                            break;
+                        }
+                    }
+                }
+            };
+            match &mut f.blocks[x].term {
+                Term::Ret(v) => rename(v),
+                Term::Br(_, p, q, ..) | Term::FBr(_, p, q, ..) => {
+                    rename(p);
+                    rename(q);
+                }
+                Term::Jmp(_) => {}
+            }
+        }
+        let movs: Vec<Inst> = copies.iter().map(|&(v, nv)| Inst::Mov(nv, Val::V(v))).collect();
+        f.blocks[e].insts.splice(0..0, movs);
+        // lay out the blocks outside the region first: the registers' live ranges are measured on the
+        // block order, and a value the early-exit path returns should not look live across the calls
+        let mut order: Vec<usize> = vec![0];
+        order.extend((1..n).filter(|&x| !region[x]));
+        order.extend((1..n).filter(|&x| region[x]));
+        let mut new_index = vec![0usize; n];
+        for (i, &x) in order.iter().enumerate() {
+            new_index[x] = i;
+        }
+        let mut old: Vec<Option<Block>> = std::mem::take(&mut f.blocks).into_iter().map(Some).collect();
+        f.blocks = order.iter().map(|&x| old[x].take().unwrap()).collect();
+        for blk in &mut f.blocks {
+            retarget(&mut blk.term, &|t| new_index[t]);
+        }
+        f.wrap = Some(new_index[e]);
+        return;
+    }
+}
+
+/// The expression an instruction computes, as a hashable key (its result register left out), or `None`
+/// for anything that is not a pure operation on registers and constants.
+fn expr_key(i: &Inst) -> Option<String> {
+    match i {
+        Inst::Bin(_, op, a, b) => Some(format!("B{op:?} {a:?} {b:?}")),
+        Inst::Neg(_, a) => Some(format!("N {a:?}")),
+        Inst::Compl(_, a) => Some(format!("C {a:?}")),
+        Inst::NotB(_, a) => Some(format!("T {a:?}")),
+        Inst::Cmp(_, cc, a, b) => Some(format!("P{cc:?} {a:?} {b:?}")),
+        Inst::FBin(_, op, a, b) => Some(format!("F{op:?} {a:?} {b:?}")),
+        Inst::FNeg(_, a) => Some(format!("G {a:?}")),
+        Inst::FCmp(_, cc, a, b) => Some(format!("Q{cc:?} {a:?} {b:?}")),
+        Inst::CvtIF(_, a) => Some(format!("I {a:?}")),
+        _ => None,
+    }
+}
+
+/// Local common-subexpression elimination.
+fn cse(f: &mut IrFunc) -> bool {
+    let mut changed = false;
+    for b in &mut f.blocks {
+        // key -> (register holding the value, the registers the key reads)
+        let mut avail: HashMap<String, (V, Vec<V>)> = HashMap::new();
+        for inst in &mut b.insts {
+            let key = expr_key(inst);
+            let d = def(inst);
+            if let (Some(k), Some(d)) = (&key, d) {
+                if let Some((prev, _)) = avail.get(k) {
+                    *inst = Inst::Mov(d, Val::V(*prev));
+                    changed = true;
+                }
+            }
+            if let Some(d) = d {
+                avail.retain(|_, (v, reads)| *v != d && !reads.contains(&d));
+                if let (Some(k), Inst::Bin(..) | Inst::Neg(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..)) = (key, &*inst) {
+                    let reads = uses(inst);
+                    if !reads.contains(&d) {
+                        avail.insert(k, (d, reads));
+                    }
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// Loop-invariant code motion (see the header of this file).
+#[allow(clippy::needless_range_loop)]
+fn hoist_invariants(f: &mut IrFunc) -> bool {
+    let mut changed = false;
+    let checked = f.checked;
+    let mut h = 0;
+    while h < f.blocks.len() {
+        let n = f.blocks.len();
+        let from_h = reach_from(f, h);
+        let mut preds: Vec<Vec<usize>> = vec![vec![]; n];
+        for (b, blk) in f.blocks.iter().enumerate() {
+            for s in succs(&blk.term) {
+                preds[s].push(b);
+            }
+        }
+        // the loop: blocks on a cycle through `h`
+        let in_loop: Vec<bool> = (0..n).map(|x| from_h[h] && (x == h || (from_h[x] && reach_from(f, x)[h]))).collect();
+        let outside: Vec<usize> = preds[h].iter().copied().filter(|&p| !in_loop[p]).collect();
+        let back = preds[h].iter().any(|&p| in_loop[p]);
+        if !back || outside.len() != 1 || h == 0 {
+            h += 1;
+            continue;
+        }
+        let q = outside[0];
+        // registers written in the loop, and how often each is written overall
+        let mut ndefs = vec![0usize; f.nvregs];
+        let mut written_in_loop = vec![false; f.nvregs];
+        for (b, blk) in f.blocks.iter().enumerate() {
+            for i in &blk.insts {
+                if let Some(d) = def(i) {
+                    ndefs[d] += 1;
+                    if in_loop[b] {
+                        written_in_loop[d] = true;
+                    }
+                }
+            }
+        }
+        let mut hoisted: Vec<Inst> = Vec::new();
+        let mut moved = vec![false; f.nvregs];
+        loop {
+            let mut progress = false;
+            for b in 0..n {
+                if !in_loop[b] {
+                    continue;
+                }
+                let mut k = 0;
+                while k < f.blocks[b].insts.len() {
+                    let inst = &f.blocks[b].insts[k];
+                    let pure = expr_key(inst).is_some() && !can_trap(inst, checked);
+                    let ok = pure
+                        && def(inst).is_some_and(|d| ndefs[d] == 1 && d >= f.nparams)
+                        && uses(inst).iter().all(|&u| !written_in_loop[u] || moved[u]);
+                    if ok {
+                        let inst = f.blocks[b].insts.remove(k);
+                        let d = def(&inst).unwrap();
+                        moved[d] = true;
+                        hoisted.push(inst);
+                        progress = true;
+                    } else {
+                        k += 1;
+                    }
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        if hoisted.is_empty() {
+            h += 1;
+            continue;
+        }
+        changed = true;
+        // the preheader: entered from `q` only, falls into `h`
+        let pre = f.blocks.len();
+        f.blocks.push(Block { insts: hoisted, term: Term::Jmp(h) });
+        retarget_edge(&mut f.blocks[q].term, h, pre);
+        h += 1;
+    }
+    changed
+}
+
+/// Redirect the edges of a terminator that go to `from` so that they go to `to`.
+fn retarget_edge(t: &mut Term, from: usize, to: usize) {
+    retarget(t, &|x| if x == from { to } else { x });
+}
+
+/// Blocks reachable from `from` (not counting `from` itself unless it is on a cycle).
+fn reach_from(f: &IrFunc, from: usize) -> Vec<bool> {
+    let mut seen = vec![false; f.blocks.len()];
+    let mut stack = succs(&f.blocks[from].term);
+    while let Some(x) = stack.pop() {
+        if !std::mem::replace(&mut seen[x], true) {
+            stack.extend(succs(&f.blocks[x].term));
+        }
+    }
+    seen
+}
+
+/// Loop inversion: a block that only tests and branches (the header of a `while` or `for`) is copied
+/// into the blocks that jump back to it, so each iteration ends in one conditional branch instead of a
+/// jump followed by the test.
+#[allow(clippy::needless_range_loop)]
+fn rotate_loops(f: &mut IrFunc) -> bool {
+    let mut changed = false;
+    for h in 0..f.blocks.len() {
+        if !f.blocks[h].insts.is_empty() || br_targets(&f.blocks[h].term).is_none() {
+            continue;
+        }
+        let from_h = reach_from(f, h);
+        let term = f.blocks[h].term.clone();
+        for b in 0..f.blocks.len() {
+            if b != h && from_h[b] && f.blocks[b].term == Term::Jmp(h) {
+                f.blocks[b].term = term.clone();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Order the blocks so that a block's likelier successor follows it (a trace through the CFG:
+/// loop bodies before their exits), which lets the emitter fall through instead of jumping. The
+/// entry stays first.
+fn layout(f: &mut IrFunc) {
+    let n = f.blocks.len();
+    let mut depth = vec![0u32; n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for s in succs(&blk.term) {
+            if s <= b {
+                for d in &mut depth[s..=b] {
+                    *d += 1;
+                }
+            }
+        }
+    }
+    let mut placed = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut pending = vec![0usize];
+    while let Some(start) = pending.pop() {
+        let mut b = start;
+        while !placed[b] {
+            placed[b] = true;
+            order.push(b);
+            let next = match &f.blocks[b].term {
+                Term::Jmp(t) => Some(*t),
+                t @ (Term::Br(..) | Term::FBr(..)) => {
+                    let (y, nn) = br_targets(t).unwrap();
+                    let pick = match (placed[y], placed[nn]) {
+                        (true, true) => None,
+                        (true, false) => Some(nn),
+                        (false, true) => Some(y),
+                        (false, false) => Some(if depth[y] > depth[nn] { y } else { nn }),
+                    };
+                    if let Some(p) = pick {
+                        let other = if p == y { nn } else { y };
+                        if !placed[other] {
+                            pending.push(other);
+                        }
+                    }
+                    pick
+                }
+                Term::Ret(_) => None,
+            };
+            match next {
+                Some(t) => b = t,
+                None => break,
+            }
+        }
+    }
+    if order.len() != n || order.iter().enumerate().all(|(i, &b)| i == b) {
+        return;
+    }
+    let mut new_index = vec![0usize; n];
+    for (i, &b) in order.iter().enumerate() {
+        new_index[b] = i;
+    }
+    let mut old: Vec<Option<Block>> = std::mem::take(&mut f.blocks).into_iter().map(Some).collect();
+    f.blocks = order.iter().map(|&b| old[b].take().unwrap()).collect();
+    for b in &mut f.blocks {
+        retarget(&mut b.term, &|t| new_index[t]);
+    }
+}
+
+/// Blocks that lie on a cycle of the CFG.
+fn in_cycle(f: &IrFunc) -> Vec<bool> {
+    let n = f.blocks.len();
+    (0..n)
+        .map(|b| {
+            let mut seen = vec![false; n];
+            let mut stack = succs(&f.blocks[b].term);
+            while let Some(x) = stack.pop() {
+                if x == b {
+                    return true;
+                }
+                if !std::mem::replace(&mut seen[x], true) {
+                    stack.extend(succs(&f.blocks[x].term));
+                }
+            }
+            false
+        })
+        .collect()
+}
+
+/// Whole-function propagation. A register with one definition `v = imm` is that constant wherever it
+/// is read; one with one definition `v = s` is `s` wherever it is read when `s` itself cannot change
+/// after it is set (a parameter nothing assigns, or a register defined once outside any loop).
+fn gprop(f: &mut IrFunc) -> bool {
+    let nv = f.nvregs;
+    let mut ndefs = vec![0usize; nv];
+    let mut def_block = vec![0usize; nv];
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for i in &b.insts {
+            if let Some(d) = def(i) {
+                ndefs[d] += 1;
+                def_block[d] = bi;
+            }
+        }
+    }
+    let cyc = in_cycle(f);
+    let stable = |s: V| if s < f.nparams { ndefs[s] == 0 } else { ndefs[s] == 1 && !cyc[def_block[s]] };
+    let mut map: HashMap<V, Val> = HashMap::new();
+    for b in &f.blocks {
+        for i in &b.insts {
+            if let Inst::Mov(d, src) = i {
+                if *d >= f.nparams && ndefs[*d] == 1 {
+                    match src {
+                        Val::Imm(_) => {
+                            map.insert(*d, *src);
+                        }
+                        Val::V(s) if s != d && stable(*s) => {
+                            map.insert(*d, *src);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if map.is_empty() {
+        return false;
+    }
+    // resolve chains
+    let keys: Vec<V> = map.keys().copied().collect();
+    for k in keys {
+        let mut cur = map[&k];
+        let mut hops = 0;
+        while let Val::V(x) = cur {
+            match map.get(&x) {
+                Some(&n) if hops < 64 => {
+                    cur = n;
+                    hops += 1;
+                }
+                _ => break,
+            }
+        }
+        map.insert(k, cur);
+    }
+    let mut changed = false;
+    let mut fix = |v: &mut Val| {
+        if let Val::V(x) = *v {
+            if let Some(&n) = map.get(&x) {
+                *v = n;
+                changed = true;
+            }
+        }
+    };
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            match i {
+                Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => fix(a),
+                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) | Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) => {
+                    fix(a);
+                    fix(c);
+                }
+                Inst::Call(_, _, args) => args.iter_mut().for_each(&mut fix),
+                Inst::GStore(_, a) => fix(a),
+                Inst::GLoad(..) => {}
+            }
+        }
+        match &mut b.term {
+            Term::Ret(v) => fix(v),
+            Term::Br(_, a, c, ..) | Term::FBr(_, a, c, ..) => {
+                fix(a);
+                fix(c);
+            }
+            Term::Jmp(_) => {}
+        }
+    }
+    changed
 }
 
 fn sub(map: &HashMap<V, Val>, v: Val) -> Val {
@@ -115,12 +576,14 @@ fn propagate(f: &mut IrFunc) -> bool {
             let before = inst.clone();
             match inst {
                 Inst::Mov(_, s) => *s = sub(&map, *s),
-                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) => *a = sub(&map, *a),
-                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) => {
+                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => *a = sub(&map, *a),
+                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) | Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) => {
                     *a = sub(&map, *a);
                     *c = sub(&map, *c);
                 }
                 Inst::Call(_, _, args) => args.iter_mut().for_each(|a| *a = sub(&map, *a)),
+                Inst::GStore(_, a) => *a = sub(&map, *a),
+                Inst::GLoad(..) => {}
             }
             fold(inst, checked);
             if *inst != before {
@@ -154,6 +617,13 @@ fn propagate(f: &mut IrFunc) -> bool {
                     b.term = Term::Jmp(*t);
                 }
             }
+            Term::FBr(_, a, c, t, e) => {
+                *a = sub(&map, *a);
+                *c = sub(&map, *c);
+                if t == e {
+                    b.term = Term::Jmp(*t);
+                }
+            }
             Term::Jmp(_) => {}
         }
         if b.term != before {
@@ -166,7 +636,7 @@ fn propagate(f: &mut IrFunc) -> bool {
 fn retarget(t: &mut Term, map: &impl Fn(usize) -> usize) {
     match t {
         Term::Jmp(b) => *b = map(*b),
-        Term::Br(_, _, _, a, c) => {
+        Term::Br(_, _, _, a, c) | Term::FBr(_, _, _, a, c) => {
             *a = map(*a);
             *c = map(*c);
         }
@@ -198,7 +668,7 @@ fn simplify_cfg(f: &mut IrFunc) -> bool {
     for b in 0..n {
         let before = f.blocks[b].term.clone();
         retarget(&mut f.blocks[b].term, &|t| fwd[t]);
-        if let Term::Br(_, _, _, t, e) = f.blocks[b].term {
+        if let Some((t, e)) = br_targets(&f.blocks[b].term) {
             if t == e {
                 f.blocks[b].term = Term::Jmp(t);
             }
@@ -302,7 +772,10 @@ fn coalesce(f: &mut IrFunc) -> bool {
                 if t != v && nreads[t] == 1 && ndefs[t] == 1 && def(&b.insts[i]) == Some(t) && t >= f.nparams {
                     match &mut b.insts[i] {
                         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => *d = v,
+                        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) => *d = v,
                         Inst::Call(d, ..) => *d = Some(v),
+                        Inst::GLoad(d, _) => *d = v,
+                        Inst::GStore(..) => unreachable!(),
                     }
                     b.insts.remove(i + 1);
                     changed = true;
@@ -325,7 +798,9 @@ fn can_trap(i: &Inst, checked: bool) -> bool {
         },
         Inst::Neg(..) => checked,
         Inst::Call(..) => true,
-        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) => false,
+        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::GLoad(..) => false,
+        Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..) => false,
+        Inst::GStore(..) => true,
     }
 }
 
@@ -379,7 +854,7 @@ mod tests {
     use super::*;
 
     fn func(checked: bool, nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, checked }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked }
     }
 
     #[test]
@@ -441,7 +916,7 @@ mod tests {
         let f0 = Block { insts: vec![], term: Term::Br(Cc::Lt, Val::Imm(1), Val::Imm(2), 1, 2) };
         let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
         let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
-        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, checked: true };
+        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true };
         optimize(&mut f);
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));
@@ -453,5 +928,71 @@ mod tests {
         let mut f = func(true, 1, 3, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::Imm(1)), Inst::Mov(2, Val::V(1))], Term::Ret(Val::V(2)));
         optimize(&mut f);
         assert_eq!(f.blocks[0].insts.len(), 1, "{:?}", f.blocks[0]);
+    }
+
+    #[test]
+    fn a_repeated_pure_operation_is_computed_once() {
+        // v2 = p0 ^ p1; v3 = p0 ^ p1; return v2 + v3
+        let mut f = func(
+            false,
+            2,
+            5,
+            vec![
+                Inst::Bin(2, BinOp::Xor, Val::V(0), Val::V(1)),
+                Inst::Bin(3, BinOp::Xor, Val::V(0), Val::V(1)),
+                Inst::Bin(4, BinOp::AddW, Val::V(2), Val::V(3)),
+            ],
+            Term::Ret(Val::V(4)),
+        );
+        optimize(&mut f);
+        let xors = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Bin(_, BinOp::Xor, ..))).count();
+        assert_eq!(xors, 1, "{f:?}");
+    }
+
+    #[test]
+    fn an_operation_is_not_reused_after_an_operand_changed() {
+        // v2 = p0 ^ p1; p0 = 5; v3 = p0 ^ p1  (different value)
+        let mut f = func(
+            false,
+            2,
+            5,
+            vec![
+                Inst::Bin(2, BinOp::Xor, Val::V(0), Val::V(1)),
+                Inst::Mov(0, Val::Imm(5)),
+                Inst::Bin(3, BinOp::Xor, Val::V(0), Val::V(1)),
+                Inst::Bin(4, BinOp::AddW, Val::V(2), Val::V(3)),
+            ],
+            Term::Ret(Val::V(4)),
+        );
+        optimize(&mut f);
+        let xors = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Bin(_, BinOp::Xor, ..))).count();
+        assert_eq!(xors, 2, "{f:?}");
+    }
+
+    #[test]
+    fn an_invariant_operation_leaves_the_loop_but_a_trapping_one_stays() {
+        // b0: i = 0; jmp b1        b1: t = p0 ^ p1; i += 1; br i < p2 -> b1, b2      b2: ret t
+        let build = |op: BinOp| {
+            let b0 = Block { insts: vec![Inst::Mov(3, Val::Imm(0))], term: Term::Jmp(1) };
+            let b1 = Block {
+                insts: vec![Inst::Bin(4, op, Val::V(0), Val::V(1)), Inst::Bin(3, BinOp::AddW, Val::V(3), Val::Imm(1))],
+                term: Term::Br(Cc::Lt, Val::V(3), Val::V(2), 1, 2),
+            };
+            let b2 = Block { insts: vec![], term: Term::Ret(Val::V(4)) };
+            IrFunc { sym: "f".into(), nparams: 3, blocks: vec![b0, b1, b2], nvregs: 5, vt: vec![T::I64; 5], wrap: None, checked: true }
+        };
+        let in_loop = |f: &IrFunc, op: BinOp| {
+            // the blocks on the cycle: the ones that can reach themselves
+            (0..f.blocks.len()).any(|b| {
+                let reach = reach_from(f, b);
+                reach[b] && f.blocks[b].insts.iter().any(|i| matches!(i, Inst::Bin(_, o, ..) if *o == op))
+            })
+        };
+        let mut f = build(BinOp::Xor);
+        optimize(&mut f);
+        assert!(!in_loop(&f, BinOp::Xor), "xor stays in the loop: {f:?}");
+        let mut f = build(BinOp::Add); // can overflow in a checked build: must not move
+        optimize(&mut f);
+        assert!(in_loop(&f, BinOp::Add), "a trapping add left the loop: {f:?}");
     }
 }

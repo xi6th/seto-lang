@@ -110,8 +110,8 @@ compiler/            the setoc crate
   src/codegen/              numbers, classes/enums/match, generics, closures, tuples, f-strings,
                             concurrency, standard library, dict
   src/optimize.rs           peephole optimizer over the generated assembly (--no-opt disables it)
-  src/ir/                   typed three-address IR and back end for integer functions: lower, opt, alloc (linear
-                            scan), emit
+  src/ir/                   typed three-address IR and back end for i64/bool/f64 functions and top-level loops:
+                            lower, opt, alloc (linear scan), emit
   src/lir.rs                the instruction stream in structured form (operands, memory locations, functions)
   src/regalloc.rs           register promotion: hot locals live in rbx, r12-r15 instead of memory
 library/             the language's own library, written in Seto

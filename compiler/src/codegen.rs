@@ -109,6 +109,30 @@ struct Cur {
     closure: bool,         // compiling the body of a lambda or nested def
 }
 
+/// A top-level loop of `main` compiled by the IR back end. The stack-machine text stays in `main`
+/// (behind a marker) until the whole program is known: the loop keeps its variables in registers
+/// between a load and a store of their globals, which is only invisible when no other function
+/// mentions them.
+struct Outline {
+    orig: String,
+    call: String,
+    func: String,
+    globals: Vec<String>,
+}
+
+/// Does `text` mention the symbol `sym` (and not a longer name that starts with it)?
+fn mentions_symbol(text: &str, sym: &str) -> bool {
+    let mut from = 0;
+    while let Some(i) = text[from..].find(sym) {
+        let end = from + i + sym.len();
+        if !text[end..].starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_') {
+            return true;
+        }
+        from = end;
+    }
+    false
+}
+
 pub struct Gen {
     body: String,
     strings: Vec<String>,
@@ -120,6 +144,8 @@ pub struct Gen {
     loops: Vec<(String, String, usize)>, // (continue label, break label, scope depth of the body) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
+    ir_bodies: HashMap<String, std::rc::Rc<Func>>, // plain functions the IR back end may inline
+    outlines: Vec<Outline>,            // top-level loops of main that the IR back end compiled as functions of their own
     types: HashMap<String, TypeDef>,   // classes and enums
     prop_getters: HashSet<String>,     // "Type.name" of every @property
     prop_setters: HashSet<String>,     // "Type.name" of every @name.setter
@@ -251,6 +277,8 @@ impl Gen {
             loops: Vec::new(),
             loop_borrows: Vec::new(),
             sigs: HashMap::new(),
+            ir_bodies: HashMap::new(),
+            outlines: Vec::new(),
             types: HashMap::new(),
             prop_getters: HashSet::new(),
             prop_setters: HashSet::new(),
@@ -419,6 +447,9 @@ impl Gen {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
+            if !self.runtime && link.is_none() {
+                self.ir_bodies.insert(f.name.clone(), std::rc::Rc::new(f.clone()));
+            }
             if let Some((export, sym)) = link {
                 self.sigs.get_mut(&f.name).expect("just registered").sym = sym.to_string();
                 if export {
@@ -449,6 +480,7 @@ impl Gen {
             let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], method_generics: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
             text.push_str(&self.emit_function("main", &main, true)?);
         }
+        let main_len = text.len();
         for f in &funcs {
             if self.required.contains(&f.name) || self.externs.contains(&f.name) {
                 continue; // a protocol's required method has no body; an extern is defined elsewhere
@@ -469,6 +501,7 @@ impl Gen {
             .collect();
         let mut text = text.replace("    #GLOBALS#\n", &drops);
         text.push_str(&self.fn_value_text());
+        text = self.place_outlines(text, main_len);
         let mut descriptors = self.descriptor_text();
         descriptors.push_str(&self.fn_value_data());
 
@@ -521,6 +554,26 @@ impl Gen {
         }
         out.push_str(".section .note.GNU-stack,\"\",@progbits\n");
         Ok(out)
+    }
+
+    /// Resolve the markers of outlined loops: a loop becomes a call of its own function when nothing
+    /// outside `main` mentions the globals it touches, and keeps its stack-machine text otherwise.
+    fn place_outlines(&mut self, mut text: String, main_len: usize) -> String {
+        let outlines = std::mem::take(&mut self.outlines);
+        let mut extra = String::new();
+        let others = text[main_len..].to_string(); // everything but main
+        for (k, o) in outlines.into_iter().enumerate() {
+            let marker = format!("    #OUTLINE{k}#\n");
+            let shared = o.globals.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)) || mentions_symbol(&extra, &Self::global_sym(g)));
+            if shared {
+                text = text.replace(&marker, &o.orig);
+            } else {
+                text = text.replace(&marker, &o.call);
+                extra.push_str(&o.func);
+            }
+        }
+        text.push_str(&extra);
+        text
     }
 
     fn function(&mut self, f: &Func) -> R<String> {
@@ -648,8 +701,14 @@ impl Gen {
             return None;
         }
         let calls = self.ir_calls();
-        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls };
+        let outer = HashMap::new();
+        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls, outer: &outer };
         let c = crate::ir::compile(f, &env)?;
+        Some(self.finish_ir(c))
+    }
+
+    /// Fill in the trap-message literals of IR text.
+    fn finish_ir(&mut self, c: crate::ir::Compiled) -> String {
         let mut text = c.text;
         if c.needs_ovf {
             let m = match self.ovf_msg {
@@ -666,7 +725,7 @@ impl Gen {
             let m = self.str_lit("integer division or modulo by zero");
             text = text.replace(".LCDIV0", &format!(".LC{m}"));
         }
-        Some(text)
+        text
     }
 
     /// The functions the IR back end may call directly: plain functions whose parameters and result
@@ -701,7 +760,8 @@ impl Gen {
                 None => Some(None),
             };
             if let (Some(params), Some(ret)) = (params, ret) {
-                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ret });
+                let body = self.ir_bodies.get(name).cloned();
+                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ret, body });
             }
         }
         calls
@@ -1170,6 +1230,34 @@ impl Gen {
     // ---- statements ------------------------------------------------------------------------
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
+        let outline = self.cur.is_main && !self.runtime && self.scopes.len() == 1 && matches!(s, Stmt::While(..) | Stmt::ForRange(..));
+        let start = self.body.len();
+        self.stmt_inner(s)?;
+        if outline {
+            self.try_outline(s, start);
+        }
+        Ok(())
+    }
+
+    /// The loop `s` was just compiled by the stack machine into `self.body[start..]`. When the IR back
+    /// end can compile it as a function of its own, leave a marker (see `Outline`).
+    fn try_outline(&mut self, s: &Stmt, start: usize) {
+        if self.depth != 0 {
+            return;
+        }
+        let outer: HashMap<String, crate::ir::T> = self.globals.iter().filter_map(|(n, t)| crate::ir::to_t(t).map(|t| (n.clone(), t))).collect();
+        let calls = self.ir_calls();
+        let sym = format!("seto_loop_{}", self.outlines.len());
+        let env = crate::ir::Env { checked: self.checked, sym: &sym, calls: &calls, outer: &outer };
+        let Some((c, globals)) = crate::ir::compile_loop(s, &env) else { return };
+        let func = self.finish_ir(c);
+        let orig = self.body.split_off(start);
+        let k = self.outlines.len();
+        self.body.push_str(&format!("    #OUTLINE{k}#\n"));
+        self.outlines.push(Outline { orig, call: format!("    call {sym}\n"), func, globals });
+    }
+
+    fn stmt_inner(&mut self, s: &Stmt) -> R<()> {
         match s {
             Stmt::Assign(name, e, line) => {
                 let hint = self.target_type(name);
