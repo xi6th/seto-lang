@@ -60,6 +60,39 @@ pub fn uses(i: &Inst) -> Vec<V> {
     out
 }
 
+/// Apply `f` to every register an instruction reads.
+pub fn map_uses(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
+    let mut val = |v: &mut Val| {
+        if let Val::V(x) = v {
+            f(x);
+        }
+    };
+    match i {
+        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => val(a),
+        Inst::Bin(_, _, a, b) | Inst::Cmp(_, _, a, b) | Inst::FBin(_, _, a, b) | Inst::FCmp(_, _, a, b) => {
+            val(a);
+            val(b);
+        }
+        Inst::Call(_, _, args) => args.iter_mut().for_each(val),
+        Inst::GLoad(..) => {}
+        Inst::GStore(_, a) => val(a),
+    }
+}
+
+/// Apply `f` to the register an instruction writes, if any.
+pub fn map_def(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
+    match i {
+        Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => f(d),
+        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::GLoad(d, _) => f(d),
+        Inst::Call(d, ..) => {
+            if let Some(d) = d {
+                f(d)
+            }
+        }
+        Inst::GStore(..) => {}
+    }
+}
+
 pub fn term_uses(t: &Term) -> Vec<V> {
     let mut out = Vec::new();
     match t {
@@ -264,7 +297,7 @@ mod tests {
     use super::*;
 
     fn func(nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], checked: true }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true }
     }
 
     #[test]

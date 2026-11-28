@@ -40,9 +40,11 @@ struct L<'a> {
 
 /// An inlined callee may add this many instructions (a self-call unrolled once may add more).
 const INLINE_MAX: usize = 40;
-const INLINE_SELF_MAX: usize = 70;
+const INLINE_SELF_MAX: usize = 160;
+/// How many times the function being compiled is unrolled into itself (a recursive call becomes the body).
+const INLINE_SELF_LEVELS: usize = 2;
 const INLINE_TOTAL: usize = 400;
-const INLINE_DEPTH: usize = 3;
+const INLINE_DEPTH: usize = 4;
 
 pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
     if !f.decorators.is_empty()
@@ -71,7 +73,7 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         .map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }) // only unreachable blocks end without one
         .collect();
     l.vt.resize(l.nv, T::I64);
-    Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, vt: l.vt, checked: env.checked })
+    Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, vt: l.vt, wrap: None, checked: env.checked })
 }
 
 /// A top-level loop of `main` as a function with no parameters (see `compile_loop`).
@@ -108,7 +110,7 @@ pub fn lower_loop(s: &Stmt, env: &Env) -> Option<(IrFunc, Vec<String>)> {
     touched.sort();
     let blocks = l.blocks.into_iter().map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }).collect();
     l.vt.resize(l.nv, T::I64);
-    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, vt: l.vt, checked: env.checked }, touched))
+    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, vt: l.vt, wrap: None, checked: env.checked }, touched))
 }
 
 impl L<'_> {
@@ -341,11 +343,8 @@ impl L<'_> {
         let ret = sig.ret?;
         let is_top = name == self.top;
         let limit = if is_top { INLINE_SELF_MAX } else { INLINE_MAX };
-        if self.inl.len() >= INLINE_DEPTH || self.grown >= INLINE_TOTAL || self.inl.iter().any(|(n, _, _)| n == name) {
-            return None;
-        }
-        // the function itself is unrolled once; any other function may not recurse into the chain
-        if is_top && !self.inl.is_empty() {
+        let depth_of_name = self.inl.iter().filter(|(n, _, _)| n == name).count();
+        if self.inl.len() >= INLINE_DEPTH || self.grown >= INLINE_TOTAL || depth_of_name >= if is_top { INLINE_SELF_LEVELS } else { 1 } {
             return None;
         }
         if body.params.len() != vals.len() {

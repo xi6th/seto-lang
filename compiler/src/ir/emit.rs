@@ -26,10 +26,12 @@ struct E<'a> {
     labels: usize,
     needs_ovf: bool,
     needs_div0: bool,
+    /// Shrink-wrapping: the block that saves the callee-saved registers and the blocks that restore them.
+    wrap: Option<(usize, Vec<bool>)>,
 }
 
 pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false };
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None };
     e.function();
     Compiled { text: e.out, needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
@@ -178,9 +180,9 @@ impl E<'_> {
         if frame > 0 {
             self.line(&format!("sub rsp, {frame}"));
         }
-        for (j, r) in self.a.saved.clone().into_iter().enumerate() {
-            let m = mem(self.a.nspill + j);
-            self.line(&format!("mov {m}, {r}"));
+        self.wrap = self.check_wrap();
+        if self.wrap.is_none() {
+            self.save_regs();
         }
         // parameters: the ones that live in memory first (they only read the argument registers), then the
         // register-to-register moves as one parallel move
@@ -196,6 +198,9 @@ impl E<'_> {
         self.parallel_move(moves);
         for (b, blk) in f.blocks.iter().enumerate() {
             let _ = writeln!(self.out, "{}:", self.block_label(b));
+            if matches!(&self.wrap, Some((e, _)) if *e == b) {
+                self.save_regs();
+            }
             for i in &blk.insts {
                 self.inst(i);
             }
@@ -213,6 +218,45 @@ impl E<'_> {
             self.line("lea rdi, [rip + .LCDIV0]");
             self.line("call rt_die");
         }
+    }
+
+    fn save_regs(&mut self) {
+        for (j, r) in self.a.saved.clone().into_iter().enumerate() {
+            let m = mem(self.a.nspill + j);
+            self.line(&format!("mov {m}, {r}"));
+        }
+    }
+
+    /// Shrink-wrapping (see `opt::shrink_wrap`) is used when no callee-saved register is written outside
+    /// the region behind the wrap block: not by a parameter move, not by any instruction.
+    fn check_wrap(&self) -> Option<(usize, Vec<bool>)> {
+        let e = self.f.wrap?;
+        if self.a.saved.is_empty() {
+            return None;
+        }
+        let n = self.f.blocks.len();
+        let mut region = vec![false; n];
+        let mut stack = vec![e];
+        while let Some(x) = stack.pop() {
+            if !std::mem::replace(&mut region[x], true) {
+                stack.extend(super::alloc::succs(&self.f.blocks[x].term));
+            }
+        }
+        let is_cs = |v: V| matches!(self.a.loc[v], Loc::Reg(r) if super::alloc::CS.contains(&r));
+        if (0..self.f.nparams).any(is_cs) {
+            return None;
+        }
+        for (b, blk) in self.f.blocks.iter().enumerate() {
+            if region[b] {
+                continue;
+            }
+            for i in &blk.insts {
+                if super::alloc::def(i).is_some_and(is_cs) {
+                    return None;
+                }
+            }
+        }
+        Some((e, region))
     }
 
     /// Several moves into registers at once, as if simultaneous: the register sources first (a cycle is
@@ -652,9 +696,11 @@ impl E<'_> {
                     Src::Reg(r) if r.starts_with("xmm") => self.line(&format!("movq rax, {r}")),
                     s => self.load("rax", s),
                 }
-                for (j, r) in self.a.saved.clone().into_iter().enumerate() {
-                    let m = mem(self.a.nspill + j);
-                    self.line(&format!("mov {r}, {m}"));
+                if self.wrap.as_ref().is_none_or(|(_, region)| region[b]) {
+                    for (j, r) in self.a.saved.clone().into_iter().enumerate() {
+                        let m = mem(self.a.nspill + j);
+                        self.line(&format!("mov {r}, {m}"));
+                    }
                 }
                 self.line("leave");
                 self.line("ret");

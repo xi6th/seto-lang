@@ -209,6 +209,9 @@ pub struct IrFunc {
     pub nvregs: usize,
     /// The type of each virtual register (its register class: `F64` is an SSE register).
     pub vt: Vec<T>,
+    /// Shrink-wrapping: the block at which the callee-saved registers are saved (everything reachable
+    /// from it restores them before returning); `None` saves them in the prologue.
+    pub wrap: Option<usize>,
     pub checked: bool,
 }
 

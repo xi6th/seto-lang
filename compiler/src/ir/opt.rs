@@ -9,7 +9,7 @@
 //! * coalescing: `t = a op b; v = t` becomes `v = a op b` when `t` has no other use.
 //! * dead code: an instruction whose result is never used and that cannot trap is removed.
 
-use super::alloc::{def, liveness, succs, term_uses, uses};
+use super::alloc::{def, liveness, map_def, map_uses, succs, term_uses, uses};
 use super::*;
 
 pub fn optimize(f: &mut IrFunc) {
@@ -27,6 +27,116 @@ pub fn optimize(f: &mut IrFunc) {
         simplify_cfg(f);
     }
     layout(f);
+    shrink_wrap(f);
+}
+
+/// Where the callee-saved registers can be saved later than the prologue. A function that tests its
+/// arguments first and answers some of them without a call (a recursive base case) should not pay for
+/// saving and restoring registers on that path. When the entry block branches to a block `e` that only
+/// the entry reaches, and everything reachable from `e` can only be entered through `e`, the calls are
+/// all behind `e`: the values live into `e` are copied to new registers there (so the entry code uses
+/// no callee-saved register) and the emitter saves the registers at `e` and restores them at the
+/// returns behind it.
+fn shrink_wrap(f: &mut IrFunc) {
+    f.wrap = None;
+    let n = f.blocks.len();
+    if n < 3 {
+        return;
+    }
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for s in succs(&blk.term) {
+            preds[s].push(b);
+        }
+    }
+    if !preds[0].is_empty() {
+        return;
+    }
+    let Some((a, b)) = br_targets(&f.blocks[0].term) else { return };
+    let has_call = |f: &IrFunc, x: usize| f.blocks[x].insts.iter().any(|i| matches!(i, Inst::Call(..)));
+    for e in [a, b] {
+        if e == 0 || preds[e] != [0] {
+            continue;
+        }
+        let mut region = reach_from(f, e);
+        region[e] = true;
+        if region[0] {
+            continue;
+        }
+        // every way into the region goes through `e`
+        if (0..n).any(|x| region[x] && x != e && preds[x].iter().any(|&p| !region[p])) {
+            continue;
+        }
+        if !(0..n).any(|x| region[x] && has_call(f, x)) || (0..n).any(|x| !region[x] && has_call(f, x)) {
+            continue;
+        }
+        // copy what is live into `e` to new registers inside the region
+        let live = liveness(f);
+        let mut copies = Vec::new();
+        for v in 0..f.nvregs {
+            if live.live_in[e][v] {
+                let nv = f.nvregs;
+                f.nvregs += 1;
+                f.vt.push(f.vt[v]);
+                copies.push((v, nv));
+            }
+        }
+        for x in 0..n {
+            if !region[x] {
+                continue;
+            }
+            for inst in &mut f.blocks[x].insts {
+                for &(v, nv) in &copies {
+                    map_uses(inst, &mut |u| {
+                        if *u == v {
+                            *u = nv
+                        }
+                    });
+                    map_def(inst, &mut |d| {
+                        if *d == v {
+                            *d = nv
+                        }
+                    });
+                }
+            }
+            let rename = |val: &mut Val| {
+                if let Val::V(u) = val {
+                    for &(v, nv) in &copies {
+                        if *u == v {
+                            *u = nv;
+                            break;
+                        }
+                    }
+                }
+            };
+            match &mut f.blocks[x].term {
+                Term::Ret(v) => rename(v),
+                Term::Br(_, p, q, ..) | Term::FBr(_, p, q, ..) => {
+                    rename(p);
+                    rename(q);
+                }
+                Term::Jmp(_) => {}
+            }
+        }
+        let movs: Vec<Inst> = copies.iter().map(|&(v, nv)| Inst::Mov(nv, Val::V(v))).collect();
+        f.blocks[e].insts.splice(0..0, movs);
+        // lay out the blocks outside the region first: the registers' live ranges are measured on the
+        // block order, and a value the early-exit path returns should not look live across the calls
+        let mut order: Vec<usize> = vec![0];
+        order.extend((1..n).filter(|&x| !region[x]));
+        order.extend((1..n).filter(|&x| region[x]));
+        let mut new_index = vec![0usize; n];
+        for (i, &x) in order.iter().enumerate() {
+            new_index[x] = i;
+        }
+        let mut old: Vec<Option<Block>> = std::mem::take(&mut f.blocks).into_iter().map(Some).collect();
+        f.blocks = order.iter().map(|&x| old[x].take().unwrap()).collect();
+        for blk in &mut f.blocks {
+            retarget(&mut blk.term, &|t| new_index[t]);
+        }
+        f.wrap = Some(new_index[e]);
+        return;
+    }
 }
 
 /// Blocks reachable from `from` (not counting `from` itself unless it is on a cycle).
@@ -602,7 +712,7 @@ mod tests {
     use super::*;
 
     fn func(checked: bool, nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], checked }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked }
     }
 
     #[test]
@@ -664,7 +774,7 @@ mod tests {
         let f0 = Block { insts: vec![], term: Term::Br(Cc::Lt, Val::Imm(1), Val::Imm(2), 1, 2) };
         let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
         let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
-        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], checked: true };
+        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true };
         optimize(&mut f);
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));
