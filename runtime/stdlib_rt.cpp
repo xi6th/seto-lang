@@ -241,28 +241,8 @@ Str *rt_chr(long c) {
     return mkstr(&ch, 1);
 }
 
-// ---------------------------------------------------------------- math (floats are bit patterns)
-#define F1(name, expr) long rt_##name(long a) { double x = as_double(a); return as_bits(expr); }
-#define F2(name, expr) long rt_##name(long a, long b) { double x = as_double(a), y = as_double(b); return as_bits(expr); }
-F1(sqrt, std::sqrt(x))
-F1(floor, std::floor(x))
-F1(ceil, std::ceil(x))
-F1(round, std::round(x))
-F1(trunc, std::trunc(x))
-F1(sin, std::sin(x))
-F1(cos, std::cos(x))
-F1(tan, std::tan(x))
-F1(asin, std::asin(x))
-F1(acos, std::acos(x))
-F1(atan, std::atan(x))
-F1(exp, std::exp(x))
-F1(log, std::log(x))
-F1(log10, std::log10(x))
-F1(log2, std::log2(x))
-F1(fabs, std::fabs(x))
-F2(pow, std::pow(x, y))
-F2(atan2, std::atan2(x, y))
-F2(hypot, std::hypot(x, y))
+// The math functions (sqrt floor ceil round trunc sin cos tan asin acos atan exp log log10 log2 fabs pow atan2
+// hypot) are Seto code now: runtime/core/math.seto.
 
 // ---------------------------------------------------------------- process, time, I/O
 // rt_exit is Seto now (runtime/core/sys.seto): it runs the leak report, then leaves the process.

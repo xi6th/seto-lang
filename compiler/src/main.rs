@@ -23,6 +23,8 @@ const RT_SETO: &[(&str, &str)] = &[
     ("runtime/core/strtod.seto", include_str!("../../runtime/core/strtod.seto")),
     ("runtime/core/num.seto", include_str!("../../runtime/core/num.seto")),
     ("runtime/core/fmt.seto", include_str!("../../runtime/core/fmt.seto")),
+    ("runtime/core/math_tables.seto", include_str!("../../runtime/core/math_tables.seto")),
+    ("runtime/core/math.seto", include_str!("../../runtime/core/math.seto")),
 ];
 /// `_start` for programs linked without libc (the only hand-written assembly of the runtime).
 const RT_START: &str = include_str!("../../runtime/start.s");
