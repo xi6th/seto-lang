@@ -215,9 +215,7 @@ fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, St
         built.push(obj);
     }
     if libc {
-        for (name, text) in [("rt.cpp", RT_CPP)] {
-            std::fs::write(tmp.join(name), text).map_err(|e| e.to_string())?;
-        }
+        std::fs::write(tmp.join("rt.cpp"), RT_CPP).map_err(|e| e.to_string())?;
         for (name, flags) in cpp_parts {
             let obj = tmp.join(format!("{name}.o"));
             run(
