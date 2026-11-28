@@ -2,6 +2,7 @@
 about 80 digits, so that rounding it to a double gives the correctly rounded result. Python's decimal
 module has exp, ln, log10 and sqrt; sin, cos, atan and the rest are built here from Taylor series, with
 pi to 560 digits (so the argument reduction is exact for every double)."""
+import math
 from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 
 
@@ -68,6 +69,8 @@ def d_atan(x):
 def exact(name, args):
     """The function's exact value as a Decimal, or None when the input is a special case (zero, nan,
     inf, a domain error, an exact result) that the comparison with glibc covers instead."""
+    if not all(math.isfinite(a) for a in args):
+        return None
     with localcontext() as c:
         c.prec = 90
         c.Emax, c.Emin = 999999, -999999

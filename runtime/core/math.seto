@@ -143,6 +143,9 @@ def dd_dbl(d: ptr, a: ptr):                    # d = 2 a
 
 # ---- helpers -----------------------------------------------------------------------------------------
 
+def lm_neg(v: f64) -> f64:                     # -v through the sign bit: -(0.0) is -0.0
+    return f64_from_bits(f64_bits(v) ^ 0x8000000000000000)
+
 def lm_nan() -> i64:                           # the default NaN of invalid operations
     return -2251799813685248
 
@@ -377,7 +380,7 @@ def rt_pow(a: i64, b: i64) -> i64:
         res = lm_scale_dd(loadf64(w + 16), loadf64(w + 24), k)
     rt_free(w)
     if x < 0.0 and kind == 2:
-        res = 0.0 - res
+        res = lm_neg(res)
     return f64_bits(res)
 
 # ---- sin, cos, tan -------------------------------------------------------------------------------------
@@ -479,7 +482,7 @@ def rt_sin(a: i64) -> i64:
     v = loadf64(w + 48)
     rt_free(w)
     if q >= 2:
-        v = 0.0 - v
+        v = lm_neg(v)
     return f64_bits(v)
 
 @export("rt_cos")
@@ -501,7 +504,7 @@ def rt_cos(a: i64) -> i64:
     v = loadf64(w + 48)
     rt_free(w)
     if q == 1 or q == 2:
-        v = 0.0 - v
+        v = lm_neg(v)
     return f64_bits(v)
 
 @export("rt_tan")
@@ -608,7 +611,7 @@ def rt_atan(a: i64) -> i64:
     v = loadf64(w + 32)
     rt_free(w)
     if x < 0.0:
-        v = 0.0 - v
+        v = lm_neg(v)
     return f64_bits(v)
 
 @export("rt_atan2")
@@ -653,7 +656,7 @@ def rt_atan2(ya: i64, xa: i64) -> i64:
     v = loadf64(w + 32)
     rt_free(w)
     if ysign:
-        v = 0.0 - v
+        v = lm_neg(v)
     return f64_bits(v)
 
 # c = sqrt((1 - ax) (1 + ax)) as a double-double, for 0 <= ax <= 1. w is scratch (2 doubles-doubles).
@@ -687,7 +690,7 @@ def rt_asin(a: i64) -> i64:
     v = loadf64(w + 32)
     rt_free(w)
     if x < 0.0:
-        v = 0.0 - v
+        v = lm_neg(v)
     return f64_bits(v)
 
 @export("rt_acos")

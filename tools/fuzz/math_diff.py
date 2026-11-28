@@ -33,7 +33,8 @@ rng = random.Random(SEED)
 
 libm = ctypes.CDLL("libm.so.6")
 ONE = ["sin", "cos", "tan", "asin", "acos", "atan", "exp", "log", "log2", "log10", "sqrt", "floor", "ceil", "trunc", "fabs", "round"]
-TWO = ["pow", "atan2", "hypot"]
+TWO = ["pow", "atan2", "hypot", "fmod"]
+SYM = {"fmod": "rt_float_rem"}                    # the runtime name when it is not rt_<name>
 for name in ONE:
     f = getattr(libm, name)
     f.restype, f.argtypes = ctypes.c_double, [ctypes.c_double]
@@ -173,6 +174,15 @@ def inputs_two(name):
                 ps.append((rng.choice([0.0, -0.0, 1.0, -1.0]) * rng.choice([1, 1e-300, 1e300]), rand_sign(loguniform(1e-10, 1e10))))
             else:
                 ps.append((from_bits(rng.getrandbits(64)), from_bits(rng.getrandbits(64))))
+    elif name == "fmod":
+        for _ in range(N):
+            r = rng.random()
+            if r < 0.4:
+                ps.append((rand_sign(loguniform(1e-10, 1e10)), rand_sign(loguniform(1e-10, 1e10))))
+            elif r < 0.8:
+                ps.append((rand_sign(loguniform(1e-320, 1e308)), rand_sign(loguniform(1e-320, 1e308))))
+            else:
+                ps.append((rand_sign(rng.uniform(0, 100)), rand_sign(rng.uniform(0.01, 10))))
     else:  # hypot
         for _ in range(N):
             r = rng.random()
@@ -233,7 +243,7 @@ def build_driver(tmp):
     externs, dispatch = [], []
     for k, name in enumerate(FUNCS):
         two = name in TWO
-        externs.append(f'@extern("rt_{name}")\ndef f_{name}({"a: i64, b: i64" if two else "a: i64"}) -> i64:\n    pass')
+        externs.append(f'@extern("{SYM.get(name, "rt_" + name)}")\ndef f_{name}({"a: i64, b: i64" if two else "a: i64"}) -> i64:\n    pass')
         call = f"f_{name}(a, b)" if two else f"f_{name}(a)"
         dispatch.append(f"        {'if' if k == 0 else 'elif'} fid == {k}:\n            r = {call}")
     # the stride depends on the arity, so the driver reads pairs for the last three ids only
