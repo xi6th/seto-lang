@@ -10,6 +10,9 @@ use super::*;
 
 pub const CS: [&str; 5] = ["rbx", "r12", "r13", "r14", "r15"];
 pub const CR: [&str; 6] = ["rsi", "rdi", "r8", "r9", "r10", "r11"];
+/// `xmm0` and `xmm1` are scratch. All SSE registers are caller-saved, so an `f64` live across a call
+/// is kept in memory.
+pub const XR: [&str; 14] = ["xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Loc {
@@ -30,6 +33,7 @@ pub fn def(i: &Inst) -> Option<V> {
     match i {
         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => Some(*d),
         Inst::Call(d, ..) => *d,
+        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) => Some(*d),
         Inst::GLoad(d, _) => Some(*d),
         Inst::GStore(..) => None,
     }
@@ -44,8 +48,8 @@ fn push_val(v: &Val, out: &mut Vec<V>) {
 pub fn uses(i: &Inst) -> Vec<V> {
     let mut out = Vec::new();
     match i {
-        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) => push_val(a, &mut out),
-        Inst::Bin(_, _, a, b) | Inst::Cmp(_, _, a, b) => {
+        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => push_val(a, &mut out),
+        Inst::Bin(_, _, a, b) | Inst::Cmp(_, _, a, b) | Inst::FBin(_, _, a, b) | Inst::FCmp(_, _, a, b) => {
             push_val(a, &mut out);
             push_val(b, &mut out);
         }
@@ -60,7 +64,7 @@ pub fn term_uses(t: &Term) -> Vec<V> {
     let mut out = Vec::new();
     match t {
         Term::Jmp(_) => {}
-        Term::Br(_, a, b, ..) => {
+        Term::Br(_, a, b, ..) | Term::FBr(_, a, b, ..) => {
             push_val(a, &mut out);
             push_val(b, &mut out);
         }
@@ -72,7 +76,7 @@ pub fn term_uses(t: &Term) -> Vec<V> {
 pub fn succs(t: &Term) -> Vec<usize> {
     match t {
         Term::Jmp(b) => vec![*b],
-        Term::Br(_, _, _, a, b) => vec![*a, *b],
+        Term::Br(_, _, _, a, b) | Term::FBr(_, _, _, a, b) => vec![*a, *b],
         Term::Ret(_) => vec![],
     }
 }
@@ -133,6 +137,7 @@ pub fn liveness(f: &IrFunc) -> Liveness {
 pub fn allocate(f: &IrFunc) -> Alloc {
     let nv = f.nvregs;
     let live = liveness(f);
+    debug_assert_eq!(f.vt.len(), nv);
     // loop depth of each block: a backward edge (to a block at or before this one) encloses the range
     let mut depth = vec![0u32; f.blocks.len()];
     for (b, blk) in f.blocks.iter().enumerate() {
@@ -199,7 +204,7 @@ pub fn allocate(f: &IrFunc) -> Alloc {
     // a parameter nothing reads needs no register (its only touch is the entry definition)
     let mut order: Vec<V> = (0..nv).filter(|&v| start[v] != usize::MAX && !(v < f.nparams && end[v] == 1)).collect();
     order.sort_by_key(|&v| (start[v], v));
-    let mut free: Vec<&'static str> = CR.iter().chain(CS.iter()).copied().collect();
+    let mut free: Vec<&'static str> = CR.iter().chain(CS.iter()).chain(XR.iter()).copied().collect();
     let mut active: Vec<(usize, V, &'static str)> = Vec::new(); // (end, vreg, register)
     let is_cs = |r: &str| CS.contains(&r);
     for &v in &order {
@@ -214,8 +219,14 @@ pub fn allocate(f: &IrFunc) -> Alloc {
         });
         // live across a call: defined at or before its read point and still live after it
         let crosses = calls.iter().any(|&p| start[v] <= p && end[v] > p);
-        let ok = |r: &str| !crosses || is_cs(r);
-        let pick = CR.iter().chain(CS.iter()).find(|&&r| free.contains(&r) && ok(r)).copied();
+        let fl = f.vt[v] == T::F64;
+        if fl && crosses {
+            loc[v] = Loc::Spill(0); // every SSE register is clobbered by a call
+            continue;
+        }
+        // an f64 takes an SSE register, anything else a general one (a callee-saved one when it crosses a call)
+        let ok = |r: &str| if fl { r.starts_with("xmm") } else { !r.starts_with("xmm") && (!crosses || is_cs(r)) };
+        let pick = XR.iter().chain(CR.iter()).chain(CS.iter()).find(|&&r| free.contains(&r) && ok(r)).copied();
         match pick {
             Some(r) => {
                 free.retain(|&x| x != r);
@@ -253,7 +264,7 @@ mod tests {
     use super::*;
 
     fn func(nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, checked: true }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], checked: true }
     }
 
     #[test]

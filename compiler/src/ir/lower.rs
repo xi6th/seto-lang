@@ -20,6 +20,8 @@ struct L<'a> {
     cur: usize,
     vars: HashMap<String, (V, T)>,
     nv: usize,
+    /// The type (register class) of each virtual register; shorter than `nv` while the rest are `I64`.
+    vt: Vec<T>,
     /// (continue target, break target) of the enclosing loops.
     loops: Vec<(usize, usize)>,
     ret: T,
@@ -55,10 +57,12 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         return None;
     }
     let ret = to_t(f.ret.as_ref()?)?;
-    let mut l = L { env, blocks: Vec::new(), cur: 0, vars: HashMap::new(), nv: f.params.len(), loops: Vec::new(), ret, top: f.name.clone(), inl: Vec::new(), grown: 0, outer_vars: Default::default(), written: Default::default(), entry_loads: 0, outlined: false };
+    let mut l = L { env, blocks: Vec::new(), cur: 0, vars: HashMap::new(), nv: f.params.len(), vt: Vec::new(), loops: Vec::new(), ret, top: f.name.clone(), inl: Vec::new(), grown: 0, outer_vars: Default::default(), written: Default::default(), entry_loads: 0, outlined: false };
     l.new_block();
     for (i, (name, ty)) in f.params.iter().enumerate() {
-        l.vars.insert(name.clone(), (i, to_t(ty)?));
+        let t = to_t(ty)?;
+        l.vt.push(t);
+        l.vars.insert(name.clone(), (i, t));
     }
     l.stmts(&f.body)?;
     let blocks = l
@@ -66,7 +70,8 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         .into_iter()
         .map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }) // only unreachable blocks end without one
         .collect();
-    Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, checked: env.checked })
+    l.vt.resize(l.nv, T::I64);
+    Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, vt: l.vt, checked: env.checked })
 }
 
 /// A top-level loop of `main` as a function with no parameters (see `compile_loop`).
@@ -80,6 +85,7 @@ pub fn lower_loop(s: &Stmt, env: &Env) -> Option<(IrFunc, Vec<String>)> {
         cur: 0,
         vars: HashMap::new(),
         nv: 0,
+        vt: Vec::new(),
         loops: Vec::new(),
         ret: T::I64,
         top: String::new(),
@@ -101,7 +107,8 @@ pub fn lower_loop(s: &Stmt, env: &Env) -> Option<(IrFunc, Vec<String>)> {
     let mut touched: Vec<String> = l.outer_vars.iter().cloned().collect();
     touched.sort();
     let blocks = l.blocks.into_iter().map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }).collect();
-    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, checked: env.checked }, touched))
+    l.vt.resize(l.nv, T::I64);
+    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, vt: l.vt, checked: env.checked }, touched))
 }
 
 impl L<'_> {
@@ -113,7 +120,7 @@ impl L<'_> {
         }
         if self.outlined && self.inl.is_empty() {
             let t = *self.env.outer.get(name)?;
-            let v = self.fresh();
+            let v = self.fresh_t(t);
             self.blocks[0].insts.insert(self.entry_loads, Inst::GLoad(v, name.to_string()));
             self.entry_loads += 1;
             self.vars.insert(name.to_string(), (v, t));
@@ -143,6 +150,13 @@ impl L<'_> {
         self.nv += 1;
         self.nv - 1
     }
+    /// A fresh register of the given type.
+    fn fresh_t(&mut self, t: T) -> V {
+        let v = self.fresh();
+        self.vt.resize(self.nv, T::I64);
+        self.vt[v] = t;
+        v
+    }
 
     fn stmts(&mut self, body: &[Stmt]) -> Option<()> {
         for s in body {
@@ -160,7 +174,7 @@ impl L<'_> {
                 v
             }
             None => {
-                let v = self.fresh();
+                let v = self.fresh_t(t);
                 self.vars.insert(name.to_string(), (v, t));
                 v
             }
@@ -314,7 +328,7 @@ impl L<'_> {
         if let Some(r) = self.try_inline(name, &sig, &vals) {
             return Some(r);
         }
-        let dst = sig.ret.map(|_| self.fresh());
+        let dst = sig.ret.map(|t| self.fresh_t(t));
         self.emit(Inst::Call(dst, sig.sym.clone(), vals));
         Some((dst.map(Val::V), sig.ret))
     }
@@ -340,12 +354,12 @@ impl L<'_> {
         let (saved_cur, saved_nv) = (self.cur, self.nv);
         let snapshot = (self.blocks.iter().map(|b| (b.insts.len(), b.term.clone())).collect::<Vec<_>>(), self.vars.clone(), self.loops.clone(), self.ret);
         let size_before: usize = self.blocks.iter().map(|b| b.insts.len() + 1).sum();
-        let result = self.fresh();
+        let result = self.fresh_t(ret);
         let join = self.new_block();
         let mut vars = HashMap::new();
         for ((pname, pty), v) in body.params.iter().zip(vals) {
             let t = to_t(pty)?;
-            let pv = self.fresh();
+            let pv = self.fresh_t(t);
             self.emit(Inst::Mov(pv, *v));
             vars.insert(pname.clone(), (pv, t));
         }
@@ -368,6 +382,7 @@ impl L<'_> {
         // roll back
         self.cur = saved_cur;
         self.nv = saved_nv;
+        self.vt.truncate(saved_nv);
         self.blocks.truncate(snapshot.0.len());
         for (b, (n, t)) in self.blocks.iter_mut().zip(snapshot.0) {
             b.insts.truncate(n);
@@ -383,6 +398,7 @@ impl L<'_> {
         match e {
             Expr::Int(n) => i64::try_from(*n).ok().map(|n| (Val::Imm(n), T::I64)),
             Expr::Bool(b) => Some((Val::Imm(*b as i64), T::Bool)),
+            Expr::Float(x) => Some((Val::Imm(x.to_bits() as i64), T::F64)),
             Expr::Var(name, _) => {
                 let (v, t) = self.lookup(name)?;
                 Some((Val::V(v), t))
@@ -392,6 +408,11 @@ impl L<'_> {
                     return i64::try_from(-*n).ok().map(|n| (Val::Imm(n), T::I64)); // so that -9223372036854775808 fits
                 }
                 let (v, t) = self.expr(inner)?;
+                if t == T::F64 {
+                    let d = self.fresh_t(T::F64);
+                    self.emit(Inst::FNeg(d, v));
+                    return Some((Val::V(d), T::F64));
+                }
                 if t != T::I64 {
                     return None;
                 }
@@ -438,8 +459,31 @@ impl L<'_> {
                         return None;
                     }
                     let d = self.fresh();
-                    self.emit(Inst::Cmp(d, cc, lv, rv));
+                    if lt == T::F64 {
+                        self.emit(Inst::FCmp(d, cc, lv, rv));
+                    } else {
+                        self.emit(Inst::Cmp(d, cc, lv, rv));
+                    }
                     return Some((Val::V(d), T::Bool));
+                }
+                if lt == T::F64 && rt == T::F64 {
+                    let fop = match op {
+                        Op::Add => FOp::Add,
+                        Op::Sub => FOp::Sub,
+                        Op::Mul => FOp::Mul,
+                        Op::TrueDiv => FOp::Div,
+                        // the runtime's own routines, called the way the stack machine calls them
+                        Op::Pow | Op::Mod => {
+                            let d = self.fresh_t(T::F64);
+                            let sym = if *op == Op::Pow { "rt_pow" } else { "rt_float_rem" };
+                            self.emit(Inst::Call(Some(d), sym.to_string(), vec![lv, rv]));
+                            return Some((Val::V(d), T::F64));
+                        }
+                        _ => return None,
+                    };
+                    let d = self.fresh_t(T::F64);
+                    self.emit(Inst::FBin(d, fop, lv, rv));
+                    return Some((Val::V(d), T::F64));
                 }
                 let bop = match op {
                     Op::Add => BinOp::Add,
@@ -460,6 +504,28 @@ impl L<'_> {
                 let d = self.fresh();
                 self.emit(Inst::Bin(d, bop, lv, rv));
                 Some((Val::V(d), T::I64))
+            }
+            Expr::Call(name, args, _) if args.len() == 1 && !self.env.calls.contains_key(name) && is_conversion(name) => {
+                let (v, t) = self.expr(&args[0])?;
+                if name == "f64" || name == "float" {
+                    return match t {
+                        T::F64 => Some((v, T::F64)),
+                        T::I64 | T::Bool => {
+                            let d = self.fresh_t(T::F64);
+                            self.emit(Inst::CvtIF(d, v));
+                            Some((Val::V(d), T::F64))
+                        }
+                    };
+                }
+                // i64(x): a float is converted with saturation by the runtime
+                match t {
+                    T::I64 | T::Bool => Some((v, T::I64)),
+                    T::F64 => {
+                        let d = self.fresh();
+                        self.emit(Inst::Call(Some(d), "rt_f2i".to_string(), vec![v, Val::Imm(64), Val::Imm(1)]));
+                        Some((Val::V(d), T::I64))
+                    }
+                }
             }
             Expr::Call(name, args, _) => {
                 let (v, t) = self.call(name, args)?;
@@ -496,7 +562,11 @@ impl L<'_> {
                 if lt != rt || (lt == T::Bool && !matches!(cc, Cc::Eq | Cc::Ne)) {
                     return None;
                 }
-                self.terminate(Term::Br(cc, lv, rv, t, f));
+                if lt == T::F64 {
+                    self.terminate(Term::FBr(cc, lv, rv, t, f));
+                } else {
+                    self.terminate(Term::Br(cc, lv, rv, t, f));
+                }
                 Some(())
             }
             _ => {
@@ -520,6 +590,11 @@ fn assigns(body: &[Stmt], name: &str) -> bool {
         Stmt::ForRange(n, _, _, _, b, _) => n == name || assigns(b, name),
         _ => false,
     })
+}
+
+/// The built-in conversions the IR knows: `f64`/`float`, and `i64`/`int` (the 64-bit integer type).
+fn is_conversion(name: &str) -> bool {
+    matches!(name, "f64" | "float") || crate::parser::IntTy::from_name(name) == Some(IntTy::I64)
 }
 
 fn compare(op: Op) -> Option<Cc> {

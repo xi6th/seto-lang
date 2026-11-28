@@ -38,6 +38,7 @@ pub fn to_t(t: &Ty) -> Option<T> {
     match t {
         Ty::Int(IntTy::I64) => Some(T::I64),
         Ty::Bool => Some(T::Bool),
+        Ty::Float => Some(T::F64),
         _ => None,
     }
 }
@@ -50,6 +51,18 @@ pub type V = usize;
 pub enum T {
     I64,
     Bool,
+    /// An `f64`. Elsewhere in the compiler (calls, globals, the stack machine) it travels as its raw 64
+    /// bits in an integer register; in the IR it lives in an SSE register (`xmm2`..`xmm15`) or a slot.
+    F64,
+}
+
+/// `+ - * /` on `f64`: IEEE semantics, nothing traps.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -150,6 +163,14 @@ pub enum Inst {
     Cmp(V, Cc, Val, Val),
     /// A call of a function with integer parameters (System V: rdi, rsi, rdx, rcx, r8, r9).
     Call(Option<V>, String, Vec<Val>),
+    /// `d = a op b` on `f64` values.
+    FBin(V, FOp, Val, Val),
+    /// `-x` on an `f64` (flips the sign bit).
+    FNeg(V, Val),
+    /// `d = (a cc b)` on `f64` values as 0 or 1: every comparison with a NaN is false except `!=`.
+    FCmp(V, Cc, Val, Val),
+    /// `f64(x)` for an `i64` or a `bool`.
+    CvtIF(V, Val),
     /// Read the 8-byte global `seto_g_<name>` (a top-level variable of `main`; only in outlined loops).
     GLoad(V, String),
     /// Write it.
@@ -161,7 +182,17 @@ pub enum Term {
     Jmp(usize),
     /// Compare, then go to the first block when it holds and to the second when it does not.
     Br(Cc, Val, Val, usize, usize),
+    /// The same on `f64` values, with the NaN rules of `FCmp`.
+    FBr(Cc, Val, Val, usize, usize),
     Ret(Val),
+}
+
+/// The two targets of a conditional branch.
+pub fn br_targets(t: &Term) -> Option<(usize, usize)> {
+    match t {
+        Term::Br(_, _, _, a, b) | Term::FBr(_, _, _, a, b) => Some((*a, *b)),
+        _ => None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +207,8 @@ pub struct IrFunc {
     pub nparams: usize,
     pub blocks: Vec<Block>,
     pub nvregs: usize,
+    /// The type of each virtual register (its register class: `F64` is an SSE register).
+    pub vt: Vec<T>,
     pub checked: bool,
 }
 

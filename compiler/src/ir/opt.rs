@@ -47,7 +47,7 @@ fn reach_from(f: &IrFunc, from: usize) -> Vec<bool> {
 fn rotate_loops(f: &mut IrFunc) -> bool {
     let mut changed = false;
     for h in 0..f.blocks.len() {
-        if !f.blocks[h].insts.is_empty() || !matches!(f.blocks[h].term, Term::Br(..)) {
+        if !f.blocks[h].insts.is_empty() || br_targets(&f.blocks[h].term).is_none() {
             continue;
         }
         let from_h = reach_from(f, h);
@@ -87,8 +87,8 @@ fn layout(f: &mut IrFunc) {
             order.push(b);
             let next = match &f.blocks[b].term {
                 Term::Jmp(t) => Some(*t),
-                Term::Br(_, _, _, yes, no) => {
-                    let (y, nn) = (*yes, *no);
+                t @ (Term::Br(..) | Term::FBr(..)) => {
+                    let (y, nn) = br_targets(t).unwrap();
                     let pick = match (placed[y], placed[nn]) {
                         (true, true) => None,
                         (true, false) => Some(nn),
@@ -211,8 +211,8 @@ fn gprop(f: &mut IrFunc) -> bool {
     for b in &mut f.blocks {
         for i in &mut b.insts {
             match i {
-                Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) => fix(a),
-                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) => {
+                Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => fix(a),
+                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) | Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) => {
                     fix(a);
                     fix(c);
                 }
@@ -223,7 +223,7 @@ fn gprop(f: &mut IrFunc) -> bool {
         }
         match &mut b.term {
             Term::Ret(v) => fix(v),
-            Term::Br(_, a, c, ..) => {
+            Term::Br(_, a, c, ..) | Term::FBr(_, a, c, ..) => {
                 fix(a);
                 fix(c);
             }
@@ -324,8 +324,8 @@ fn propagate(f: &mut IrFunc) -> bool {
             let before = inst.clone();
             match inst {
                 Inst::Mov(_, s) => *s = sub(&map, *s),
-                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) => *a = sub(&map, *a),
-                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) => {
+                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => *a = sub(&map, *a),
+                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) | Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) => {
                     *a = sub(&map, *a);
                     *c = sub(&map, *c);
                 }
@@ -365,6 +365,13 @@ fn propagate(f: &mut IrFunc) -> bool {
                     b.term = Term::Jmp(*t);
                 }
             }
+            Term::FBr(_, a, c, t, e) => {
+                *a = sub(&map, *a);
+                *c = sub(&map, *c);
+                if t == e {
+                    b.term = Term::Jmp(*t);
+                }
+            }
             Term::Jmp(_) => {}
         }
         if b.term != before {
@@ -377,7 +384,7 @@ fn propagate(f: &mut IrFunc) -> bool {
 fn retarget(t: &mut Term, map: &impl Fn(usize) -> usize) {
     match t {
         Term::Jmp(b) => *b = map(*b),
-        Term::Br(_, _, _, a, c) => {
+        Term::Br(_, _, _, a, c) | Term::FBr(_, _, _, a, c) => {
             *a = map(*a);
             *c = map(*c);
         }
@@ -409,7 +416,7 @@ fn simplify_cfg(f: &mut IrFunc) -> bool {
     for b in 0..n {
         let before = f.blocks[b].term.clone();
         retarget(&mut f.blocks[b].term, &|t| fwd[t]);
-        if let Term::Br(_, _, _, t, e) = f.blocks[b].term {
+        if let Some((t, e)) = br_targets(&f.blocks[b].term) {
             if t == e {
                 f.blocks[b].term = Term::Jmp(t);
             }
@@ -513,6 +520,7 @@ fn coalesce(f: &mut IrFunc) -> bool {
                 if t != v && nreads[t] == 1 && ndefs[t] == 1 && def(&b.insts[i]) == Some(t) && t >= f.nparams {
                     match &mut b.insts[i] {
                         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => *d = v,
+                        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) => *d = v,
                         Inst::Call(d, ..) => *d = Some(v),
                         Inst::GLoad(d, _) => *d = v,
                         Inst::GStore(..) => unreachable!(),
@@ -539,6 +547,7 @@ fn can_trap(i: &Inst, checked: bool) -> bool {
         Inst::Neg(..) => checked,
         Inst::Call(..) => true,
         Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::GLoad(..) => false,
+        Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..) => false,
         Inst::GStore(..) => true,
     }
 }
@@ -593,7 +602,7 @@ mod tests {
     use super::*;
 
     fn func(checked: bool, nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, checked }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], checked }
     }
 
     #[test]
@@ -655,7 +664,7 @@ mod tests {
         let f0 = Block { insts: vec![], term: Term::Br(Cc::Lt, Val::Imm(1), Val::Imm(2), 1, 2) };
         let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
         let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
-        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, checked: true };
+        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], checked: true };
         optimize(&mut f);
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));

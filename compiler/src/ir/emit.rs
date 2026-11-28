@@ -81,6 +81,54 @@ impl E<'_> {
         }
     }
 
+    fn is_f(&self, v: V) -> bool {
+        self.f.vt[v] == T::F64
+    }
+
+    /// Load an `f64` operand into the SSE register `x` (an immediate is the raw bit pattern).
+    fn fload(&mut self, x: &str, s: Src) {
+        match s {
+            Src::Imm(0) => self.line(&format!("pxor {x}, {x}")),
+            Src::Imm(n) => {
+                self.line(&format!("mov rax, {n}"));
+                self.line(&format!("movq {x}, rax"));
+            }
+            Src::Reg(r) if r == x => {}
+            Src::Reg(r) => self.line(&format!("movaps {x}, {r}")),
+            Src::Mem(m) => self.line(&format!("movsd {x}, qword ptr [rbp - {}]", 8 * (m + 1))),
+        }
+    }
+
+    /// Put the `f64` in the SSE register `x` into the location of `d`.
+    fn fstore(&mut self, d: V, x: &str) {
+        match self.a.loc[d] {
+            Loc::Reg(r) if r == x => {}
+            Loc::Reg(r) => self.line(&format!("movaps {r}, {x}")),
+            Loc::Spill(s) => self.line(&format!("movsd qword ptr [rbp - {}], {x}", 8 * (s + 1))),
+            Loc::Unused => {}
+        }
+    }
+
+    /// The SSE register a float result is computed in: its own, or xmm0 when it lives in memory.
+    fn ftarget(&self, d: V) -> &'static str {
+        match self.a.loc[d] {
+            Loc::Reg(r) => r,
+            _ => "xmm0",
+        }
+    }
+
+    /// A second operand for an SSE instruction: a register, a memory operand, or xmm1 (loaded).
+    fn foperand(&mut self, s: Src) -> String {
+        match s {
+            Src::Reg(r) => r.to_string(),
+            Src::Mem(m) => format!("qword ptr [rbp - {}]", 8 * (m + 1)),
+            Src::Imm(_) => {
+                self.fload("xmm1", s);
+                "xmm1".to_string()
+            }
+        }
+    }
+
     /// Put the value in `reg` into the location of `d`.
     fn store(&mut self, d: V, reg: &str) {
         match self.a.loc[d] {
@@ -140,6 +188,7 @@ impl E<'_> {
         for (p, arg) in ARGS.iter().enumerate().take(f.nparams) {
             match self.a.loc[p] {
                 Loc::Spill(s) => self.line(&format!("mov {}, {arg}", mem(s))),
+                Loc::Reg(r) if r.starts_with("xmm") => self.line(&format!("movq {r}, {arg}")),
                 Loc::Reg(r) => moves.push((r, Src::Reg(arg))),
                 Loc::Unused => {}
             }
@@ -201,6 +250,92 @@ impl E<'_> {
 
     fn inst(&mut self, i: &Inst) {
         match i {
+            Inst::Mov(d, v) if self.is_f(*d) => {
+                let s = self.src(*v);
+                match self.a.loc[*d] {
+                    Loc::Unused => {}
+                    Loc::Reg(r) => self.fload(r, s),
+                    Loc::Spill(m) => match s {
+                        Src::Reg(r) => self.line(&format!("movsd {}, {r}", mem(m))),
+                        Src::Imm(n) if fits32(n) => self.line(&format!("mov {}, {n}", mem(m))),
+                        s => {
+                            self.load("rax", s);
+                            self.line(&format!("mov {}, rax", mem(m)));
+                        }
+                    },
+                }
+            }
+            Inst::FBin(d, op, a, b) => {
+                let (mut a, mut b) = (*a, *b);
+                let mut tr = self.ftarget(*d);
+                let commutes = matches!(op, FOp::Add | FOp::Mul);
+                if self.reg_of(b) == Some(tr) && self.reg_of(a) != Some(tr) {
+                    if commutes {
+                        std::mem::swap(&mut a, &mut b);
+                    } else {
+                        tr = "xmm0";
+                    }
+                }
+                let sa = self.src(a);
+                self.fload(tr, sa);
+                let sb = self.src(b);
+                let bt = self.foperand(sb);
+                let m = match op {
+                    FOp::Add => "addsd",
+                    FOp::Sub => "subsd",
+                    FOp::Mul => "mulsd",
+                    FOp::Div => "divsd",
+                };
+                self.line(&format!("{m} {tr}, {bt}"));
+                self.fstore(*d, tr);
+            }
+            Inst::FNeg(d, a) => {
+                let sa = self.src(*a);
+                self.fload("xmm0", sa);
+                self.line("movq rax, xmm0");
+                self.line("btc rax, 63"); // the sign bit, so -0.0 stays distinct from 0.0
+                self.line("movq xmm0, rax");
+                self.fstore(*d, "xmm0");
+            }
+            Inst::FCmp(d, cc, a, b) => {
+                let (sa, sb) = (self.src(*a), self.src(*b));
+                self.fload("xmm0", sa);
+                self.fload("xmm1", sb);
+                match cc {
+                    // operands ordered so that NaN (unordered: CF=1) makes the comparison false
+                    Cc::Lt => self.line("ucomisd xmm1, xmm0"),
+                    Cc::Le => self.line("ucomisd xmm1, xmm0"),
+                    _ => self.line("ucomisd xmm0, xmm1"),
+                }
+                match cc {
+                    Cc::Lt | Cc::Gt => self.line("seta al"),
+                    Cc::Le | Cc::Ge => self.line("setae al"),
+                    Cc::Eq | Cc::Ne => {
+                        self.line("sete al");
+                        self.line("setnp cl");
+                        self.line("and al, cl");
+                        if *cc == Cc::Ne {
+                            self.line("xor al, 1");
+                        }
+                    }
+                }
+                self.line("movzx eax, al");
+                self.store(*d, "rax");
+            }
+            Inst::CvtIF(d, a) => {
+                let sa = self.src(*a);
+                let tr = self.ftarget(*d);
+                let r = match sa {
+                    Src::Reg(r) => r,
+                    s => {
+                        self.load("rax", s);
+                        "rax"
+                    }
+                };
+                self.line(&format!("pxor {tr}, {tr}")); // cvtsi2sd keeps the upper half: break the dependency on the last writer
+                self.line(&format!("cvtsi2sd {tr}, {r}"));
+                self.fstore(*d, tr);
+            }
             Inst::Mov(d, v) => {
                 let s = self.src(*v);
                 match (self.a.loc[*d], s) {
@@ -250,6 +385,20 @@ impl E<'_> {
                 self.line("movzx eax, al");
                 self.store(*d, "rax");
             }
+            Inst::GLoad(d, name) if self.is_f(*d) => {
+                let tr = self.ftarget(*d);
+                self.line(&format!("movsd {tr}, qword ptr [rip + seto_g_{name}]"));
+                self.fstore(*d, tr);
+            }
+            Inst::GStore(name, v) if matches!(v, Val::V(x) if self.is_f(*x)) => {
+                match self.src(*v) {
+                    Src::Reg(r) => self.line(&format!("movsd qword ptr [rip + seto_g_{name}], {r}")),
+                    s => {
+                        self.load("rax", s);
+                        self.line(&format!("mov qword ptr [rip + seto_g_{name}], rax"));
+                    }
+                }
+            }
             Inst::GLoad(d, name) => {
                 let tr = self.target(*d);
                 self.line(&format!("mov {tr}, qword ptr [rip + seto_g_{name}]"));
@@ -267,11 +416,30 @@ impl E<'_> {
                 }
             }
             Inst::Call(d, sym, args) => {
-                let moves: Vec<(&'static str, Src)> = args.iter().enumerate().map(|(k, a)| (ARGS[k], self.src(*a))).collect();
+                // f64 arguments travel as raw bits in the integer argument registers
+                let mut moves: Vec<(&'static str, Src)> = Vec::new();
+                let mut xmoves: Vec<(&'static str, &'static str)> = Vec::new();
+                for (k, a) in args.iter().enumerate() {
+                    match self.src(*a) {
+                        Src::Reg(r) if r.starts_with("xmm") => xmoves.push((ARGS[k], r)),
+                        s => moves.push((ARGS[k], s)),
+                    }
+                }
                 self.parallel_move(moves);
+                for (g, x) in xmoves {
+                    self.line(&format!("movq {g}, {x}"));
+                }
                 self.line(&format!("call {sym}"));
                 if let Some(d) = d {
-                    self.store(*d, "rax");
+                    if self.is_f(*d) {
+                        match self.a.loc[*d] {
+                            Loc::Reg(r) => self.line(&format!("movq {r}, rax")),
+                            Loc::Spill(m) => self.line(&format!("mov {}, rax", mem(m))),
+                            Loc::Unused => {}
+                        }
+                    } else {
+                        self.store(*d, "rax");
+                    }
                 }
             }
         }
@@ -430,9 +598,60 @@ impl E<'_> {
                     }
                 }
             }
+            Term::FBr(cc, a, c, yes, no) => {
+                let (sa, sc) = (self.src(*a), self.src(*c));
+                self.fload("xmm0", sa);
+                self.fload("xmm1", sc);
+                let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
+                // jump to `yes` when the comparison holds; an unordered result (a NaN) never holds, except for `!=`
+                match cc {
+                    Cc::Lt | Cc::Le | Cc::Gt | Cc::Ge => {
+                        let (ops, hold, fail) = match cc {
+                            Cc::Lt => ("xmm1, xmm0", "a", "be"),
+                            Cc::Le => ("xmm1, xmm0", "ae", "b"),
+                            Cc::Gt => ("xmm0, xmm1", "a", "be"),
+                            _ => ("xmm0, xmm1", "ae", "b"),
+                        };
+                        self.line(&format!("ucomisd {ops}"));
+                        if *yes == next {
+                            self.line(&format!("j{fail} {ln}"));
+                        } else {
+                            self.line(&format!("j{hold} {ly}"));
+                            if *no != next {
+                                self.line(&format!("jmp {ln}"));
+                            }
+                        }
+                    }
+                    Cc::Eq => {
+                        self.line("ucomisd xmm0, xmm1");
+                        self.line(&format!("jp {ln}"));
+                        if *yes == next {
+                            self.line(&format!("jne {ln}"));
+                        } else {
+                            self.line(&format!("je {ly}"));
+                            if *no != next {
+                                self.line(&format!("jmp {ln}"));
+                            }
+                        }
+                    }
+                    Cc::Ne => {
+                        self.line("ucomisd xmm0, xmm1");
+                        self.line(&format!("jp {ly}"));
+                        if *no == next {
+                            self.line(&format!("jne {ly}"));
+                        } else {
+                            self.line(&format!("jne {ly}"));
+                            self.line(&format!("jmp {ln}"));
+                        }
+                    }
+                }
+            }
             Term::Ret(v) => {
                 let s = self.src(*v);
-                self.load("rax", s);
+                match s {
+                    Src::Reg(r) if r.starts_with("xmm") => self.line(&format!("movq rax, {r}")),
+                    s => self.load("rax", s),
+                }
                 for (j, r) in self.a.saved.clone().into_iter().enumerate() {
                     let m = mem(self.a.nspill + j);
                     self.line(&format!("mov {r}, {m}"));

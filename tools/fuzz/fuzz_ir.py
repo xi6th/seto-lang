@@ -195,6 +195,96 @@ def wide(g, k):
     return lines, name, 2
 
 
+FLITS = ["0.0", "(-0.0)", "1.0", "0.5", "2.5", "(-3.75)", "1e10", "1e-10", "1e300", "3.0", "0.1", "(-1.5)", "7.0", "100.0"]
+
+
+def fexpr(rng, d, fv, iv, fns):
+    """An f64 expression over the float variables `fv`, the int variables `iv` and the float functions `fns`."""
+    if d <= 0 or rng.random() < 0.2:
+        if fv and rng.random() < 0.7:
+            return rng.choice(fv)
+        return rng.choice(FLITS)
+    k = rng.random()
+    a = fexpr(rng, d - 1, fv, iv, fns)
+    if k < 0.55:
+        return f"({a} {rng.choice(['+', '-', '*', '/'])} {fexpr(rng, d - 1, fv, iv, fns)})"
+    if k < 0.65:
+        return f"(-{a})"
+    if k < 0.75 and iv:
+        return f"f64({rng.choice(iv)})"
+    if k < 0.82:
+        return f"f64({rng.choice(iv)} & 255)" if iv else a
+    if k < 0.88:
+        return f"({a} % {fexpr(rng, d - 1, fv, iv, fns)})"
+    if k < 0.91:
+        return f"({a} ** {rng.choice(['2.0', '0.5', '(-1.0)', '3.0'])})"
+    if k < 0.97 and fns:
+        name = rng.choice(fns)
+        return f"{name}({a}, {fexpr(rng, d - 1, fv, iv, fns)}, {rng.choice(iv) if iv else 3})"
+    return a
+
+
+def fcond(rng, d, fv, iv, fns):
+    if d > 0 and rng.random() < 0.3:
+        op = rng.choice(["and", "or"])
+        return f"({fcond(rng, d - 1, fv, iv, fns)} {op} {fcond(rng, d - 1, fv, iv, fns)})"
+    if d > 0 and rng.random() < 0.1:
+        return f"(not {fcond(rng, d - 1, fv, iv, fns)})"
+    cmp = rng.choice(["<", ">", "<=", ">=", "==", "!="])
+    return f"({fexpr(rng, 2, fv, iv, fns)} {cmp} {fexpr(rng, 2, fv, iv, fns)})"
+
+
+def fstmts(rng, fv, iv, fns, indent, depth):
+    p = " " * indent
+    out = []
+    for _ in range(rng.randint(1, 3)):
+        k = rng.random()
+        if k < 0.35:
+            out.append(f"{p}{rng.choice(fv)} = {fexpr(rng, 3, fv, iv, fns)}")
+        elif k < 0.55:
+            out.append(f"{p}{rng.choice(fv)} += {fexpr(rng, 2, fv, iv, fns)}")
+        elif k < 0.75 and depth > 0:
+            out.append(f"{p}if {fcond(rng, 1, fv, iv, fns)}:")
+            out += fstmts(rng, fv, iv, fns, indent + 4, depth - 1)
+            if rng.random() < 0.6:
+                out.append(f"{p}else:")
+                out += fstmts(rng, fv, iv, fns, indent + 4, depth - 1)
+        elif k < 0.85:
+            out.append(f"{p}m = i64({fexpr(rng, 2, fv, iv, fns)})")
+            out.append(f"{p}{rng.choice(fv)} = {rng.choice(fv)} + f64(m & 1023)")
+        else:
+            out.append(f"{p}{rng.choice(fv)} = {fexpr(rng, 2, fv, iv, fns)}")
+    return out
+
+
+def float_function(rng, k, fns):
+    name = f"ff{k}"
+    fv = ["x", "y", "acc", "t"]
+    iv = ["n", "i"]
+    lines = [f"def {name}(x: f64, y: f64, n: i64) -> f64:", f"    acc = {fexpr(rng, 2, ['x', 'y'], ['n'], fns)}", "    t = 0.0", "    m = 0"]
+    lines.append(f"    for i in range(n & {rng.choice([3, 7, 15])}):")
+    lines += fstmts(rng, fv, iv, fns, 8, 2)
+    if rng.random() < 0.4:
+        lines += [f"    fuel = 0", f"    while {fcond(rng, 1, fv, ['n'], fns)} and fuel < 4:", "        fuel += 1"] + fstmts(rng, fv, ["n"], fns, 8, 1)
+    if rng.random() < 0.4:
+        lines += [f"    if {fcond(rng, 1, fv, ['n'], fns)}:", f"        return {fexpr(rng, 2, fv, ['n'], fns)}"]
+    lines += [f"    return {fexpr(rng, 2, fv, ['n'], fns)}", ""]
+    return lines, name
+
+
+def float_toplevel(rng, fns):
+    """Float variables at the top level of the program, changed in loops (a loop is compiled as a function of its own)."""
+    fv = ["fa", "fb"]
+    lines = [f"fa = {rng.choice(FLITS)}", f"fb = {rng.choice(FLITS)}", f"fi = {rng.randint(0, 9)}"]
+    for k in range(rng.randint(1, 2)):
+        lines.append(f"for q{k} in range({rng.randint(1, 12)}):")
+        lines += fstmts(rng, fv, ["fi", f"q{k}"], fns, 4, 1)
+        lines.append("    fi += 1")
+        lines += [f"print(fa)", "print(fb)"]
+    lines += ["print(i64(fa))", "print(fa < fb)", "print(fa == fa)"]
+    return lines
+
+
 def toplevel(g, rng):
     """Top-level loops over top-level variables: the IR compiles each loop as a function of its own,
     keeping the variables in registers between a load and a store of their globals."""
@@ -228,8 +318,26 @@ def toplevel(g, rng):
     return lines
 
 
+def float_program(rng):
+    """Float functions (calling each other) and top-level float loops. No integer traps to cut the run short."""
+    lines = []
+    fns = []
+    for k in range(rng.randint(1, 3)):
+        code, name = float_function(rng, k, fns)
+        lines += code
+        fns.append(name)
+    for name in fns:
+        for _ in range(4):
+            a = ", ".join(rng.choice(FLITS) for _ in range(2))
+            lines.append(f"print({name}({a}, {rng.randint(0, 20)}))")
+    lines += float_toplevel(rng, fns)
+    return "\n".join(lines) + "\n"
+
+
 def program(seed):
     rng = random.Random(seed)
+    if seed % 3 == 0:
+        return float_program(rng)
     g = Gen(rng)
     lines = []
     # a recursive function with a bounded depth
@@ -247,6 +355,7 @@ def program(seed):
             calls.append((name, arity))
     if rng.random() < 0.7:
         lines += toplevel(g, rng)
+
     for name, arity in calls:
         for _ in range(3):
             args = ", ".join(str(rng.choice([0, 1, 2, 3, 5, 7, -1, -4, 9, 100, 12345, 1 << 33])) for _ in range(arity))
