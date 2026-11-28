@@ -1,0 +1,60 @@
+# The resolver against hostile and malformed answers (tests/net/server.py, names evil-*): a compression
+# pointer that loops, answers cut short, a record longer than the message, a CNAME longer than a name can
+# be, a hundred A records, a CNAME that points at itself, an answer count that lies. None may hang or
+# overflow, and the resolver must still work afterwards. Prints how many addresses each name gave.
+from lib.rtest import say, line, write
+
+@extern("rt_net_resolve")
+def net_resolve(host: ptr, out: ptr, max: i64) -> i64:
+    pass
+
+@extern("rt_strlen")
+def strlen(s: ptr) -> i64:
+    pass
+
+OUT: ptr = zeros(4096)
+NUM: ptr = zeros(16)
+
+H0: ptr = cstr("evil-ptrloop.test")
+H1: ptr = cstr("evil-short.test")
+H2: ptr = cstr("evil-badlen.test")
+H3: ptr = cstr("evil-longcname.test")
+H4: ptr = cstr("evil-manya.test")
+H5: ptr = cstr("evil-cnameloop.test")
+H6: ptr = cstr("evil-ancount.test")
+H7: ptr = cstr("web.test")
+
+def num(v: i64):
+    n = 0
+    if v == 0:
+        store8(NUM, 48)
+        n = 1
+    else:
+        t = v
+        while t != 0:
+            n += 1
+            t = t // 10
+        k = n
+        while v != 0:
+            k -= 1
+            store8(NUM + k, 48 + v % 10)
+            v = v // 10
+    write(1, NUM, n)
+
+def show(h: ptr):
+    write(1, h, strlen(h))
+    say(lit(" -> "))
+    num(net_resolve(h, OUT, 100))
+    say(lit("\n"))
+
+@export("main")
+def main() -> i64:
+    show(H0)
+    show(H1)
+    show(H2)
+    show(H3)
+    show(H4)
+    show(H5)
+    show(H6)
+    show(H7)
+    return 0
