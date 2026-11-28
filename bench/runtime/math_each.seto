@@ -1,0 +1,61 @@
+# nanoseconds per call of each libm function (runtime/core/math.seto), best of 3 runs of 1,000,000 calls.
+# Compare with glibc: gcc -O2 bench/runtime/math_each.c -o /tmp/me -lm && /tmp/me
+def report(name: str, ms: i64):
+    print(f"{name:6} {ms} ns/call")
+
+N = 1000000
+best = [1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000, 1000000]
+acc = 0.0
+for rep in range(3):
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += sin(f64(i) * 0.0013)
+    best[0] = min(best[0], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += cos(f64(i) * 0.0013)
+    best[1] = min(best[1], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += tan(f64(i) * 0.0013)
+    best[2] = min(best[2], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += exp(f64(i) * 0.0003 - 150.0)
+    best[3] = min(best[3], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += log(f64(i) * 1.37)
+    best[4] = min(best[4], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += log2(f64(i) * 1.37)
+    best[5] = min(best[5], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += log10(f64(i) * 1.37)
+    best[6] = min(best[6], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += pow(f64(i) * 0.001 + 0.5, 1.5)
+    best[7] = min(best[7], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += atan(f64(i) * 0.0021 - 1000.0)
+    best[8] = min(best[8], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += atan2(f64(i) * 0.0021 - 1000.0, 3.3)
+    best[9] = min(best[9], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += asin(f64(i) / 1000001.0)
+    best[10] = min(best[10], time_ms() - t)
+    t = time_ms()
+    for i in range(1, N + 1):
+        acc += hypot(f64(i) * 0.37, 12.5)
+    best[11] = min(best[11], time_ms() - t)
+names = ["sin", "cos", "tan", "exp", "log", "log2", "log10", "pow", "atan", "atan2", "asin", "hypot"]
+for k in range(12):
+    report(names[k].clone(), best[k])
+print(acc > 0.0)

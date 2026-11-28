@@ -208,6 +208,396 @@ def lm_int_kind(x: f64) -> i64:
         return 2
     return 1
 
+# ---- fast paths ----------------------------------------------------------------------------------------
+#
+# The double-double code below is correct but slow. Every function first tries a short computation in plain
+# doubles that yields the result as an unevaluated sum hi + lo with a relative error far below 2^-62
+# (about 2^-68 in practice), then does Ziv's test: if rounding hi + (lo + err) and hi + (lo - err) gives
+# the same double, that double is the correctly rounded result, the very value the slow path would
+# return, so the fast path changes no output. When the two differ (the true value is within err of a
+# rounding boundary: about 1 call in 500) or the argument is outside the range the fast code covers, the
+# function returns the sentinel and the caller runs the slow path. The tables (math_tables.seto) are
+# per-function: 2^(j/128), a log reduction table, sin and cos at i/128, atan at i/64.
+
+# returned instead of a result when the fast path cannot decide (a signalling NaN that no function produces)
+LM_SENT: i64 = 0x7FF4000000000001
+
+# the exact error of p = a * b (Dekker): a * b = p + lm_pe(a, b, p). |a| and |b| below 2^995.
+def lm_pe(a: f64, b: f64, p: f64) -> f64:
+    t = 134217729.0 * a
+    a1 = t - (t - a)
+    a2 = a - a1
+    t = 134217729.0 * b
+    b1 = t - (t - b)
+    b2 = b - b1
+    return ((a1 * b1 - p) + a1 * b2 + a2 * b1) + a2 * b2
+
+# the true value is hi + lo within +-err (hi = hi + lo rounded): its rounding, as bits, or the sentinel
+def lm_ziv(hi: f64, lo: f64, err: f64) -> i64:
+    a = hi + (lo + err)
+    b = hi + (lo - err)
+    if a == b:
+        return f64_bits(a)
+    return LM_SENT
+
+# e^(xh + xl) for |xh| < 700, as bits. xerr is the absolute error of the argument (a relative error of
+# the result). x = (128 k + j) ln2/128 + r with |r| <= ln2/256, e^x = 2^k * 2^(j/128) * e^r.
+def lm_exp_dd(xh: f64, xl: f64, xerr: f64) -> i64:
+    if f64_abs(xh) > 700.0:
+        return LM_SENT
+    mf = f64_round_even(xh * 184.6649652337873)   # lm_e_inv
+    m = f64_to_i64(mf)
+    t = xh - mf * 0.005415212348111709                          # exact: 36-bit piece times a 17-bit integer [lm_e_l1]
+    u = mf * 1.2864023111614424e-14   # lm_e_l2
+    s = t - u
+    bb = s - t
+    se = (t - (s - bb)) + ((0.0 - u) - bb)
+    v = mf * 2.392063075014572e-26   # lm_e_l3
+    rh = s - v
+    bb = rh - s
+    se = se + ((s - (rh - bb)) + ((0.0 - v) - bb))
+    rl = se + xl
+    r1 = rh + rl
+    rl = rl - (r1 - rh)
+    rh = r1
+    # e^r - 1 = rh + w, w = r^2/2 + r^3/6 + ... + r^7/5040 + rh rl + rl
+    acc = loadf64(LMF_EXPC + 56)
+    i = 6
+    while i >= 3:
+        acc = acc * rh + loadf64(LMF_EXPC + 8 * i)
+        i -= 1
+    w = ((rh * rh * (0.5 + rh * acc)) + rh * rl) + rl
+    idx = m & 127
+    k = m >> 7
+    th = loadf64(LM_EXP2 + 16 * idx)
+    tl = loadf64(LM_EXP2 + 16 * idx + 8)
+    ph = th * rh
+    pe = lm_pe(th, rh, ph)
+    rest = (pe + th * w) + tl * (1.0 + (rh + w))
+    h0 = th + ph
+    lo = ((th - h0) + ph) + rest
+    hi = h0 + lo
+    lo = lo - (hi - h0)
+    err = hi * (5.421010862427522e-20 + xerr)   # 2^-64
+    a = hi + (lo + err)
+    b = hi + (lo - err)
+    if a != b:
+        return LM_SENT
+    return f64_bits(a * f64_from_bits((1023 + k) << 52))
+
+# ln x as hi + lo for a normal x > 0, x != 1, then by mode: 0 ln x, 1 log2 x, 2 log10 x, 3 x ** y (the
+# caller applies the sign). x = 2^e m, m in [0.707, 1.414]. Near 1 (e = 0 and |m - 1| < 2^-7) the series of
+# ln(1 + z), z = m - 1 exact. Otherwise ln x = e ln2 - ln c_i + ln(1 + z) with z = m c_i - 1 (|z| < 2^-7.4)
+# and c_i from the table: no cancellation, the result is at least 2^-7 in absolute value.
+def lm_log_fast(x: f64, mode: i64, y: f64) -> i64:
+    bits = u64(f64_bits(x))
+    ex = i64((bits >> 52) & 0x7FF)
+    if ex == 0 or ex == 0x7FF:
+        return LM_SENT
+    e = ex - 1023
+    m = f64_from_bits(i64((bits & 0xFFFFFFFFFFFFF) | 0x3FF0000000000000))
+    if m > 1.4142135623730951:
+        m = m * 0.5
+        e += 1
+    hi = 0.0
+    lo = 0.0
+    if e == 0 and f64_abs(m - 1.0) < 0.0078125:
+        z = m - 1.0
+        z2 = z * z
+        z2e = lm_pe(z, z, z2)
+        acc = loadf64(LMF_LOGC + 88)                 # n = 12
+        i = 10
+        while i >= 2:
+            acc = acc * z + loadf64(LMF_LOGC + 8 * i)
+            i -= 1
+        t = acc * z * z * z
+        hz = 0.0 - 0.5 * z2
+        s = z + hz
+        se = hz - (s - z)
+        lo = (se - 0.5 * z2e) + t
+        hi = s + lo
+        lo = lo - (hi - s)
+    else:
+        idx = f64_to_i64((m - 0.703125) * 128.0)
+        if idx < 0 or idx > 91:
+            return LM_SENT
+        row = LM_LOGT + 24 * idx
+        c = loadf64(row)
+        lch = loadf64(row + 8)
+        lcl = loadf64(row + 16)
+        p = m * c
+        zl = lm_pe(m, c, p)
+        zh = p - 1.0
+        z2 = zh * zh
+        z2e = lm_pe(zh, zh, z2)
+        qh = 0.0 - 0.5 * z2
+        ql = 0.0 - 0.5 * (z2e + 2.0 * zh * zl)
+        acc = loadf64(LMF_LOGC + 72)                 # n = 10
+        i = 8
+        while i >= 2:
+            acc = acc * zh + loadf64(LMF_LOGC + 8 * i)
+            i -= 1
+        t = acc * zh * zh * zh
+        ef = i64_to_f64(e)
+        a1 = ef * 0.6931471805582987   # lm_l_hi
+        s = a1 + lch
+        bb = s - a1
+        se = (a1 - (s - bb)) + (lch - bb)
+        s2 = s + zh
+        bb = s2 - s
+        se2 = (s - (s2 - bb)) + (zh - bb)
+        s3 = s2 + qh
+        bb = s3 - s2
+        se3 = (s2 - (s3 - bb)) + (qh - bb)
+        lo = (((((se + se2) + se3) + lcl) + ef * 1.6465949582897082e-12) + (zl + ql)) + t   # lm_l_lo
+        hi = s3 + lo
+        lo = lo - (hi - s3)
+    if mode == 0:
+        return lm_ziv(hi, lo, f64_abs(hi) * 2.168404344971009e-19)   # 2^-62
+    if mode != 3:
+        ih = 1.4426950408889634   # lm_inv_ln2_hi
+        il = 2.0355273740931033e-17   # lm_inv_ln2_lo
+        if mode == 2:
+            ih = 0.4342944819032518   # lm_inv_ln10_hi
+            il = 1.098319650216765e-17   # lm_inv_ln10_lo
+        ph = hi * ih
+        pe = lm_pe(hi, ih, ph)
+        lo2 = (pe + hi * il) + lo * ih
+        h2 = ph + lo2
+        l2 = lo2 - (h2 - ph)
+        return lm_ziv(h2, l2, f64_abs(h2) * 2.168404344971009e-19)   # 2^-62
+    if f64_abs(y) > 8.452712498170644e+270:   # 2^900
+        return LM_SENT
+    th = hi * y
+    tl = lm_pe(hi, y, th) + lo * y
+    t1 = th + tl
+    tl = tl - (t1 - th)
+    return lm_exp_dd(t1, tl, f64_abs(t1) * 2.168404344971009e-19)   # 2^-62
+
+# sin, cos or tan (mode 0, 1, 2) of x, |x| <= 1e5, as bits. x = n pi/2 + r, |r| <= pi/4, from the four
+# 33-bit pieces of pi/2 (error about 2^-105, so |r| >= 2^-30 whenever n != 0). r = a + b with a = i/128
+# from the table, |b| <= 2^-8: sin(a + b) = S cos b + C sin b, cos(a + b) = C cos b - S sin b, all in
+# plain doubles except the leading product, which is exact (two-prod).
+def lm_trig_fast(x: f64, mode: i64) -> i64:
+    if f64_abs(x) > 100000.0:
+        return LM_SENT
+    nf = f64_round_even(x * 0.6366197723675814)   # lm_two_over_pi
+    q = f64_to_i64(nf) & 3
+    rh = x
+    rl = 0.0
+    if nf != 0.0:
+        t0 = x - nf * 1.5707963267341256   # lm_pio2_0
+        a = nf * 6.077100506303966e-11   # lm_pio2_1
+        s = t0 - a
+        bb = s - t0
+        se = (t0 - (s - bb)) + ((0.0 - a) - bb)
+        a = nf * 2.0222662487111665e-21   # lm_pio2_2
+        s2 = s - a
+        bb = s2 - s
+        se = se + ((s - (s2 - bb)) + ((0.0 - a) - bb))
+        a = nf * 8.478427660348229e-32   # lm_pio2_3
+        s3 = s2 - a
+        bb = s3 - s2
+        se = se + ((s2 - (s3 - bb)) + ((0.0 - a) - bb))
+        a = nf * 2.0670321098263988e-43   # lm_pio2_tail
+        rh = s3 - a
+        bb = rh - s3
+        se = se + ((s3 - (rh - bb)) + ((0.0 - a) - bb))
+        r1 = rh + se
+        rl = se - (r1 - rh)
+        rh = r1
+        if f64_abs(rh) < 9.313225746154785e-10:   # 2^-30
+            return LM_SENT
+    rneg = False
+    if rh < 0.0:
+        rneg = True
+        rh = 0.0 - rh
+        rl = 0.0 - rl
+    idx = f64_to_i64(rh * 128.0 + 0.5)
+    if idx > 101:
+        return LM_SENT
+    bh = rh - i64_to_f64(idx) * 0.0078125
+    bl = rl
+    row = LM_SINCOS + 32 * idx
+    sh = loadf64(row)
+    sl = loadf64(row + 8)
+    ch = loadf64(row + 16)
+    cl = loadf64(row + 24)
+    b2 = bh * bh
+    b2e = lm_pe(bh, bh, b2) + 2.0 * bh * bl
+    cbh = 0.0 - 0.5 * b2
+    cbe = (0.0 - 0.5 * b2e) + b2 * b2 * (loadf64(LMF_COSC + 16) + b2 * (loadf64(LMF_COSC + 24) + b2 * loadf64(LMF_COSC + 32)))
+    sb3 = bh * b2 * (loadf64(LMF_SINC + 8) + b2 * (loadf64(LMF_SINC + 16) + b2 * loadf64(LMF_SINC + 24)))
+    odd = (q & 1) == 1
+    need_s = mode == 2 or (mode == 0 and not odd) or (mode == 1 and odd)
+    need_c = mode == 2 or (mode == 0 and odd) or (mode == 1 and not odd)
+    rsh = 0.0
+    rsl = 0.0
+    rch = 0.0
+    rcl = 0.0
+    if need_s:
+        ph = ch * bh
+        pe = lm_pe(ch, bh, ph)
+        h0 = sh + ph
+        bb = h0 - sh
+        e0 = (sh - (h0 - bb)) + (ph - bb)
+        rest = ((((sl + sh * cbh) + (sh * cbe + sl * cbh)) + pe) + (ch * bl + cl * bh)) + ch * sb3
+        rsl = e0 + rest
+        rsh = h0 + rsl
+        rsl = rsl - (rsh - h0)
+    if need_c:
+        ph = sh * bh
+        pe = lm_pe(sh, bh, ph)
+        h0 = ch - ph
+        bb = h0 - ch
+        e0 = (ch - (h0 - bb)) + ((0.0 - ph) - bb)
+        rest = (((cl + ch * cbh) + (ch * cbe + cl * cbh)) - pe) - ((sh * bl + sl * bh) + sh * sb3)
+        rcl = e0 + rest
+        rch = h0 + rcl
+        rcl = rcl - (rch - h0)
+    hi = rsh
+    lo = rsl
+    neg = False
+    rel = 2.168404344971009e-19   # 2^-62
+    if mode == 0:
+        if not odd:
+            neg = rneg != (q == 2)
+        else:
+            hi = rch
+            lo = rcl
+            neg = q == 3
+    elif mode == 1:
+        if not odd:
+            hi = rch
+            lo = rcl
+            neg = q == 2
+        else:
+            if q == 1:
+                neg = not rneg
+            else:
+                neg = rneg
+    else:
+        nh = rsh
+        nl = rsl
+        dh = rch
+        dl = rcl
+        if odd:
+            nh = rch
+            nl = rcl
+            dh = rsh
+            dl = rsl
+        q1 = nh / dh
+        p = q1 * dh
+        pe = lm_pe(q1, dh, p)
+        rem = ((nh - p) - pe) + (nl - q1 * dl)
+        q2 = rem / dh
+        hi = q1 + q2
+        lo = q2 - (hi - q1)
+        if odd:
+            neg = not rneg
+        else:
+            neg = rneg
+        rel = 4.336808689942018e-19   # 2^-61
+    res = lm_ziv(hi, lo, f64_abs(hi) * rel)
+    if res == LM_SENT:
+        return res
+    if neg:
+        return res ^ 0x8000000000000000
+    return res
+
+# atan(num / den) for the double-doubles num = (nh, nl) >= 0 and den = (dh, dl) > 0, as bits, in [0, pi/2],
+# or pi - that when `mode` is 1. The ratio t is formed in double-double (inverted when above 1:
+# atan t = pi/2 - atan(1/t)), then atan t = atan(a) + atan((t - a) / (1 + t a)) with a = i/64 from the
+# table and the quotient below 2^-7, which a short series handles.
+def lm_atan_fast(nh: f64, nl: f64, dh: f64, dl: f64, mode: i64) -> i64:
+    lim = 3.273390607896142e+150   # 2^500
+    if nh < 3.054936363499605e-151 or dh < 3.054936363499605e-151 or nh > lim or dh > lim:   # 2^-500, 2^-500
+        return LM_SENT
+    swap = nh > dh
+    if swap:
+        t = nh
+        nh = dh
+        dh = t
+        t = nl
+        nl = dl
+        dl = t
+    th = nh / dh
+    if th < 8.673617379884035e-19:   # 2^-60
+        return LM_SENT
+    p = th * dh
+    pe = lm_pe(th, dh, p)
+    tl = (((nh - p) - pe) + (nl - th * dl)) / dh
+    t1 = th + tl
+    tl = tl - (t1 - th)
+    th = t1
+    idx = f64_to_i64(th * 64.0 + 0.5)
+    if idx > 64:
+        return LM_SENT
+    a = i64_to_f64(idx) * 0.015625
+    un = th - a
+    ph = th * a
+    dd1 = 1.0 + ph
+    dde = ph - (dd1 - 1.0)
+    ddl = (dde + lm_pe(th, a, ph)) + tl * a
+    u1 = un / dd1
+    pu = u1 * dd1
+    peu = lm_pe(u1, dd1, pu)
+    u2 = (((un - pu) - peu) + (tl - u1 * ddl)) / dd1
+    uu = u1 * u1
+    w = u1 * uu * (loadf64(LMF_ATANC + 8) + uu * (loadf64(LMF_ATANC + 16) + uu * (loadf64(LMF_ATANC + 24) + uu * (loadf64(LMF_ATANC + 32) + uu * loadf64(LMF_ATANC + 40)))))
+    row = LM_ATANT + 16 * idx
+    ah = loadf64(row)
+    s = ah + u1
+    bb = s - ah
+    se = (ah - (s - bb)) + (u1 - bb)
+    lo = ((se + loadf64(row + 8)) + u2) + w
+    hi = s + lo
+    lo = lo - (hi - s)
+    if swap:
+        c = 1.5707963267948966   # lm_pio2_hi
+        s = c - hi
+        bb = s - c
+        se = (c - (s - bb)) + ((0.0 - hi) - bb)
+        lo = se + (6.123233995736766e-17 - lo)   # lm_pio2_lo
+        hi = s + lo
+        lo = lo - (hi - s)
+    if mode == 1:
+        c = 3.141592653589793   # lm_pi_hi
+        s = c - hi
+        bb = s - c
+        se = (c - (s - bb)) + ((0.0 - hi) - bb)
+        lo = se + (1.2246467991473532e-16 - lo)   # lm_pi_lo
+        hi = s + lo
+        lo = lo - (hi - s)
+    return lm_ziv(hi, lo, hi * 2.168404344971009e-19)   # 2^-62
+
+# asin |x| (mode 0), acos |x| (1) or pi - acos |x| (2) for 0 < ax < 1, as bits: the angle whose sine is ax
+# has cosine c = sqrt((1 - ax)(1 + ax)), computed in double-double, and tangent ax / c.
+def lm_asin_fast(ax: f64, mode: i64) -> i64:
+    if ax >= 1.0 or ax < 8.673617379884035e-19:   # 2^-60
+        return LM_SENT
+    s1 = 1.0 - ax
+    bb = s1 - 1.0
+    e1 = (1.0 - (s1 - bb)) + ((0.0 - ax) - bb)
+    s2 = 1.0 + ax
+    bb = s2 - 1.0
+    e2 = (1.0 - (s2 - bb)) + (ax - bb)
+    c2 = s1 * s2
+    c2e = lm_pe(s1, s2, c2) + (s1 * e2 + e1 * s2)
+    if c2 <= 0.0:
+        return LM_SENT
+    ch = f64_sqrt(c2)
+    p = ch * ch
+    cl = (((c2 - p) - lm_pe(ch, ch, p)) + c2e) / (2.0 * ch)
+    h = ch + cl
+    cl = cl - (h - ch)
+    ch = h
+    if mode == 0:
+        return lm_atan_fast(ax, 0.0, ch, cl, 0)
+    if mode == 1:
+        return lm_atan_fast(ch, cl, ax, 0.0, 0)
+    return lm_atan_fast(ch, cl, ax, 0.0, 1)
+
 # ---- exp ---------------------------------------------------------------------------------------------
 
 # e^x = out * 2^k for the double-double at x (|x| below about 750): out gets e^r, r = x - k ln 2
@@ -231,6 +621,9 @@ def rt_exp(a: i64) -> i64:
         return 0
     if f64_abs(x) < lm_pow2(-54):
         return f64_bits(1.0 + x)
+    fb = lm_exp_dd(x, 0.0, 0.0)
+    if fb != LM_SENT:
+        return fb
     w = rt_alloc(96)
     dd_set(w + 64, x, 0.0)
     k = lm_exp_core(w, w + 64, w + 16)
@@ -266,33 +659,30 @@ def lm_log_core(out: ptr, x: f64, w: ptr):
     dd_mulf(w + 16, w + 16, i64_to_f64(e))
     dd_add(out, w, w + 16)
 
-# the special values of the logarithms; returns 1 when `a` was one (the result is in *res)
-def lm_log_special(a: i64, res: ptr) -> bool:
+# the special values of the logarithms: the result as bits, or the sentinel when `a` is an ordinary number
+def lm_log_special(a: i64) -> i64:
     x = f64_from_bits(a)
     if x != x:
-        store64(res, lm_quiet(a))
-        return True
+        return lm_quiet(a)
     if x < 0.0:
-        store64(res, lm_nan())
-        return True
+        return lm_nan()
     if x == 0.0:
-        store64(res, -4503599627370496)                     # -inf
-        return True
+        return -4503599627370496                             # -inf
     if x == f64_from_bits(lm_inf_bits()):
-        store64(res, a)
-        return True
+        return a
     if x == 1.0:
-        store64(res, 0)
-        return True
-    return False
+        return 0
+    return LM_SENT
 
 @export("rt_log")
 def rt_log(a: i64) -> i64:
+    sp = lm_log_special(a)
+    if sp != LM_SENT:
+        return sp
+    fb = lm_log_fast(f64_from_bits(a), 0, 0.0)
+    if fb != LM_SENT:
+        return fb
     res = rt_alloc(160)
-    if lm_log_special(a, res):
-        r = load64(res)
-        rt_free(res)
-        return r
     lm_log_core(res + 8, f64_from_bits(a), res + 24)
     r = f64_bits(loadf64(res + 8))
     rt_free(res)
@@ -300,11 +690,16 @@ def rt_log(a: i64) -> i64:
 
 # log2 or log10: ln(x) times 1/ln 2 or 1/ln 10 in double-double
 def lm_log_base(a: i64, which: i64) -> i64:
+    sp = lm_log_special(a)
+    if sp != LM_SENT:
+        return sp
+    mode = 2
+    if which == 2:
+        mode = 1
+    fb = lm_log_fast(f64_from_bits(a), mode, 0.0)
+    if fb != LM_SENT:
+        return fb
     res = rt_alloc(160)
-    if lm_log_special(a, res):
-        r = load64(res)
-        rt_free(res)
-        return r
     lm_log_core(res + 8, f64_from_bits(a), res + 32)
     if which == 2:
         dd_set(res + 24, lm_inv_ln2_hi(), lm_inv_ln2_lo())
@@ -401,6 +796,11 @@ def rt_pow(a: i64, b: i64) -> i64:
             ex2 = 0 - ex2
         if f64_abs(y) * i64_to_f64(ex2 + 1) <= 800.0 and ax > lm_pow2(-1000):
             return lm_pow_int(ax, f64_to_i64(y), x < 0.0 and kind == 2)
+    fb = lm_log_fast(ax, 3, y)
+    if fb != LM_SENT:
+        if x < 0.0 and kind == 2:
+            return fb ^ 0x8000000000000000
+        return fb
     w = rt_alloc(256)
     lm_log_core(w, ax, w + 64)                                # ln|x|
     th = loadf64(w) * y                                       # y ln|x|: decide the huge cases first
@@ -512,6 +912,9 @@ def rt_sin(a: i64) -> i64:
         return lm_nan()
     if ax < lm_pow2(-26):                           # sin x rounds to x
         return a
+    fb = lm_trig_fast(x, 0)
+    if fb != LM_SENT:
+        return fb
     w = rt_alloc(96)
     q = lm_reduce(x, w, w + 16)
     if (q & 1) == 0:
@@ -534,6 +937,9 @@ def rt_cos(a: i64) -> i64:
         return lm_nan()
     if ax < lm_pow2(-27):                           # cos x rounds to 1
         return f64_bits(1.0)
+    fb = lm_trig_fast(x, 1)
+    if fb != LM_SENT:
+        return fb
     w = rt_alloc(96)
     q = lm_reduce(x, w, w + 16)
     if (q & 1) == 0:
@@ -556,6 +962,9 @@ def rt_tan(a: i64) -> i64:
         return lm_nan()
     if ax < lm_pow2(-27):                           # tan x rounds to x
         return a
+    fb = lm_trig_fast(x, 2)
+    if fb != LM_SENT:
+        return fb
     w = rt_alloc(160)
     q = lm_reduce(x, w, w + 16)
     lm_sin_k(w + 48, w, w + 16)
@@ -642,6 +1051,12 @@ def rt_atan(a: i64) -> i64:
     ax = f64_abs(x)
     if ax < lm_pow2(-26):                           # atan x rounds to x
         return a
+    if ax < lm_pow2(400):
+        fb = lm_atan_fast(ax, 0.0, 1.0, 0.0, 0)
+        if fb != LM_SENT:
+            if x < 0.0:
+                return fb ^ 0x8000000000000000
+            return fb
     w = rt_alloc(256)
     if ax == f64_from_bits(lm_inf_bits()):
         dd_set(w + 32, lm_pio2_hi(), lm_pio2_lo())
@@ -666,6 +1081,15 @@ def rt_atan2(ya: i64, xa: i64) -> i64:
     xneg = (u64(xa) >> 63) != 0                  # includes -0.0
     ay = f64_abs(y)
     ax = f64_abs(x)
+    if ay != 0.0 and ax != 0.0 and ay != inf and ax != inf:
+        mode = 0
+        if xneg:
+            mode = 1
+        fb = lm_atan_fast(ay, 0.0, ax, 0.0, mode)
+        if fb != LM_SENT:
+            if ysign:
+                return fb ^ 0x8000000000000000
+            return fb
     w = rt_alloc(256)
     dd_set(w + 32, lm_pio2_hi(), lm_pio2_lo())         # the angle, before the sign of y
     if ay == 0.0:
@@ -722,6 +1146,11 @@ def rt_asin(a: i64) -> i64:
         return lm_nan()
     if ax < lm_pow2(-26):                           # asin x rounds to x
         return a
+    fb = lm_asin_fast(ax, 0)
+    if fb != LM_SENT:
+        if x < 0.0:
+            return fb ^ 0x8000000000000000
+        return fb
     w = rt_alloc(256)
     lm_cosine_of_asin(w + 16, ax, w + 64)
     dd_set(w, ax, 0.0)
@@ -742,6 +1171,12 @@ def rt_acos(a: i64) -> i64:
         return lm_nan()
     if x == 1.0:
         return 0
+    mode = 1
+    if x < 0.0:
+        mode = 2
+    fb = lm_asin_fast(ax, mode)
+    if fb != LM_SENT:
+        return fb
     w = rt_alloc(256)
     lm_cosine_of_asin(w + 16, ax, w + 64)
     dd_set(w, ax, 0.0)

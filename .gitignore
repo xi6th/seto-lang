@@ -4,3 +4,4 @@
 /out/
 !/runtime/*.s
 /.claude/
+__pycache__/

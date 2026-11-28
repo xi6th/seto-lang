@@ -101,6 +101,108 @@ table("LM_COS", [dd(Fraction((-1) ** n, math.factorial(2 * n))) for n in range(1
 table("LM_ODD", [dd(Fraction(1, 2 * n + 1)) for n in range(32)], "1 / (2n+1) for n = 0..31 (atanh and atan series)")
 table("LM_ODDALT", [dd(Fraction((-1) ** n, 2 * n + 1)) for n in range(24)], "(-1)^n / (2n+1) for n = 0..23 (atan series)")
 
+# ---- tables of the fast paths (math.seto, "fast paths") ------------------------------------------------
+D = Decimal
+
+
+def d_sin_cos(x):
+    """sin and cos of a Decimal |x| < 1 by their Taylor series."""
+    x2 = x * x
+    s, c, ts, tc = x, D(1), x, D(1)
+    for k in range(1, 120):
+        tc = -tc * x2 / ((2 * k - 1) * (2 * k))
+        ts = -ts * x2 / ((2 * k) * (2 * k + 1))
+        c += tc
+        s += ts
+    return s, c
+
+
+def d_atan(x):
+    """atan of a Decimal 0 <= x <= 1: three halvings, then the series."""
+    k = 0
+    while k < 4:
+        x = x / (1 + (1 + x * x).sqrt())
+        k += 1
+    x2, t, tot = x * x, x, x
+    for n in range(1, 140):
+        t = -t * x2
+        tot += t / (2 * n + 1)
+    return tot * 16
+
+
+def pieces(v, widths):
+    """v (a Fraction) as pieces of the given bit widths (truncated), then the rest as a double."""
+    out = []
+    for w in widths:
+        e = math.floor(math.log2(v))
+        sc = Fraction(2) ** (w - 1 - e)
+        piece = Fraction(math.floor(v * sc)) / sc
+        out.append(float(piece))
+        v -= piece
+    out.append(float(v))
+    return out
+
+
+# exp: x = (128 k + j) ln2/128 + r. m * piece is exact for |m| < 2^17 when a piece has 36 bits.
+ln2_128 = Fraction(LN2) / 128
+p1, p2, p3 = pieces(ln2_128, [36, 36])
+const_fn("lm_e_l1", p1, "ln2/128, piece 0 (36 bits)")
+const_fn("lm_e_l2", p2, "ln2/128, piece 1 (36 bits)")
+const_fn("lm_e_l3", p3, "ln2/128 minus the two pieces")
+const_fn("lm_e_inv", float(128 / LN2), "128 / ln 2")
+table("LM_EXP2", [dd(Decimal(j * LN2 / 128).exp()) for j in range(128)], "2^(j/128), j = 0..127")
+# ln 2 for the logarithm: a 36-bit high part (e * it is exact) and a double for the rest
+lh, ll = pieces(Fraction(LN2), [36])
+const_fn("lm_l_hi", lh, "ln 2, 36 bits")
+const_fn("lm_l_lo", ll, "ln 2 minus the 36 bits")
+# log: m in [0.707, 1.4143], i = int((m - 90/128) * 128), c_i = 1/mid rounded to 14 bits, and -ln(c_i)
+LOGN = 92
+logs = []
+for i in range(LOGN):
+    mid = Fraction(2 * 90 + 2 * i + 1, 256)
+    c = Fraction(round(Fraction(1) / mid * 2 ** 14), 2 ** 14)
+    logs.append((float(c), c))
+words = []
+for c64, c in logs:
+    hi, lo = dd(-(Decimal(c.numerator) / Decimal(c.denominator)).ln())
+    words += [c64, hi, lo]
+lines.append("# log: per index i of m: c_i, then -ln(c_i) as a double-double (3 doubles each)")
+lines.append("LM_LOGT: ptr = table64([")
+hexs = [f"0x{bits(w):016X}" for w in words]
+lines.append(",\n".join("    " + ", ".join(hexs[i:i + 3]) for i in range(0, len(hexs), 3)))
+lines.append("])")
+lines.append("")
+# coefficients as doubles: 1/n!, (-1)^n/(2n+1)!, (-1)^n/(2n)!, 1/(n+1) alternating, (-1)^n/(2n+1)
+def dtable(name, vals, comment):
+    hexs = [f"0x{bits(float(v)):016X}" for v in vals]
+    lines.append(f"# {comment}")
+    lines.append(f"{name}: ptr = table64([")
+    lines.append(",\n".join("    " + ", ".join(hexs[i:i + 4]) for i in range(0, len(hexs), 4)))
+    lines.append("])")
+    lines.append("")
+
+
+dtable("LMF_EXPC", [Fraction(1, math.factorial(n)) for n in range(24)], "1/n! as doubles")
+dtable("LMF_LOGC", [Fraction((-1) ** (n + 1), n) for n in range(1, 24)], "(-1)^(n+1)/n as doubles, n = 1..23 (log1p series)")
+# sin, cos at a = i/128, i = 0..101, each a double-double: S_hi S_lo C_hi C_lo
+words = []
+for i in range(102):
+    s, c = d_sin_cos(D(i) / 128)
+    for v in (s, c):
+        hi, lo = dd(v)
+        words += [hi, lo]
+lines.append("# sin and cos of i/128, i = 0..101: sin hi, sin lo, cos hi, cos lo")
+lines.append("LM_SINCOS: ptr = table64([")
+hexs = [f"0x{bits(w):016X}" for w in words]
+lines.append(",\n".join("    " + ", ".join(hexs[i:i + 4]) for i in range(0, len(hexs), 4)))
+lines.append("])")
+lines.append("")
+dtable("LMF_SINC", [Fraction((-1) ** n, math.factorial(2 * n + 1)) for n in range(12)], "(-1)^n/(2n+1)! as doubles")
+dtable("LMF_COSC", [Fraction((-1) ** n, math.factorial(2 * n)) for n in range(12)], "(-1)^n/(2n)! as doubles")
+# atan(i/64), i = 0..64
+table("LM_ATANT", [dd(d_atan(D(i) / 64)) for i in range(65)], "atan(i/64), i = 0..64")
+dtable("LMF_ATANC", [Fraction((-1) ** n, 2 * n + 1) for n in range(12)], "(-1)^n/(2n+1) as doubles")
+
 # 2/pi as a fixed-point bignum with 1280 fractional bits, in the bignum layout of bignum.seto:
 # word 0 = the number of 32-bit limbs, then the limbs, least significant first.
 t = int(Fraction(2) * Fraction(2) ** 1280 / Fraction(PI))

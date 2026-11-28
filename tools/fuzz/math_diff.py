@@ -26,6 +26,7 @@ import math_exact
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 SETOC = os.environ.get("SETOC", os.path.join(ROOT, "target", "debug", "setoc"))
+REF = os.environ.get("SETOC_REF")            # a setoc with the slow libm: the results must then match it bit for bit
 N = int(sys.argv[1]) if len(sys.argv) > 1 else 20000
 SEED = int(sys.argv[2]) if len(sys.argv) > 2 else 1
 ONLY = sys.argv[3:]
@@ -239,7 +240,7 @@ def main() -> i64:
 '''
 
 
-def build_driver(tmp):
+def build_driver(tmp, setoc=None, tag=""):
     externs, dispatch = [], []
     for k, name in enumerate(FUNCS):
         two = name in TWO
@@ -248,10 +249,10 @@ def build_driver(tmp):
         dispatch.append(f"        {'if' if k == 0 else 'elif'} fid == {k}:\n            r = {call}")
     # the stride depends on the arity, so the driver reads pairs for the last three ids only
     src = DRIVER % {"externs": "\n".join(externs), "width": "16 * n", "stride": "16", "second": "8", "dispatch": "\n".join(dispatch)}
-    path = os.path.join(tmp, "math_driver.seto")
+    path = os.path.join(tmp, "math_driver" + tag + ".seto")
     open(path, "w").write(src)
-    exe = os.path.join(tmp, "math_driver")
-    r = subprocess.run([SETOC, path, "--runtime", "--no-libc", "-o", exe], capture_output=True, text=True)
+    exe = os.path.join(tmp, "math_driver" + tag)
+    r = subprocess.run([setoc or SETOC, path, "--runtime", "--no-libc", "-o", exe], capture_output=True, text=True)
     if r.returncode != 0:
         sys.exit("cannot compile the driver:\n" + r.stdout + r.stderr)
     return exe
@@ -271,6 +272,10 @@ EXACT_N = int(os.environ.get("EXACT_N", "400"))
 math_exact_names = {"sqrt", "exp", "log", "log2", "log10", "pow", "sin", "cos", "tan", "atan", "asin", "acos", "atan2", "hypot"}
 
 
+def lm_nan(b):
+    return math.isnan(from_bits(b))
+
+
 def ulps(a_bits, b_bits):
     """Distance in ulps between two bit patterns of finite doubles (a huge number if the signs differ)."""
     if (a_bits >> 63) != (b_bits >> 63) and from_bits(a_bits) != 0 and from_bits(b_bits) != 0:
@@ -281,6 +286,7 @@ def ulps(a_bits, b_bits):
 def main():
     tmp = tempfile.mkdtemp()
     exe = build_driver(tmp)
+    ref_exe = build_driver(tmp, REF, "_ref") if REF else None
     bad = False
     print(f"{'function':8} {'samples':>8} {'differ':>7} {'>1 ulp':>7} {'max ulp':>8}   (vs glibc; then both vs the correctly rounded value)")
     for name in FUNCS:
@@ -289,6 +295,16 @@ def main():
         samples = inputs_two(name) if name in TWO else inputs_one(name)
         got = run_fn(exe, name, samples)
         f = getattr(libm, name)
+        refdiff = 0
+        if ref_exe:
+            want_ref = run_fn(ref_exe, name, samples)
+            for g, w in zip(got, want_ref):
+                if g != w and not (lm_nan(g) and lm_nan(w)):
+                    refdiff += 1
+                    if refdiff <= 3:
+                        print(f"  REF MISMATCH {name}: got {from_bits(g)!r} slow path {from_bits(w)!r}")
+            if refdiff:
+                bad = True
         differ = over = 0
         worst = (0, None)
         for s, g in zip(samples, got):
@@ -336,6 +352,8 @@ def main():
                 top = max(top, u_ours)
             if n_ex:
                 extra = f"   vs exact ({n_ex}): ours wrong {ours} (max {top} ulp), glibc wrong {theirs}"
+        if ref_exe:
+            extra += f"   vs the slow libm: {refdiff} differ"
         print(f"{name:8} {len(samples):8} {differ:7} {over:7} {worst[0]:8}{extra}")
     return 1 if bad else 0
 
