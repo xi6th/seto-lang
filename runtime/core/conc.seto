@@ -1,0 +1,470 @@
+# Seto runtime: concurrency. Threads ("tasks"), channels and atomic counters, in Seto, on raw
+# system calls (clone, futex, mmap, nanosleep): no libc, no pthreads.
+#
+# Ownership story: a value is owned by exactly one thread. Moving a value into a task or sending it
+# through a channel transfers that ownership; nothing else is shared. The only shared things are the
+# cores below (channel, atomic), which are reference counted. The Seto classes Channel / Mutex /
+# Atomic (library/core/prelude.seto) hold one reference each; `.share()` takes another and their
+# __del__ releases it.
+#
+# Building blocks
+#
+#   futex mutex      one 32-bit word: 0 free, 1 locked, 2 locked with waiters (Drepper's "Futexes Are
+#                    Tricky", mutex #2). The uncontended case is one compare-and-swap; no system call.
+#   condition        a sequence word plus a count of waiters. cv_wait reads the sequence and counts
+#                    itself in while holding the mutex, unlocks, sleeps on the futex while the
+#                    sequence is unchanged, and locks again. To signal, cv_note (mutex held) bumps
+#                    the sequence only if somebody is waiting, and cv_wake makes the system call after
+#                    the mutex is released, so a send or receive nobody is waiting for makes no system
+#                    call and a woken thread does not run into the mutex its waker still holds.
+#                    Spurious wake-ups are fine: every use is in a loop that re-checks its condition.
+#   thread           rt_clone (runtime/thread.s) with CLONE_CHILD_CLEARTID: the kernel zeroes the
+#                    task's tid word when the thread has exited and wakes a futex on it; join waits
+#                    on that word. Each task runs on its own 8 MiB mmap'd stack with a PROT_NONE guard
+#                    page at the bottom (the size of a pthread default); joined stacks go to a cache
+#                    of up to 32 so spawn-and-join loops do not mmap each time.
+#   thread local     each thread points GS at a 64-byte block (rt_tls_install); word 0 is the
+#                    "last word" a receive leaves for rt_chan_word.
+#
+# Everything that makes the runtime see more than one thread starts with rt_alloc_set_threaded() (the
+# allocator only locks from then on). Cores count as live objects (LIVE, see sys.seto), so
+# SETO_DEBUG_LEAKS reports exactly what it reported when this was C++.
+
+# ---- constants and state ---------------------------------------------------------------------------
+
+STACK_SIZE: u64 = 8388608          # 8 MiB per task
+GUARD_SIZE: u64 = 4096
+STACK_CACHE_MAX: u64 = 32
+THREAD_FLAGS: u64 = 0x250F00       # VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|CHILD_CLEARTID
+MMAP_STACK_FLAGS: u64 = 0x24022    # PRIVATE|ANONYMOUS|NORESERVE|STACK
+FUTEX_WAIT: u64 = 0                # shared: what the kernel's CLEARTID wake uses
+FUTEX_WAIT_PRIVATE: u64 = 128
+FUTEX_WAKE_PRIVATE: u64 = 129
+WAKE_ALL: u64 = 2147483647
+
+TASKS_MU: u64 = 0                  # guards everything below
+TASKS: ptr = 0                     # array of Task pointers; a handle is index + 1
+TASKS_LEN: u64 = 0
+TASKS_CAP: u64 = 0
+STACK_FREE: u64 = 0                # cache of joined stacks, linked through the word above the guard page
+STACK_FREE_N: u64 = 0
+MAIN_TLS: ptr = zeros(64)          # the main thread's thread-local block
+
+@extern("rt_clone")
+def clone(fn: ptr, arg: i64, stack_top: ptr, flags: i64, ctid: ptr) -> i64:
+    pass
+
+@extern("rt_tls_install")
+def tls_install(block: ptr):
+    pass
+
+@extern("rt_tls_load")
+def tls_load(offset: i64) -> i64:
+    pass
+
+@extern("rt_tls_store")
+def tls_store(offset: i64, v: i64):
+    pass
+
+# rt_drop is the language's own destructor (it lives with the objects).
+@extern("rt_drop")
+def drop_value(p: ptr):
+    pass
+
+def live_add(n: i64):
+    atomic_add(global_addr(LIVE), n)
+
+# ---- futex mutex and condition ---------------------------------------------------------------------
+
+def futex(addr: ptr, op: i64, val: i64) -> i64:
+    return syscall(202, addr, op, val, 0, 0, 0)
+
+# Lock. A contended lock spins briefly (100 pauses) before it sleeps: hand-offs between running threads
+# are then cheap, and measurements against the pthread version this replaced favoured it on every
+# scenario (ping-pong, producer/consumer, a contended Mutex, spawn-and-join).
+def mu_lock(m: ptr):
+    c = atomic_cmpxchg32(m, 0, 1)
+    if c == 0:
+        return
+    spins = 0
+    while spins < 100 and c != 0:
+        cpu_pause()
+        if atomic_load32(m) == 0:
+            c = atomic_cmpxchg32(m, 0, 1)
+        spins += 1
+    if c == 0:
+        return
+    if c != 2:
+        c = atomic_xchg32(m, 2)
+    while c != 0:
+        futex(m, FUTEX_WAIT_PRIVATE, 2)
+        c = atomic_xchg32(m, 2)
+
+def mu_unlock(m: ptr):
+    if atomic_add32(m, -1) != 1:          # it was 2: somebody sleeps on it
+        atomic_store32(m, 0)
+        futex(m, FUTEX_WAKE_PRIVATE, 1)
+
+# Wait on a condition: `seq` is its sequence word, `waiters` its waiter count; the mutex `m` is held
+# and held again on return.
+def cv_wait(seq: ptr, waiters: ptr, m: ptr):
+    store64(waiters, load64(waiters) + 1)
+    s = atomic_load32(seq)
+    mu_unlock(m)
+    futex(seq, FUTEX_WAIT_PRIVATE, s)
+    mu_lock(m)
+    store64(waiters, load64(waiters) - 1)
+
+# Signalling a condition is two steps so that the woken thread does not wake up only to block on the
+# mutex we still hold: cv_note, with the mutex held, bumps the sequence if somebody waits (a waiter
+# that has not gone to sleep yet then sees the new sequence and does not sleep at all) and says
+# whether to wake; cv_wake does the system call after the mutex has been released.
+def cv_note(seq: ptr, waiters: ptr) -> i64:
+    if load64(waiters) != 0:
+        atomic_add32(seq, 1)
+        return 1
+    return 0
+
+def cv_wake(seq: ptr, n: i64):
+    futex(seq, FUTEX_WAKE_PRIVATE, n)
+
+# ---- thread-local storage --------------------------------------------------------------------------
+
+# Called by the process start-up (sys.seto) on the main thread, before anything else.
+@export("rt_tls_init_main")
+def rt_tls_init_main():
+    tls_install(MAIN_TLS)
+
+# ---- tasks -----------------------------------------------------------------------------------------
+#
+#   Task  +0 tid word (32 bits; 1 while the thread runs, zeroed by the kernel when it exits)
+#         +8 joined flag     +16 fn     +24 argument words (6)     +72 stack     +80 thread-local block
+
+def stack_get() -> ptr:
+    global STACK_FREE, STACK_FREE_N
+    s = STACK_FREE
+    if s != 0:
+        STACK_FREE = load64(s + GUARD_SIZE)
+        STACK_FREE_N = STACK_FREE_N - 1
+        return s
+    m = syscall(9, 0, STACK_SIZE, 3, MMAP_STACK_FLAGS, -1, 0)
+    if m < 0:
+        rt_fatal(lit("cannot start a thread") + 24)
+    syscall(10, m, GUARD_SIZE, 0)                    # mprotect(PROT_NONE): the guard page
+    return m
+
+def stack_put(s: ptr):
+    global STACK_FREE, STACK_FREE_N
+    if STACK_FREE_N >= STACK_CACHE_MAX:
+        syscall(11, s, STACK_SIZE)
+        return
+    store64(s + GUARD_SIZE, STACK_FREE)
+    STACK_FREE = s
+    STACK_FREE_N = STACK_FREE_N + 1
+
+# What every new thread runs first: set up its thread-local block, then call the function with the
+# arguments that were moved into the task. They are plain 64-bit words in the C calling convention,
+# like every Seto function's.
+def task_entry(t: ptr) -> i64:
+    tls_install(load64(t + 80))
+    call_ptr(load64(t + 16), load64(t + 24), load64(t + 32), load64(t + 40), load64(t + 48), load64(t + 56), load64(t + 64))
+    return 0
+
+# Start fn(args...) on a new thread. The arguments come straight off the machine stack, first
+# argument pushed first (so reversed in memory), and have been moved into the task. Returns the
+# handle (1, 2, 3, ...).
+@export("rt_spawn")
+def rt_spawn(fn: ptr, n: i64, rev: ptr) -> i64:
+    global TASKS, TASKS_LEN, TASKS_CAP
+    if n > 6:
+        rt_fatal(lit("a spawned function takes at most 6 arguments") + 24)
+    t = rt_calloc(1, 88)
+    tls = rt_calloc(1, 64)
+    store64(t + 16, fn)
+    i = 0
+    while i < n:
+        store64(t + 24 + i * 8, load64(rev + (n - 1 - i) * 8))
+        i += 1
+    store64(t + 80, tls)
+    store32(t, 1)
+    live_add(1)
+    rt_alloc_set_threaded()                          # from now on the allocator locks
+    mu_lock(global_addr(TASKS_MU))
+    if TASKS_LEN == TASKS_CAP:
+        cap = TASKS_CAP * 2
+        if cap == 0:
+            cap = 16
+        TASKS = rt_realloc(TASKS, cap * 8)
+        TASKS_CAP = cap
+    store64(TASKS + TASKS_LEN * 8, t)
+    TASKS_LEN = TASKS_LEN + 1
+    h = TASKS_LEN
+    stack = stack_get()
+    store64(t + 72, stack)
+    r = clone(addr_of(task_entry), t, stack + STACK_SIZE, THREAD_FLAGS, t)
+    mu_unlock(global_addr(TASKS_MU))
+    if r < 0:
+        rt_fatal(lit("cannot start a thread") + 24)
+    return h
+
+# Wait for the thread to exit (the kernel zeroes the tid word and wakes us), then give back its stack
+# and its thread-local block.
+def wait_task(t: ptr):
+    v = atomic_load32(t)
+    while v != 0:
+        futex(t, FUTEX_WAIT, v)
+        v = atomic_load32(t)
+    mu_lock(global_addr(TASKS_MU))
+    stack_put(load64(t + 72))
+    mu_unlock(global_addr(TASKS_MU))
+    store64(t + 72, 0)
+    rt_free(load64(t + 80))
+    store64(t + 80, 0)
+
+@export("rt_task_join")
+def rt_task_join(h: i64):
+    mu_lock(global_addr(TASKS_MU))
+    if h < 1 or h > TASKS_LEN:
+        mu_unlock(global_addr(TASKS_MU))
+        return
+    t = load64(TASKS + (h - 1) * 8)
+    mu_unlock(global_addr(TASKS_MU))
+    if atomic_xchg(t + 8, 1) != 0:                   # somebody joined it already
+        return
+    wait_task(t)
+
+# Called when main finishes: wait for every task that was not joined, then free them. (Tasks may
+# start more tasks, so keep going until none is left.)
+@export("rt_wait_all")
+def rt_wait_all():
+    global TASKS, TASKS_LEN, TASKS_CAP, STACK_FREE, STACK_FREE_N
+    i = 0
+    while True:
+        mu_lock(global_addr(TASKS_MU))
+        if i >= TASKS_LEN:
+            mu_unlock(global_addr(TASKS_MU))
+            break
+        t = load64(TASKS + i * 8)
+        mu_unlock(global_addr(TASKS_MU))
+        i += 1
+        if atomic_xchg(t + 8, 1) == 0:
+            wait_task(t)
+    mu_lock(global_addr(TASKS_MU))
+    i = 0
+    while i < TASKS_LEN:
+        rt_free(load64(TASKS + i * 8))
+        live_add(-1)
+        i += 1
+    TASKS_LEN = 0
+    if TASKS != 0:
+        rt_free(TASKS)
+        TASKS = 0
+        TASKS_CAP = 0
+    while STACK_FREE != 0:
+        s = STACK_FREE
+        STACK_FREE = load64(s + GUARD_SIZE)
+        syscall(11, s, STACK_SIZE)
+    STACK_FREE_N = 0
+    mu_unlock(global_addr(TASKS_MU))
+
+# ---- channels --------------------------------------------------------------------------------------
+#
+#   Chan  +0 mutex          +8 not_empty seq    +16 not_full seq
+#         +24 not_empty waiters   +32 not_full waiters
+#         +40 capacity (0 = unbounded)   +48 closed   +56 heap (the words are owned heap pointers)
+#         +64 references    +72 head   +80 count   +88 ring size (a power of two)   +96 ring (words)
+#
+# The queue is a ring that doubles when it is full, whatever the capacity: a bounded channel only
+# limits how many words may wait.
+
+def chan_push(c: ptr, w: i64):
+    n = load64(c + 80)
+    size = load64(c + 88)
+    if n == size:
+        ring = load64(c + 96)
+        head = load64(c + 72)
+        bigger = rt_alloc(size * 16)
+        i = 0
+        while i < n:
+            store64(bigger + i * 8, load64(ring + ((head + i) & (size - 1)) * 8))
+            i += 1
+        rt_free(ring)
+        store64(c + 96, bigger)
+        store64(c + 72, 0)
+        size = size * 2
+        store64(c + 88, size)
+    store64(load64(c + 96) + ((load64(c + 72) + n) & (size - 1)) * 8, w)
+    store64(c + 80, n + 1)
+
+# Remove the oldest word; the thread's "last word" gets it.
+def chan_pop(c: ptr):
+    head = load64(c + 72)
+    size = load64(c + 88)
+    tls_store(0, load64(load64(c + 96) + head * 8))
+    store64(c + 72, (head + 1) & (size - 1))
+    store64(c + 80, load64(c + 80) - 1)
+
+def chan_free(c: ptr):
+    ring = load64(c + 96)
+    if load64(c + 56) != 0:
+        n = load64(c + 80)
+        head = load64(c + 72)
+        mask = load64(c + 88) - 1
+        i = 0
+        while i < n:
+            drop_value(load64(ring + ((head + i) & mask) * 8))
+            i += 1
+    rt_free(ring)
+    rt_free(c)
+    live_add(-1)
+
+# A new channel, or (handle != 0) one more reference to an existing channel.
+@export("rt_chan_open")
+def rt_chan_open(cap: i64, heap: i64, handle: i64) -> i64:
+    if handle != 0:
+        atomic_add(handle + 64, 1)
+        return handle
+    c = rt_calloc(1, 104)
+    store64(c + 40, cap)
+    if heap != 0:
+        store64(c + 56, 1)
+    store64(c + 64, 1)
+    store64(c + 88, 8)
+    store64(c + 96, rt_alloc(64))
+    live_add(1)
+    return c
+
+@export("rt_chan_release")
+def rt_chan_release(h: i64):
+    if atomic_add(h + 64, -1) == 1:
+        chan_free(h)
+
+# Send a word (it moves into the channel). Blocks while a bounded channel is full. Returns 0 (and
+# drops the value) if the channel is closed.
+@export("rt_chan_send")
+def rt_chan_send(h: i64, w: i64) -> i64:
+    mu_lock(h)
+    while load64(h + 40) > 0 and load64(h + 80) >= load64(h + 40) and load64(h + 48) == 0:
+        cv_wait(h + 16, h + 32, h)
+    if load64(h + 48) != 0:
+        mu_unlock(h)
+        if load64(h + 56) != 0:
+            drop_value(w)
+        return 0
+    chan_push(h, w)
+    wake = cv_note(h + 8, h + 24)
+    mu_unlock(h)
+    if wake != 0:
+        cv_wake(h + 8, 1)
+    return 1
+
+# Receive into the thread's "last word". Blocks while the channel is empty and open. Returns 0 when
+# the channel is closed and drained.
+@export("rt_chan_recv")
+def rt_chan_recv(h: i64) -> i64:
+    mu_lock(h)
+    while load64(h + 80) == 0 and load64(h + 48) == 0:
+        cv_wait(h + 8, h + 24, h)
+    if load64(h + 80) == 0:
+        mu_unlock(h)
+        return 0
+    chan_pop(h)
+    wake = cv_note(h + 16, h + 32)
+    mu_unlock(h)
+    if wake != 0:
+        cv_wake(h + 16, 1)
+    return 1
+
+@export("rt_chan_try_recv")
+def rt_chan_try_recv(h: i64) -> i64:
+    mu_lock(h)
+    if load64(h + 80) == 0:
+        mu_unlock(h)
+        return 0
+    chan_pop(h)
+    wake = cv_note(h + 16, h + 32)
+    mu_unlock(h)
+    if wake != 0:
+        cv_wake(h + 16, 1)
+    return 1
+
+@export("rt_chan_word")
+def rt_chan_word() -> i64:
+    return tls_load(0)
+
+@export("rt_chan_len")
+def rt_chan_len(h: i64) -> i64:
+    mu_lock(h)
+    n = load64(h + 80)
+    mu_unlock(h)
+    return n
+
+@export("rt_chan_close")
+def rt_chan_close(h: i64):
+    mu_lock(h)
+    store64(h + 48, 1)
+    wake_ne = cv_note(h + 8, h + 24)
+    wake_nf = cv_note(h + 16, h + 32)
+    mu_unlock(h)
+    if wake_ne != 0:
+        cv_wake(h + 8, WAKE_ALL)
+    if wake_nf != 0:
+        cv_wake(h + 16, WAKE_ALL)
+
+@export("rt_chan_closed")
+def rt_chan_closed(h: i64) -> i64:
+    mu_lock(h)
+    c = load64(h + 48)
+    mu_unlock(h)
+    return c
+
+# ---- atomic counters -------------------------------------------------------------------------------
+#
+#   Atomic  +0 value   +8 references
+
+@export("rt_atomic_open")
+def rt_atomic_open(init: i64, handle: i64) -> i64:
+    if handle != 0:
+        atomic_add(handle + 8, 1)
+        return handle
+    a = rt_alloc(16)
+    store64(a, init)
+    store64(a + 8, 1)
+    live_add(1)
+    return a
+
+@export("rt_atomic_release")
+def rt_atomic_release(h: i64):
+    if atomic_add(h + 8, -1) == 1:
+        rt_free(h)
+        live_add(-1)
+
+# Adds n and returns the new value.
+@export("rt_atomic_add")
+def rt_atomic_add(h: i64, n: i64) -> i64:
+    return atomic_add(h, n) + n
+
+@export("rt_atomic_get")
+def rt_atomic_get(h: i64) -> i64:
+    return atomic_load(h)
+
+# ---- time and the leak count ------------------------------------------------------------------------
+
+# Sleep for ms milliseconds (nanosleep; a signal that interrupts it resumes the remainder).
+@export("rt_sleep_ms")
+def rt_sleep_ms(ms: i64):
+    if ms <= 0:
+        return
+    ts = rt_alloc(16)
+    store64(ts, ms // 1000)
+    store64(ts + 8, (ms % 1000) * 1000000)
+    r = syscall(35, ts, ts)
+    while r == -4:
+        r = syscall(35, ts, ts)
+    rt_free(ts)
+
+# Cores are counted in LIVE directly. The C++ that is left still registers this as the leak hook
+# (rt.cpp's LeakInit), so it stays, contributing nothing.
+@export("rt_conc_live")
+def rt_conc_live() -> i64:
+    return 0

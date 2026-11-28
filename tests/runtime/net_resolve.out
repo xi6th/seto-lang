@@ -1,0 +1,32 @@
+web.test -> 127.0.0.1
+alias.test -> 127.0.0.1
+chain.test -> 127.0.0.1
+cnameonly.test -> 127.0.0.1
+both.test -> 127.0.0.2 0000:0000:0000:0000:0000:0000:0000:0001
+two.test -> 127.0.0.3 127.0.0.1
+v6.test -> 0000:0000:0000:0000:0000:0000:0000:0001
+nope.test -> (none)
+empty.test -> (none)
+svc -> 127.0.0.1
+a.b -> 127.0.0.1
+seto-a.test -> 127.0.0.1
+seto-dual.test -> 127.0.0.1 0000:0000:0000:0000:0000:0000:0000:0001
+SETO-A.TEST -> 127.0.0.1
+Mixed-Case.TEST -> 127.0.0.1
+seto-v6.test -> 0000:0000:0000:0000:0000:0000:0000:0001
+* -> 127.0.0.1 0000:0000:0000:0000:0000:0000:0000:0001
+127.1 -> 127.0.0.1
+trunc.test -> 127.0.0.1
+junk.test -> 127.0.0.1
+servfail.test -> 127.0.0.1
+web.test. -> 127.0.0.1
+nope.test. -> (none)
+a..b -> (none)
+ -> (none)
+seto-blackhole.test -> 0.0.0.0
+web.test.hosts-shadow -> 127.0.0.1
+1. -> 0.0.0.1
+fe80::1%lo -> fe80:0000:0000:0000:0000:0000:0000:0001%1
+slowaaaa.test -> 127.0.0.1
+svc.lab.test -> 127.0.0.1
+bad-line-without-names -> (none)

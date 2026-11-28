@@ -17,7 +17,7 @@ You need a Rust toolchain, `as` and `g++` (binutils and GCC), and Python 3 for t
 |---|---|---|
 | `compiler/` | the `setoc` compiler: front end, checks, x86-64 code generator, optimizer | Rust |
 | `library/` | the language's own library: prelude and standard library | Seto |
-| `runtime/` | what every program links with: allocator, process, strings (`core/*.seto`), `_start` and threads (`*.s`), and the C++ not yet ported | Seto, assembly, C++ |
+| `runtime/` | what every program links with: the runtime in `core/*.seto`, hand-written assembly (`*.s`), and `rt.cpp`, the start-up glue for a libc link | Seto, assembly, a little C++ |
 | `tools/seto/` | the package manager | Rust |
 | `tools/fuzz/` | test generators and fuzzers | Python |
 | `tests/` | `run-pass`, `compile-fail`, `run-fail`, `modules`, `pkg`, `runtime`, and the runner scripts | Seto and shell |

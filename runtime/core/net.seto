@@ -1,0 +1,1055 @@
+# Seto runtime: the network. tcp_open(host, port) on raw system calls, with a resolver of our own
+# (there is no libc, so no getaddrinfo).
+#
+# What a host name goes through, in the order glibc's getaddrinfo used:
+#   1. "*" means the loopback addresses; an address literal (IPv4 in any inet_aton form such as 127.1 or
+#      0x7f.1, IPv6 with an optional %zone) is used as it is;
+#   2. /etc/hosts (case-insensitive names, both address families);
+#   3. DNS: an A query, then an AAAA query, over UDP to the nameservers of /etc/resolv.conf (nameserver,
+#      search, domain, options ndots/timeout/attempts), each answer wait timing out after a second, one
+#      retry, TCP when an answer is truncated, CNAME chains followed, compression pointers decoded.
+# The AAAA query is only sent when no A address accepted the connection (an open port ends the search).
+#
+# Test hooks: SETO_RESOLV_CONF and SETO_HOSTS name other files than /etc/resolv.conf and /etc/hosts,
+# and when SETO_RESOLV_CONF is set a nameserver may carry a port ("127.0.0.1:5353", "[::1]:5353").
+#
+# All the state of one call lives in a block of CTX_SIZE bytes allocated for it, so tasks (threads) may
+# call tcp_open at the same time. The block is laid out by the O_* offsets below:
+#     count of addresses, then 32 entries {family: +0, address bytes: +8..+24, scope id: +24, port: +28}
+#     scratch: a timespec, a pollfd and socket option words, a sockaddr, the name being looked up, the
+#     target of a CNAME, the parsed resolv.conf, the query packet, the answer.
+
+O_COUNT: u64 = 0
+O_ADDRS: u64 = 64                # 32 entries of 32 bytes
+O_TS: u64 = 1088                 # timespec / random bytes (16)
+O_POLL: u64 = 1104               # pollfd (8), SO_ERROR (4), option length (4)
+O_SA: u64 = 1120                 # a sockaddr (32)
+O_NAME: u64 = 1152               # the name being looked up (512)
+O_CNAME: u64 = 1664              # the target of the last CNAME seen in an answer (256)
+O_CFG: u64 = 1920                # resolv.conf, parsed (CFG_SIZE)
+O_PKT: u64 = 2624                # the query: 2 bytes of TCP length, then the packet (600)
+O_RESP: u64 = 3232               # the answer (4096)
+CTX_SIZE: u64 = 7424
+MAX_ADDRS: u64 = 32
+RESP_SIZE: u64 = 4096
+
+# resolv.conf, parsed: +0 count of nameservers, +8 ndots, +16 timeout (ms), +24 attempts, +32 test mode
+# (a nameserver may carry a port), +40 bytes used in the search list, +64 nameserver entries (4 x 32),
+# +192 the search domains as consecutive NUL-terminated strings (512).
+C_NS: u64 = 0
+C_NDOTS: u64 = 8
+C_TIMEOUT: u64 = 16
+C_ATTEMPTS: u64 = 24
+C_TEST: u64 = 32
+C_SEARCH_LEN: u64 = 40
+C_SERVERS: u64 = 64
+C_SEARCH: u64 = 192
+CFG_SIZE: u64 = 704
+
+ENV_RESOLV: ptr = cstr("SETO_RESOLV_CONF")
+ENV_HOSTS: ptr = cstr("SETO_HOSTS")
+PATH_RESOLV: ptr = cstr("/etc/resolv.conf")
+PATH_HOSTS: ptr = cstr("/etc/hosts")
+PATH_NETCLASS: ptr = cstr("/sys/class/net/")
+PATH_IFINDEX: ptr = cstr("/ifindex")
+
+# ---- small helpers ------------------------------------------------------------------------------------
+
+# The value of a hexadecimal digit, or -1.
+def hexval(c: i64) -> i64:
+    if c >= 48 and c <= 57:
+        return c - 48
+    c = c | 32
+    if c >= 97 and c <= 102:
+        return c - 87
+    return -1
+
+def is_digit(c: i64) -> i64:
+    if c >= 48 and c <= 57:
+        return 1
+    return 0
+
+def lower(c: i64) -> i64:
+    if c >= 65 and c <= 90:
+        return c + 32
+    return c
+
+def be16(p: ptr) -> i64:
+    return (load8(p) << 8) | load8(p + 1)
+
+def put_be16(p: ptr, v: i64):
+    store8(p, (v >> 8) & 255)
+    store8(p + 1, v & 255)
+
+# Compare n bytes ignoring ASCII case: 1 when equal.
+def same_nocase(a: ptr, b: ptr, n: i64) -> i64:
+    i = 0
+    while i < n:
+        if lower(load8(a + i)) != lower(load8(b + i)):
+            return 0
+        i += 1
+    return 1
+
+# Milliseconds on the monotonic clock.
+def now_ms(ctx: ptr) -> i64:
+    syscall(228, 1, ctx + O_TS)
+    return load64(ctx + O_TS) * 1000 + load64(ctx + O_TS + 8) // 1000000
+
+# Read a whole file (at most 16 MiB) into a new NUL-terminated buffer; its length goes to *outlen. 0 if it
+# cannot be opened.
+def slurp(path: ptr, outlen: ptr) -> ptr:
+    fd = rt_open(path, 0, 0)
+    if fd < 0:
+        return 0
+    cap = 8192
+    buf = rt_alloc(cap + 1)
+    n = 0
+    while True:
+        if n == cap:
+            if cap >= 16777216:
+                break
+            cap = cap * 2
+            buf = rt_realloc(buf, cap + 1)
+        r = rt_read(fd, buf + n, cap - n)
+        if r <= 0:
+            break
+        n += r
+    rt_close(fd)
+    store8(buf + n, 0)
+    store64(outlen, n)
+    return buf
+
+# ---- addresses ----------------------------------------------------------------------------------------
+
+# Add an address to the call's list. family 2 reads 4 bytes from a, family 10 reads 16.
+def add_addr(ctx: ptr, family: i64, a: ptr, scope: i64):
+    n = load64(ctx + O_COUNT)
+    if n >= MAX_ADDRS:
+        return
+    e = ctx + O_ADDRS + n * 32
+    memset(e, 0, 32)
+    store64(e, family)
+    if family == 2:
+        memcpy(e + 8, a, 4)
+    else:
+        memcpy(e + 8, a, 16)
+        store32(e + 24, scope)
+    store64(ctx + O_COUNT, n + 1)
+
+# The sockaddr of an address entry with a port, at sa; returns its length (16 or 28).
+def build_sockaddr(e: ptr, port: i64, sa: ptr) -> i64:
+    memset(sa, 0, 32)
+    fam = load64(e)
+    store16(sa, fam)
+    put_be16(sa + 2, port)
+    if fam == 2:
+        memcpy(sa + 4, e + 8, 4)
+        return 16
+    memcpy(sa + 8, e + 8, 16)
+    store32(sa + 24, load32(e + 24))
+    return 28
+
+# ---- address literals ---------------------------------------------------------------------------------
+
+# An IPv4 address as inet_aton reads it, the whole string: one to four numbers separated by dots, each
+# in C notation (0x.. hex, 0.. octal, else decimal); all but the last at most 255, and the last fills the
+# rest of the four bytes. Writes the 4 bytes to out. 1 if it is one.
+def parse_v4(p: ptr, n: i64, out: ptr) -> i64:
+    i = 0
+    nparts = 0
+    val = 0
+    while True:
+        if i >= n:
+            return 0
+        c = load8(p + i)
+        if is_digit(c) == 0:
+            return 0
+        base = 10
+        val = 0
+        if c == 48:
+            base = 8
+            if i + 2 < n:
+                if (load8(p + i + 1) | 32) == 120 and hexval(load8(p + i + 2)) >= 0:
+                    base = 16
+                    i += 2
+        while i < n:
+            d = hexval(load8(p + i))
+            if d < 0 or d >= base:
+                break
+            val = val * base + d
+            if val > 4294967295:
+                return 0
+            i += 1
+        if i >= n:
+            break
+        if load8(p + i) != 46:
+            return 0
+        if nparts >= 3 or val > 255:
+            return 0
+        store8(out + nparts, val)
+        nparts += 1
+        i += 1
+    limit = 4294967295
+    if nparts == 1:
+        limit = 16777215
+    elif nparts == 2:
+        limit = 65535
+    elif nparts == 3:
+        limit = 255
+    if val > limit:
+        return 0
+    k = 3
+    while k >= nparts:
+        store8(out + k, val & 255)
+        val = val >> 8
+        k -= 1
+    return 1
+
+# Strict dotted decimal, as inet_pton reads it (the tail of ::ffff:1.2.3.4): exactly four numbers up to 255
+# without leading zeros.
+def parse_dotted(p: ptr, n: i64, out: ptr) -> i64:
+    i = 0
+    octets = 0
+    while True:
+        if i >= n:
+            return 0
+        c = load8(p + i)
+        if is_digit(c) == 0:
+            return 0
+        v = c - 48
+        digits = 1
+        i += 1
+        while i < n and is_digit(load8(p + i)) != 0:
+            if v == 0:
+                return 0
+            v = v * 10 + load8(p + i) - 48
+            if v > 255:
+                return 0
+            digits += 1
+            i += 1
+        store8(out + octets, v)
+        octets += 1
+        if i >= n:
+            break
+        if load8(p + i) != 46 or octets == 4:
+            return 0
+        i += 1
+    if octets != 4:
+        return 0
+    return 1
+
+# An IPv6 address as inet_pton reads it (no zone): groups of up to four hex digits, one "::", an optional
+# dotted IPv4 tail. Writes 16 bytes to out. 1 if it is one.
+def parse_v6(p: ptr, n: i64, out: ptr) -> i64:
+    memset(out, 0, 16)
+    i = 0
+    if n >= 1 and load8(p) == 58:
+        if n < 2 or load8(p + 1) != 58:
+            return 0
+        i = 1
+    tp = 0                                   # bytes written so far
+    colonp = -1                              # where "::" was, in bytes
+    saw = 0                                  # digits of the current group seen
+    val = 0
+    curtok = i
+    while i < n:
+        ch = load8(p + i)
+        i += 1
+        d = hexval(ch)
+        if d >= 0:
+            if saw == 4:
+                return 0
+            val = (val << 4) | d
+            saw += 1
+            continue
+        if ch == 58:
+            curtok = i
+            if saw == 0:
+                if colonp >= 0:
+                    return 0
+                colonp = tp
+                continue
+            if i >= n:
+                return 0
+            if tp + 2 > 16:
+                return 0
+            store8(out + tp, (val >> 8) & 255)
+            store8(out + tp + 1, val & 255)
+            tp += 2
+            saw = 0
+            val = 0
+            continue
+        if ch == 46 and tp + 4 <= 16:
+            if parse_dotted(p + curtok, n - curtok, out + tp) != 0:
+                tp += 4
+                saw = 0
+                i = n + 1                    # the tail was consumed
+                break
+        return 0
+    if saw != 0:
+        if tp + 2 > 16:
+            return 0
+        store8(out + tp, (val >> 8) & 255)
+        store8(out + tp + 1, val & 255)
+        tp += 2
+    if colonp >= 0:
+        # move the bytes after "::" to the end and zero the gap
+        tail = tp - colonp
+        if tp == 16:
+            return 0
+        k = 1
+        while k <= tail:
+            store8(out + 16 - k, load8(out + colonp + tail - k))
+            store8(out + colonp + tail - k, 0)
+            k += 1
+        tp = 16
+    if tp != 16:
+        return 0
+    return 1
+
+# The index of a network interface, from /sys/class/net/NAME/ifindex; 0 when there is none.
+def if_index(name: ptr, n: i64) -> i64:
+    if n <= 0 or n > 15:
+        return 0
+    if memchr(name, 47, n) != 0:
+        return 0                                 # a name with a slash is no interface
+    path = rt_alloc(64)
+    memcpy(path, PATH_NETCLASS, 15)
+    memcpy(path + 15, name, n)
+    memcpy(path + 15 + n, PATH_IFINDEX, 9)       # "/ifindex" and its NUL
+    outlen = rt_alloc(8)
+    buf = slurp(path, outlen)
+    rt_free(path)
+    v = 0
+    if buf != 0:
+        i = 0
+        while is_digit(load8(buf + i)) != 0:
+            v = v * 10 + load8(buf + i) - 48
+            i += 1
+        rt_free(buf)
+    rt_free(outlen)
+    return v
+
+# An IPv6 address literal with an optional %zone, as getaddrinfo reads it. Fills out (16 bytes) and
+# *scope; 1 if it is one. A zone is an interface name (for link-local addresses) or a number.
+def parse_v6_zone(p: ptr, n: i64, out: ptr, scope: ptr) -> i64:
+    store32(scope, 0)
+    z = memchr(p, 37, n)
+    if z == 0:
+        return parse_v6(p, n, out)
+    alen = z - p
+    if parse_v6(p, alen, out) == 0:
+        return 0
+    zn = n - alen - 1
+    if zn <= 0:
+        return 0
+    zp = z + 1
+    b0 = load8(out)
+    b1 = load8(out + 1)
+    linklocal = 0
+    if b0 == 254 and (b1 & 192) == 128:
+        linklocal = 1
+    if b0 == 255 and ((b1 & 15) == 1 or (b1 & 15) == 2):
+        linklocal = 1
+    if linklocal != 0:
+        idx = if_index(zp, zn)
+        if idx != 0:
+            store32(scope, idx)
+            return 1
+    v = 0
+    j = 0
+    while j < zn:
+        c = load8(zp + j)
+        if is_digit(c) == 0:
+            return 0
+        v = v * 10 + c - 48
+        if v > 4294967295:
+            return 0
+        j += 1
+    store32(scope, v)
+    return 1
+
+# Is the string an address literal? On success the address is in the call's list, and 1 is returned.
+def literal_into(ctx: ptr, p: ptr, n: i64) -> i64:
+    a = ctx + O_SA                          # scratch for the 16 bytes
+    sc = ctx + O_SA + 16
+    if parse_v4(p, n, a) != 0:
+        add_addr(ctx, 2, a, 0)
+        return 1
+    if parse_v6_zone(p, n, a, sc) != 0:
+        add_addr(ctx, 10, a, load32(sc))
+        return 1
+    # "1." and "0x7f." are read as numbers too: the dot of a fully qualified name is dropped. That path
+    # is the old inet_addr, whose error value is 255.255.255.255, so that one address is refused.
+    if n > 1 and load8(p + n - 1) == 46:
+        if parse_v4(p, n - 1, a) != 0:
+            if load32(a) != 4294967295:
+                add_addr(ctx, 2, a, 0)
+                return 1
+    return 0
+
+# For tests: the address literal at host (NUL-terminated) as getaddrinfo reads it. Returns the family (2,
+# 10) and fills out with the 16 address bytes and the scope id at +16; 0 when it is no literal.
+@export("rt_net_literal")
+def rt_net_literal(host: ptr, out: ptr) -> i64:
+    ctx = rt_calloc(1, CTX_SIZE)
+    r = literal_into(ctx, host, rt_strlen(host))
+    fam = 0
+    if r != 0:
+        e = ctx + O_ADDRS
+        fam = load64(e)
+        memset(out, 0, 20)
+        if fam == 2:
+            memcpy(out, e + 8, 4)
+        else:
+            memcpy(out, e + 8, 16)
+            store32(out + 16, load32(e + 24))
+    rt_free(ctx)
+    return fam
+
+# ---- /etc/hosts -----------------------------------------------------------------------------------------
+
+# Add the addresses /etc/hosts gives to the name (n bytes at name), both families. Returns how many.
+def hosts_lookup(ctx: ptr, name: ptr, n: i64) -> i64:
+    path = rt_getenv(ENV_HOSTS)
+    if path == 0:
+        path = PATH_HOSTS
+    outlen = rt_alloc(8)
+    buf = slurp(path, outlen)
+    if buf == 0:
+        rt_free(outlen)
+        return 0
+    flen = load64(outlen)
+    rt_free(outlen)
+    before = load64(ctx + O_COUNT)
+    p = buf
+    end = buf + flen
+    while p < end:
+        # one line: [p, eol)
+        eol = memchr(p, 10, end - p)
+        if eol == 0:
+            eol = end
+        lend = eol
+        cmt = memchr(p, 35, eol - p)
+        if cmt != 0:
+            lend = cmt
+        # first token: the address
+        q = p
+        while q < lend and (load8(q) == 32 or load8(q) == 9 or load8(q) == 13):
+            q += 1
+        a0 = q
+        while q < lend and load8(q) != 32 and load8(q) != 9 and load8(q) != 13:
+            q += 1
+        a1 = q
+        found = 0
+        while q < lend and found == 0:
+            while q < lend and (load8(q) == 32 or load8(q) == 9 or load8(q) == 13):
+                q += 1
+            t0 = q
+            while q < lend and load8(q) != 32 and load8(q) != 9 and load8(q) != 13:
+                q += 1
+            if q > t0 and q - t0 == n and same_nocase(t0, name, n) != 0:
+                found = 1
+        if found != 0 and a1 > a0:
+            literal_into(ctx, a0, a1 - a0)
+        p = eol + 1
+    rt_free(buf)
+    return load64(ctx + O_COUNT) - before
+
+# ---- the socket calls ----------------------------------------------------------------------------------
+
+# poll(2) on the pollfd at ctx + O_POLL; -EINTR is retried. The number of ready descriptors, or -errno.
+def poll_wait(ctx: ptr, timeout_ms: i64) -> i64:
+    r = syscall(7, ctx + O_POLL, 1, timeout_ms)
+    while r == -4:
+        r = syscall(7, ctx + O_POLL, 1, timeout_ms)
+    return r
+
+def set_poll(ctx: ptr, fd: i64, events: i64):
+    store32(ctx + O_POLL, fd)
+    store16(ctx + O_POLL + 4, events)
+    store16(ctx + O_POLL + 6, 0)
+
+# Connect a non-blocking stream socket to the address with the port; wait at most timeout_ms.
+# Returns the socket on success (still non-blocking), or -1 (the socket is closed).
+def connect_to(ctx: ptr, e: ptr, port: i64, timeout_ms: i64) -> i64:
+    fam = load64(e)
+    fd = syscall(41, fam, 526337, 0)         # socket(AF_x, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)
+    if fd < 0:
+        return -1
+    n = build_sockaddr(e, port, ctx + O_SA)
+    rc = syscall(42, fd, ctx + O_SA, n)
+    if rc == 0:
+        return fd
+    if rc == -115:                           # EINPROGRESS
+        set_poll(ctx, fd, 4)                 # POLLOUT
+        if poll_wait(ctx, timeout_ms) == 1:
+            store32(ctx + O_POLL + 8, 0)
+            store32(ctx + O_POLL + 12, 4)
+            syscall(55, fd, 1, 4, ctx + O_POLL + 8, ctx + O_POLL + 12)    # getsockopt(SOL_SOCKET, SO_ERROR)
+            if load32(ctx + O_POLL + 8) == 0:
+                return fd
+    rt_close(fd)
+    return -1
+
+# Does the address accept a connection on the port? (one second to answer)
+def port_open(ctx: ptr, e: ptr, port: i64) -> i64:
+    fd = connect_to(ctx, e, port, 1000)
+    if fd < 0:
+        return 0
+    rt_close(fd)
+    return 1
+
+# Try the call's addresses in turn: 1 as soon as one accepts.
+def try_all(ctx: ptr, port: i64) -> i64:
+    n = load64(ctx + O_COUNT)
+    i = 0
+    while i < n:
+        if port_open(ctx, ctx + O_ADDRS + i * 32, port) != 0:
+            return 1
+        i += 1
+    return 0
+
+# ---- resolv.conf ----------------------------------------------------------------------------------------
+
+# Parse "a.b.c.d", "a.b.c.d:port", "[v6]:port" or a plain IPv6 address into a nameserver entry at e.
+def parse_nameserver(cfg: ptr, p: ptr, n: i64, e: ptr) -> i64:
+    port = 53
+    tmp = rt_alloc(32)
+    ok = 0
+    if load64(cfg + C_TEST) != 0:
+        # a port is only understood in test mode
+        if n > 0 and load8(p) == 91:
+            rb = memchr(p, 93, n)
+            if rb != 0 and rb + 1 < p + n and load8(rb + 1) == 58:
+                port = 0
+                j = rb + 2 - p
+                while j < n and is_digit(load8(p + j)) != 0:
+                    port = port * 10 + load8(p + j) - 48
+                    j += 1
+                if parse_v6(p + 1, rb - p - 1, tmp) != 0 and j == n:
+                    ok = 10
+        else:
+            colon = memchr(p, 58, n)
+            if colon != 0 and memchr(colon + 1, 58, n - (colon + 1 - p)) == 0:
+                port = 0
+                j = colon + 1 - p
+                while j < n and is_digit(load8(p + j)) != 0:
+                    port = port * 10 + load8(p + j) - 48
+                    j += 1
+                if parse_dotted(p, colon - p, tmp) != 0 and j == n:
+                    ok = 2
+    if ok == 0:
+        port = 53
+        if parse_dotted(p, n, tmp) != 0:
+            ok = 2
+        elif parse_v6(p, n, tmp) != 0:
+            ok = 10
+    if ok != 0:
+        memset(e, 0, 32)
+        store64(e, ok)
+        memcpy(e + 8, tmp, 16)
+        store32(e + 28, port)
+    rt_free(tmp)
+    if ok != 0:
+        return 1
+    return 0
+
+# The decimal number at p, up to n bytes; stops at the first other byte.
+def parse_uint(p: ptr, n: i64) -> i64:
+    v = 0
+    i = 0
+    while i < n and is_digit(load8(p + i)) != 0:
+        v = v * 10 + load8(p + i) - 48
+        if v > 100000000:
+            return 100000000
+        i += 1
+    return v
+
+# Read the resolver configuration into the call's block. Defaults: nameserver 127.0.0.1, ndots 1,
+# timeout 1 s, 2 attempts (one retry).
+def load_resolv(ctx: ptr):
+    cfg = ctx + O_CFG
+    memset(cfg, 0, 704)
+    store64(cfg + C_NDOTS, 1)
+    store64(cfg + C_TIMEOUT, 1000)
+    store64(cfg + C_ATTEMPTS, 2)
+    path = rt_getenv(ENV_RESOLV)
+    if path != 0:
+        store64(cfg + C_TEST, 1)
+    else:
+        path = PATH_RESOLV
+    outlen = rt_alloc(8)
+    buf = slurp(path, outlen)
+    if buf != 0:
+        flen = load64(outlen)
+        p = buf
+        end = buf + flen
+        while p < end:
+            eol = memchr(p, 10, end - p)
+            if eol == 0:
+                eol = end
+            q = p
+            while q < eol and (load8(q) == 32 or load8(q) == 9 or load8(q) == 13):
+                q += 1
+            if q < eol and load8(q) != 35 and load8(q) != 59:
+                k0 = q
+                while q < eol and load8(q) != 32 and load8(q) != 9 and load8(q) != 13:
+                    q += 1
+                k1 = q
+                kn = k1 - k0
+                # "search a b c" replaces any earlier list; "domain a" is the same with one entry
+                is_search = 0
+                if kn == 6:
+                    if memcmp(k0, lit("search") + 24, 6) == 0 or memcmp(k0, lit("domain") + 24, 6) == 0:
+                        is_search = 1
+                        store64(cfg + C_SEARCH_LEN, 0)
+                # the arguments: tokens up to the end of the line
+                while q < eol:
+                    while q < eol and (load8(q) == 32 or load8(q) == 9 or load8(q) == 13):
+                        q += 1
+                    a0 = q
+                    while q < eol and load8(q) != 32 and load8(q) != 9 and load8(q) != 13:
+                        q += 1
+                    an = q - a0
+                    if an == 0:
+                        break
+                    if kn == 10 and memcmp(k0, lit("nameserver") + 24, 10) == 0:
+                        ns = load64(cfg + C_NS)
+                        if ns < 3:
+                            if parse_nameserver(cfg, a0, an, cfg + C_SERVERS + ns * 32) != 0:
+                                store64(cfg + C_NS, ns + 1)
+                        break
+                    if is_search != 0:
+                        used = load64(cfg + C_SEARCH_LEN)
+                        if used + an + 1 <= 512 and an < 250:
+                            memcpy(cfg + C_SEARCH + used, a0, an)
+                            store8(cfg + C_SEARCH + used + an, 0)
+                            store64(cfg + C_SEARCH_LEN, used + an + 1)
+                        continue
+                    if kn == 7 and memcmp(k0, lit("options") + 24, 7) == 0:
+                        if an > 6 and memcmp(a0, lit("ndots:") + 24, 6) == 0:
+                            store64(cfg + C_NDOTS, parse_uint(a0 + 6, an - 6))
+                        if an > 8 and memcmp(a0, lit("timeout:") + 24, 8) == 0:
+                            t = parse_uint(a0 + 8, an - 8)
+                            if t < 1:
+                                t = 1
+                            if t > 30:
+                                t = 30
+                            store64(cfg + C_TIMEOUT, t * 1000)
+                        if an > 9 and memcmp(a0, lit("attempts:") + 24, 9) == 0:
+                            t = parse_uint(a0 + 9, an - 9)
+                            if t < 1:
+                                t = 1
+                            if t > 5:
+                                t = 5
+                            store64(cfg + C_ATTEMPTS, t)
+                        continue
+                    break
+            p = eol + 1
+        rt_free(buf)
+    rt_free(outlen)
+    if load64(cfg + C_NS) == 0:
+        e = cfg + C_SERVERS
+        store64(e, 2)
+        store8(e + 8, 127)
+        store8(e + 11, 1)
+        store32(e + 28, 53)
+        store64(cfg + C_NS, 1)
+
+# ---- DNS messages -------------------------------------------------------------------------------------
+
+# The wire form of a dotted name (NUL-terminated at name, at most 253 characters, no empty label, a
+# trailing dot allowed) at out; returns its length (with the final zero byte), or 0 if it is no name.
+def encode_name(name: ptr, out: ptr) -> i64:
+    i = 0
+    o = 0
+    while True:
+        j = i
+        c = load8(name + j)
+        while c != 0 and c != 46:
+            j += 1
+            c = load8(name + j)
+        ln = j - i
+        if ln == 0:
+            if i == 0:
+                return 0                     # an empty name
+            if c != 0:
+                return 0                     # an empty label: "a..b"
+            break                            # the dot at the end
+        if ln > 63:
+            return 0
+        if o + ln + 1 > 253:
+            return 0
+        store8(out + o, ln)
+        memcpy(out + o + 1, name + i, ln)
+        o += ln + 1
+        if c == 0:
+            break
+        i = j + 1
+    store8(out + o, 0)
+    return o + 1
+
+# Where the name at pos ends in the message (after its labels or its compression pointer), or -1.
+def skip_name(msg: ptr, n: i64, pos: i64) -> i64:
+    while pos < n:
+        b = load8(msg + pos)
+        if b == 0:
+            return pos + 1
+        if (b & 192) == 192:
+            if pos + 1 >= n:
+                return -1
+            return pos + 2
+        if (b & 192) != 0:
+            return -1
+        pos += b + 1
+    return -1
+
+# Decode the name at pos (following compression pointers) as a dotted string into out (cap bytes,
+# NUL-terminated, no trailing dot). 1 if it worked; on failure out holds the empty string.
+def read_name(msg: ptr, n: i64, pos: i64, out: ptr, cap: i64) -> i64:
+    if read_name_into(msg, n, pos, out, cap) == 0:
+        store8(out, 0)
+        return 0
+    return 1
+
+def read_name_into(msg: ptr, n: i64, pos: i64, out: ptr, cap: i64) -> i64:
+    o = 0
+    jumps = 0
+    while True:
+        if pos >= n:
+            return 0
+        b = load8(msg + pos)
+        if b == 0:
+            break
+        if (b & 192) == 192:
+            if pos + 1 >= n:
+                return 0
+            jumps += 1
+            if jumps > 32:
+                return 0
+            pos = ((b & 63) << 8) | load8(msg + pos + 1)
+            continue
+        if (b & 192) != 0:
+            return 0
+        if pos + 1 + b > n:
+            return 0
+        if o + b + 2 > cap:
+            return 0
+        if o > 0:
+            store8(out + o, 46)
+            o += 1
+        memcpy(out + o, msg + pos + 1, b)
+        o += b
+        pos += b + 1
+    store8(out + o, 0)
+    return 1
+
+# Read the answer section of a response for the record type qtype (1: A, 28: AAAA): add its addresses to
+# the call's list, remember the target of the last CNAME. Returns the response code (0 is fine, 3 means the
+# name does not exist), 1000 + (flags) is never used; -1 for a malformed message.
+def parse_answer(ctx: ptr, msg: ptr, n: i64, qtype: i64) -> i64:
+    store8(ctx + O_CNAME, 0)
+    if n < 12:
+        return -1
+    flags = be16(msg + 2)
+    rcode = flags & 15
+    qd = be16(msg + 4)
+    an = be16(msg + 6)
+    pos = 12
+    i = 0
+    while i < qd:
+        pos = skip_name(msg, n, pos)
+        if pos < 0 or pos + 4 > n:
+            return -1
+        pos += 4
+        i += 1
+    i = 0
+    while i < an:
+        pos = skip_name(msg, n, pos)
+        if pos < 0 or pos + 10 > n:
+            return -1
+        rtype = be16(msg + pos)
+        rclass = be16(msg + pos + 2)
+        rdlen = be16(msg + pos + 8)
+        rd = pos + 10
+        if rd + rdlen > n:
+            return -1
+        if rclass == 1:
+            if rtype == 1 and qtype == 1 and rdlen == 4:
+                add_addr(ctx, 2, msg + rd, 0)
+            elif rtype == 28 and qtype == 28 and rdlen == 16:
+                add_addr(ctx, 10, msg + rd, 0)
+            elif rtype == 5:
+                read_name(msg, n, rd, ctx + O_CNAME, 256)
+        pos = rd + rdlen
+        i += 1
+    return rcode
+
+# ---- one query to one server -----------------------------------------------------------------------
+
+# Send the query (plen bytes at O_PKT + 2) over UDP to the server and wait for a matching answer in the
+# response buffer. Returns the answer's length, 0 when nothing came in time, -1 if the socket failed.
+def udp_exchange(ctx: ptr, srv: ptr, plen: i64, timeout_ms: i64) -> i64:
+    fam = load64(srv)
+    fd = syscall(41, fam, 524290, 0)         # socket(AF_x, SOCK_DGRAM | SOCK_CLOEXEC, 0)
+    if fd < 0:
+        return -1
+    sl = build_sockaddr(srv, load32(srv + 28), ctx + O_SA)
+    if syscall(42, fd, ctx + O_SA, sl) < 0:
+        rt_close(fd)
+        return -1
+    if syscall(44, fd, ctx + O_PKT + 2, plen, 0, 0, 0) != plen:
+        rt_close(fd)
+        return -1
+    deadline = now_ms(ctx) + timeout_ms
+    result = 0
+    while True:
+        left = deadline - now_ms(ctx)
+        if left <= 0:
+            break
+        set_poll(ctx, fd, 1)                 # POLLIN
+        r = poll_wait(ctx, left)
+        if r < 0:
+            result = -1
+            break
+        if r == 0:
+            break
+        got = syscall(45, fd, ctx + O_RESP, RESP_SIZE, 0, 0, 0)
+        if got < 0:
+            # an ICMP error (connection refused) surfaces here: this server is not listening
+            result = -1
+            break
+        if got >= 12 and load8(ctx + O_RESP) == load8(ctx + O_PKT + 2) and load8(ctx + O_RESP + 1) == load8(ctx + O_PKT + 3) and (load8(ctx + O_RESP + 2) & 128) != 0:
+            result = got
+            break
+    rt_close(fd)
+    return result
+
+# The same over TCP (for a truncated answer): the message is preceded by its length.
+def tcp_exchange(ctx: ptr, srv: ptr, plen: i64, timeout_ms: i64) -> i64:
+    deadline = now_ms(ctx) + timeout_ms
+    fd = connect_to(ctx, srv, load32(srv + 28), timeout_ms)
+    if fd < 0:
+        return -1
+    put_be16(ctx + O_PKT, plen)
+    if syscall(44, fd, ctx + O_PKT, plen + 2, 0, 0, 0) != plen + 2:
+        rt_close(fd)
+        return -1
+    have = 0
+    want = 2                                 # first the length, then the message
+    result = -1
+    while True:
+        left = deadline - now_ms(ctx)
+        if left <= 0:
+            break
+        set_poll(ctx, fd, 1)
+        r = poll_wait(ctx, left)
+        if r <= 0:
+            break
+        got = syscall(45, fd, ctx + O_RESP + have, RESP_SIZE - have, 0, 0, 0)
+        if got <= 0:
+            break
+        have += got
+        if want == 2 and have >= 2:
+            want = 2 + be16(ctx + O_RESP)
+            if want > RESP_SIZE or want < 14:
+                break
+        if want > 2 and have >= want:
+            memmove(ctx + O_RESP, ctx + O_RESP + 2, want - 2)
+            result = want - 2
+            if load8(ctx + O_RESP) != load8(ctx + O_PKT + 2) or load8(ctx + O_RESP + 1) != load8(ctx + O_PKT + 3):
+                result = -1
+            break
+    rt_close(fd)
+    return result
+
+# One name, one record type, the nameservers in turn, with retries. 1 for an answer (addresses are added
+# to the call's list; there may be none), 0 when the name does not exist, -1 when nobody answered.
+def dns_query(ctx: ptr, name: ptr, qtype: i64) -> i64:
+    cfg = ctx + O_CFG
+    pkt = ctx + O_PKT + 2
+    ql = encode_name(name, pkt + 12)
+    if ql == 0:
+        return 0
+    store64(ctx + O_TS, 0)
+    syscall(318, ctx + O_TS, 2, 0)           # getrandom: the message id (mixed with the cycle counter)
+    tsc = rdtsc()
+    store8(pkt, load8(ctx + O_TS) ^ (tsc & 255))
+    store8(pkt + 1, load8(ctx + O_TS + 1) ^ ((tsc >> 8) & 255))
+    store8(pkt + 2, 1)                       # flags: recursion desired
+    store8(pkt + 3, 0)
+    put_be16(pkt + 4, 1)                     # one question
+    put_be16(pkt + 6, 0)
+    put_be16(pkt + 8, 0)
+    put_be16(pkt + 10, 0)
+    put_be16(pkt + 12 + ql, qtype)
+    put_be16(pkt + 14 + ql, 1)               # class IN
+    plen = 16 + ql
+    timeout = load64(cfg + C_TIMEOUT)
+    attempt = 0
+    while attempt < load64(cfg + C_ATTEMPTS):
+        s = 0
+        while s < load64(cfg + C_NS):
+            srv = cfg + C_SERVERS + s * 32
+            n = udp_exchange(ctx, srv, plen, timeout)
+            if n > 0:
+                if (load8(ctx + O_RESP + 2) & 2) != 0:
+                    t = tcp_exchange(ctx, srv, plen, timeout)
+                    if t > 0:
+                        n = t
+                before = load64(ctx + O_COUNT)
+                rc = parse_answer(ctx, ctx + O_RESP, n, qtype)
+                if rc == 0:
+                    return 1
+                if rc == 3:
+                    store64(ctx + O_COUNT, before)
+                    return 0
+                store64(ctx + O_COUNT, before)
+            s += 1
+        attempt += 1
+    return -1
+
+# The addresses of one name for one record type, following CNAMEs. Same result as dns_query.
+def dns_lookup(ctx: ptr, name: ptr, qtype: i64) -> i64:
+    cur = name
+    depth = 0
+    st = 0
+    while depth < 8:
+        before = load64(ctx + O_COUNT)
+        st = dns_query(ctx, cur, qtype)
+        if st != 1:
+            return st
+        if load64(ctx + O_COUNT) > before:
+            return 1
+        if load8(ctx + O_CNAME) == 0:
+            return 1
+        # no address, only a CNAME: ask for its target (copied, the next answer overwrites it)
+        memcpy(ctx + O_NAME + 256, ctx + O_CNAME, 256)
+        cur = ctx + O_NAME + 256
+        depth += 1
+    return 1
+
+# One candidate name. In collect mode (port < 0): add the A and AAAA addresses. Otherwise try each family's
+# addresses as they come in. 2: a connection opened; 1: there were addresses; 0: none.
+def try_name(ctx: ptr, name: ptr, port: i64) -> i64:
+    st = dns_lookup(ctx, name, 1)
+    if st == 0 or st < 0:
+        return 0
+    had = 0
+    if load64(ctx + O_COUNT) > 0:
+        had = 1
+        if port >= 0:
+            if try_all(ctx, port) != 0:
+                return 2
+            store64(ctx + O_COUNT, 0)
+    keep = load64(ctx + O_COUNT)
+    st = dns_lookup(ctx, name, 28)
+    if load64(ctx + O_COUNT) > keep:
+        had = 1
+        if port >= 0:
+            if try_all(ctx, port) != 0:
+                return 2
+    return had
+
+# The name with a domain appended: "host.domain" in O_NAME. 0 if it does not fit.
+def join_name(ctx: ptr, host: ptr, hn: i64, dom: ptr) -> i64:
+    dn = rt_strlen(dom)
+    if hn + dn + 2 > 250:
+        return 0
+    memcpy(ctx + O_NAME, host, hn)
+    store8(ctx + O_NAME + hn, 46)
+    memcpy(ctx + O_NAME + hn + 1, dom, dn)
+    store8(ctx + O_NAME + hn + 1 + dn, 0)
+    return 1
+
+# Look the host up in the DNS: the search rules of resolv.conf (a name with enough dots is tried as it is
+# first, otherwise the search domains come first; a name ending in a dot is absolute).
+def dns_resolve(ctx: ptr, host: ptr, hn: i64, port: i64) -> i64:
+    load_resolv(ctx)
+    cfg = ctx + O_CFG
+    if hn > 250:
+        return 0
+    if load8(host + hn - 1) == 46:           # absolute
+        memcpy(ctx + O_NAME, host, hn - 1)
+        store8(ctx + O_NAME + hn - 1, 0)
+        return try_name(ctx, ctx + O_NAME, port)
+    dots = 0
+    i = 0
+    while i < hn:
+        if load8(host + i) == 46:
+            dots += 1
+        i += 1
+    st = 0
+    if dots >= load64(cfg + C_NDOTS):
+        st = try_name(ctx, host, port)
+        if st != 0:
+            return st
+    used = load64(cfg + C_SEARCH_LEN)
+    off = 0
+    while off < used:
+        dom = cfg + C_SEARCH + off
+        if join_name(ctx, host, hn, dom) != 0:
+            st = try_name(ctx, ctx + O_NAME, port)
+            if st != 0:
+                return st
+        off += rt_strlen(dom) + 1
+    if dots < load64(cfg + C_NDOTS):
+        st = try_name(ctx, host, port)
+    return st
+
+# Everything: the host to addresses, then (port >= 0) the connection. With port < 0 only the addresses are
+# collected and their number is returned. Otherwise 1 when a connection opened.
+def net_run(ctx: ptr, host: ptr, port: i64) -> i64:
+    hn = rt_strlen(host)
+    if hn == 0:
+        return 0                              # an empty name is no host
+    done = 0
+    if hn == 1 and load8(host) == 42:        # "*": the loopback addresses
+        lo = ctx + O_SA
+        memset(lo, 0, 16)
+        store8(lo, 127)
+        store8(lo + 3, 1)
+        add_addr(ctx, 2, lo, 0)
+        memset(lo, 0, 16)
+        store8(lo + 15, 1)
+        add_addr(ctx, 10, lo, 0)
+        done = 1
+    elif literal_into(ctx, host, hn) != 0:
+        done = 1
+    elif hosts_lookup(ctx, host, hn) > 0:
+        done = 1
+    if done == 0:
+        r = dns_resolve(ctx, host, hn, port)
+        if port >= 0:
+            if r == 2:
+                return 1
+            return 0
+        return load64(ctx + O_COUNT)
+    if port >= 0:
+        return try_all(ctx, port)
+    return load64(ctx + O_COUNT)
+
+# TCP connect check with a 1 s timeout per address: 1 if the port accepts a connection. The host is a
+# string object (its bytes at +24), the port a number (taken modulo 65536 like getaddrinfo did; a
+# negative port is not a service).
+@export("rt_tcp_open")
+def rt_tcp_open(host: ptr, port: i64) -> i64:
+    if port < 0:
+        return 0
+    ctx = rt_calloc(1, CTX_SIZE)
+    r = net_run(ctx, host + 24, port & 65535)
+    rt_free(ctx)
+    return r
+
+# For tests: resolve the host (NUL-terminated) and copy up to max address entries (32 bytes each:
+# family at +0, the address at +8, the scope id at +24) to out. Returns how many.
+@export("rt_net_resolve")
+def rt_net_resolve(host: ptr, out: ptr, max: i64) -> i64:
+    ctx = rt_calloc(1, CTX_SIZE)
+    n = net_run(ctx, host, -1)
+    if n > max:
+        n = max
+    memcpy(out, ctx + O_ADDRS, n * 32)
+    rt_free(ctx)
+    return n

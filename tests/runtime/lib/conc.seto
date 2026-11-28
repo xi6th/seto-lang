@@ -1,0 +1,107 @@
+# Helpers for the concurrency tests (tests/runtime/conc_*.seto): the runtime's thread, channel and atomic
+# functions, and spawn helpers that build the argument array the way generated code does (the machine
+# stack: the first argument pushed first, so it ends up last in memory).
+from rtest import alloc, free
+
+@extern("rt_spawn")
+def rt_spawn(fn: ptr, n: i64, rev: ptr) -> i64:
+    pass
+
+@extern("rt_task_join")
+def join(h: i64):
+    pass
+
+@extern("rt_wait_all")
+def wait_all():
+    pass
+
+@extern("rt_chan_open")
+def chan_open(cap: i64, heap: i64, handle: i64) -> i64:
+    pass
+
+@extern("rt_chan_release")
+def chan_release(h: i64):
+    pass
+
+@extern("rt_chan_send")
+def send(h: i64, w: i64) -> i64:
+    pass
+
+@extern("rt_chan_recv")
+def recv(h: i64) -> i64:
+    pass
+
+@extern("rt_chan_try_recv")
+def try_recv(h: i64) -> i64:
+    pass
+
+@extern("rt_chan_word")
+def word() -> i64:
+    pass
+
+@extern("rt_chan_len")
+def chan_len(h: i64) -> i64:
+    pass
+
+@extern("rt_chan_close")
+def chan_close(h: i64):
+    pass
+
+@extern("rt_chan_closed")
+def chan_closed(h: i64) -> i64:
+    pass
+
+@extern("rt_atomic_open")
+def atomic_open(init: i64, handle: i64) -> i64:
+    pass
+
+@extern("rt_atomic_release")
+def atomic_release(h: i64):
+    pass
+
+@extern("rt_atomic_add")
+def atomic_add_to(h: i64, n: i64) -> i64:
+    pass
+
+@extern("rt_atomic_get")
+def atomic_get(h: i64) -> i64:
+    pass
+
+@extern("rt_sleep_ms")
+def sleep_ms(ms: i64):
+    pass
+
+def spawn0(fn: ptr) -> i64:
+    return rt_spawn(fn, 0, 0)
+
+def spawn1(fn: ptr, a: i64) -> i64:
+    rev = alloc(8)
+    store64(rev, a)
+    h = rt_spawn(fn, 1, rev)
+    free(rev)
+    return h
+
+def spawn2(fn: ptr, a: i64, b: i64) -> i64:
+    rev = alloc(16)
+    store64(rev + 8, a)
+    store64(rev, b)
+    h = rt_spawn(fn, 2, rev)
+    free(rev)
+    return h
+
+def spawn3(fn: ptr, a: i64, b: i64, c: i64) -> i64:
+    rev = alloc(24)
+    store64(rev + 16, a)
+    store64(rev + 8, b)
+    store64(rev, c)
+    h = rt_spawn(fn, 3, rev)
+    free(rev)
+    return h
+
+# Milliseconds on the monotonic clock.
+def now_ms() -> i64:
+    ts = alloc(16)
+    syscall(228, 1, ts)
+    ms = load64(ts) * 1000 + load64(ts + 8) // 1000000
+    free(ts)
+    return ms

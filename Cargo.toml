@@ -1,3 +1,8 @@
 [workspace]
 members = ["compiler", "tools/seto"]
 resolver = "2"
+
+# The test scripts run the debug build of the compiler on large generated programs; unoptimized it is
+# 25x slower than release, which makes the suite crawl.
+[profile.dev]
+opt-level = 2

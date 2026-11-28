@@ -318,31 +318,6 @@ def rt_str_contains(hay: ptr, needle: ptr) -> i64:
         return 1
     return 0
 
-# A string from a number: the digits are written at the end of a 20-byte string and moved to the front.
-def int_text(v: i64, signed: bool) -> ptr:
-    s = rt_str_alloc(20)
-    end = s + 44
-    mag = u64(v)
-    if signed and v < 0:
-        mag = 0 - mag
-    p = u64_to_buf(end, mag)
-    if signed and v < 0:
-        p -= 1
-        store8(p, 45)
-    n = end - p
-    memmove(s + 24, p, n)
-    store64(s + 16, n)
-    store8(s + 24 + n, 0)
-    return s
-
-@export("rt_str_from_int")
-def rt_str_from_int(v: i64) -> ptr:
-    return int_text(v, True)
-
-@export("rt_str_from_uint")
-def rt_str_from_uint(v: i64) -> ptr:
-    return int_text(v, False)
-
 @export("rt_str_from_bool")
 def rt_str_from_bool(v: i64) -> ptr:
     if v != 0:
@@ -793,28 +768,3 @@ def rt_write_obj(o: ptr):
     b = rt_buf_new(64)
     str_obj(b, o)
     print_buf(b, False)
-
-# ---- print() pieces, for print(a, b, sep=..., end=...) ---------------------------------------------------
-
-@export("rt_write_int")
-def rt_write_int(v: i64):
-    b = rt_buf_new(32)
-    rt_buf_append_int(b, v)
-    print_buf(b, False)
-
-@export("rt_write_uint")
-def rt_write_uint(v: i64):
-    b = rt_buf_new(32)
-    rt_buf_append_uint(b, v)
-    print_buf(b, False)
-
-@export("rt_write_bool")
-def rt_write_bool(v: i64):
-    if v != 0:
-        rt_write(1, lit("true") + 24, 4)
-    else:
-        rt_write(1, lit("false") + 24, 5)
-
-@export("rt_write_str")
-def rt_write_str(s: ptr):
-    rt_write(1, s + 24, load64(s + 16))

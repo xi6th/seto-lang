@@ -1,0 +1,8 @@
+ok    2 threads x 20000 locked increments
+ok    16 threads x 3000 locked increments
+ok    64 threads x 500 locked increments
+ok    12 threads x 2000 increments of a value held by the mutex
+ok    a token went 400 times around a ring of 24 threads
+ok    80 waiters are asleep
+ok    one close woke all 80
+ok    40 sends woke 40 waiters, one each

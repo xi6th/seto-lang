@@ -1,0 +1,41 @@
+ok    len counts what waits
+ok    1500 words come out in order after the ring grew
+ok    an empty channel
+ok    a ring that wraps keeps its order
+ok    try_recv on an empty channel
+ok    try_recv gets a waiting word
+ok    try_recv on an empty channel again
+ok    not closed yet
+ok    closed
+ok    a send to a closed channel fails
+ok    a closed channel still has what was queued
+ok    recv drains a closed channel
+ok    recv on a drained closed channel returns 0
+ok    try_recv on it too
+ok    closing twice is harmless
+ok    sharing returns the same channel
+ok    it lives while a reference is left
+ok    4000 words through a channel of capacity 3, in order
+ok    then it is closed and empty
+ok    the sender is still blocked
+ok    close woke the blocked sender and its send failed
+ok    blocked again
+ok    recv frees a slot
+ok    the sender went through
+ok    its word is in the channel
+ok    six receivers are blocked
+ok    close woke all six, and each got 'closed'
+ok    a send woke the blocked receiver
+ok    capacity 0 (unbounded), 4 producers, 3 consumers
+ok    capacity 1
+ok    capacity 2
+ok    capacity 3, 1 producer, 1 consumer
+ok    capacity 7
+ok    capacity 64
+ok    capacity 1000, 8 producers, 8 consumers
+ok    capacity 1, 2 producers, 12 consumers
+ok    capacity 1, 12 producers, 1 consumer
+ok    each of eight threads kept its own last word
+ok    and between them they got every word once
+ok    five requests answered through reply channels that were sent in a channel
+ok    20000 ping-pong round trips

@@ -146,6 +146,7 @@ def rt_leak_report():
 def init_env(envp: ptr):
     global ENVP, LEAK_MODE
     ENVP = envp
+    rt_tls_init_main()                   # the main thread's thread-local block (conc.seto)
     if rt_getenv(ENV_LEAKS) != 0:
         LEAK_MODE = 1
         rt_alloc_set_poison(1)
