@@ -6,6 +6,16 @@
   compiled by `setoc` itself) plus four small hand-written assembly files; programs are linked statically by
   `ld` with no libc, no C++ and no `g++`. AddressSanitizer is gone with libc: the allocator's block tags,
   debug-mode poisoning and the leak counter replace it.
+- The assembler now pads branches (`-mbranches-within-32B-boundaries`, when `as` supports it; `SETOC_AS_PAD=0`
+  opts out): a hot loop no longer runs 3x slower because a jump crosses a 32-byte boundary (Intel JCC erratum).
+- IR back end for integer code (`compiler/src/ir/`): a function made only of `i64` and `bool` values, loops,
+  branches and calls goes through a typed three-address IR, IR optimizations, a linear-scan register
+  allocator and its own x86-64 emitter instead of the stack machine. Same traps and messages; everything
+  else is unchanged. `SETOC_IR=0` turns it off, `tools/fuzz/fuzz_ir.py` compares the two.
+- Register promotion (`compiler/src/regalloc.rs`, on the new low-level IR `compiler/src/lir.rs`): the hottest
+  locals and the top-level variables only `main` uses live in callee-saved registers instead of memory;
+  write-only locals lose their stores; `--emit-ir` shows the decisions. `cvtsi2sd` is preceded by `pxor`
+  to break a false dependency (`float_math` 4.5x faster). docs/COMPILER.md describes every stage.
 - Package manager `seto`: `seto.toml` and `seto.lock`, semver resolution, path, git and registry
   dependencies, `publish`, `install`. See docs/PACKAGES.md.
 - Module system: `--package NAME=DIR`, dotted imports, unique module names per package.

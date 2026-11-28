@@ -11,7 +11,7 @@ case "$cmd" in
     pkg)    tests/pkg/run.sh ;;
     stress) tests/stress_conc.sh "$@" ;;
     bench)  bench/run.sh "$@" ;;
-    fuzz)   cargo build -q && python3 tools/fuzz/fuzz_opt.py "${1:-0}" "${2:-40}" && python3 tools/fuzz/gen_fuzz.py "${3:-50}" ;;
+    fuzz)   cargo build -q && python3 tools/fuzz/fuzz_opt.py "${1:-0}" "${2:-40}" && python3 tools/fuzz/fuzz_ir.py "${1:-0}" "${2:-40}" && python3 tools/fuzz/gen_fuzz.py "${3:-50}" ;;
     lint)   cargo clippy --workspace --all-targets -- -D warnings ;;
     all)    cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && tests/run_modes.sh \
                 && tests/pkg/run.sh && tests/check_docs.sh ;;

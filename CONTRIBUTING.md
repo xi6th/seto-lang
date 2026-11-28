@@ -27,7 +27,8 @@ statically with no libc, so no C compiler is needed.
 
 1. Lexer and parser (`compiler/src/lexer.rs`, `parser.rs`). Every AST walker needs an arm for a new
    expression or statement: `modules.rs`, `codegen/generics.rs` and `codegen/closures.rs`.
-2. Type and ownership checking, then code generation (`compiler/src/codegen.rs` and `codegen/`).
+2. Type and ownership checking, then code generation (`compiler/src/codegen.rs` and `codegen/`). After
+   that come the assembly passes (`optimize.rs`, `regalloc.rs`); docs/COMPILER.md says how to add one.
 3. Runtime support in `runtime/core/*.seto` (Seto with a low-level layer, see docs/RUNTIME.md), or Seto code in
    `library/` when it can be written in the language. New runtime code is not written in C++.
 4. Tests in `tests/`: a `run-pass/<name>.seto` with its `.out`, plus a `compile-fail/` or `run-fail/`

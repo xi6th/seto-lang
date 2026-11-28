@@ -18,10 +18,29 @@
 //!     zero and -1 checks
 //!   * redundant reloads, jumps to the next line and unreachable code are removed
 
+/// The whole pipeline after code generation: the peephole optimizer, then register promotion
+/// (`regalloc.rs`, unless `SETOC_REGALLOC=0`). `annotate` adds `# regalloc:` comments (`--emit-ir`).
+pub fn run(asm: &str, checked: bool, annotate: bool) -> String {
+    let text = optimize(asm, checked);
+    if std::env::var("SETOC_REGALLOC").is_ok_and(|v| v == "0") {
+        return text;
+    }
+    crate::regalloc::promote(&text, annotate)
+}
+
 /// Optimize the assembly text of a whole program. `checked` says whether integer overflow
 /// checks are on (they appear in the text as `jo`/`jc`, which are always preserved).
 pub fn optimize(asm: &str, _checked: bool) -> String {
     let mut lines: Vec<String> = asm.lines().map(|s| s.to_string()).collect();
+    // Functions the IR back end produced (marked `# seto-ir`) are already optimized and register
+    // allocated: the peephole rules, written for stack-machine code, leave them alone.
+    let mut stash: Vec<Vec<String>> = Vec::new();
+    for (_, start, end) in crate::lir::functions(&lines).into_iter().rev() {
+        if lines.get(start + 3).map(|l| l.trim()) == Some("# seto-ir") {
+            let body: Vec<String> = lines.splice(start..end, [format!("SETOIR_{}:", stash.len())]).collect();
+            stash.push(body);
+        }
+    }
     for _ in 0..10 {
         let mut changed = false;
         changed |= peephole(&mut lines);
@@ -32,7 +51,14 @@ pub fn optimize(asm: &str, _checked: bool) -> String {
             break;
         }
     }
-    let mut out = lines.join("\n");
+    let mut restored: Vec<String> = Vec::with_capacity(lines.len());
+    for l in lines {
+        match l.strip_prefix("SETOIR_").and_then(|r| r.strip_suffix(':')).and_then(|r| r.parse::<usize>().ok()) {
+            Some(k) => restored.extend(stash[k].iter().cloned()),
+            None => restored.push(l),
+        }
+    }
+    let mut out = restored.join("\n");
     out.push('\n');
     out
 }
@@ -464,7 +490,7 @@ fn unsigned_div(d: u64, is_mod: bool) -> Vec<String> {
     v
 }
 
-fn signed_div(d: i64, is_mod: bool) -> Vec<String> {
+pub(crate) fn signed_div(d: i64, is_mod: bool) -> Vec<String> {
     if d == 1 {
         return if is_mod { vec![ind("xor eax, eax")] } else { vec![] };
     }

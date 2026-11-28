@@ -28,6 +28,71 @@ memory, arguments are pushed then popped into registers) and calls into the C++ 
 `float_math` is mostly bound by the latency of `divsd` and the loop-carried memory dependency of the
 global accumulator; closing the gap needs register allocation, not peepholes.
 
+## Register promotion (compiler/src/regalloc.rs)
+
+The peephole optimizer above still leaves locals and top-level variables in memory. Register promotion
+keeps the hottest ones in `rbx`, `r12`..`r15` (see docs/COMPILER.md), deletes write-only locals, and
+folds the `mov rax, ...` chains that leaves behind. `cvtsi2sd` is now preceded by `pxor` (it only writes
+the low half of its register, so it waited on whatever last wrote it).
+
+Same machine, quiet, best of 5, `--release`, compiler built from the commit before this work against
+the one after it (the outputs of all benchmarks are identical):
+
+| benchmark | before | after | speedup |
+|---|---:|---:|---:|
+| float_math | 0.504 | 0.108 | **4.65x** |
+| loop_sum | 0.200 | 0.132 | **1.51x** |
+| nested | 0.048 | 0.035 | **1.40x** |
+| match_heavy | 0.112 | 0.088 | 1.27x |
+| class_calls | 0.108 | 0.092 | 1.18x |
+| list_ops | 0.044 | 0.039 | 1.13x |
+| string_build | 0.039 | 0.038 | 1.03x |
+| fib | 0.171 | 0.173 | 0.99x |
+
+`float_math` gained most because of the false dependency, not the registers. `fib` does not change: its
+variables are used too few times per call to be worth a save and restore, and its cost is the call
+itself. `string_build` is memcpy-bound, `list_ops` is bound by calls into the runtime. What is left
+against C is the stack machine (expression temporaries still flow through `rax`, `rcx` and the stack)
+and no inlining; both need an IR the optimizer can work on (docs/COMPILER.md, "What is not here yet").
+`SETOC_REGALLOC=0` turns the promotion off for comparisons.
+
+## The IR back end and branch padding
+
+The IR back end (compiler/src/ir/, docs/COMPILER.md) only applies to *functions* made of `i64` and `bool`
+code, so the programs above, whose loops are top-level code over globals, do not change. These kernels are
+written as functions (`bench`-style loops in `def run(n)`, `nested`, `collatz`, `fib`, a trial-division
+`primes`). CPU time (user + sys, seconds) of the best of 11 runs, the variants run interleaved so that they
+share the same background load (other builds were running, so compare ratios, not absolute times):
+
+| kernel | before this work | register promotion | + IR back end | IR vs promotion |
+|---|---:|---:|---:|---:|
+| run (`total += i % 7 * 3 + 1`) | 0.202 | 0.133 | 0.127 | 1.05x |
+| nested (25M iterations, `%` and `if`) | 0.046 | 0.104 | 0.033 | 3.13x |
+| collatz (to 1M) | 0.517 | 0.417 | 0.349 | 1.20x |
+| fib(35) | 0.078 | 0.066 | 0.060 | 1.10x |
+| primes (trial division, to 300k) | 0.111 | 0.113 | 0.112 | 1.01x |
+| **total** | 0.955 | 0.834 | 0.682 | **1.22x** (1.40x over before) |
+
+The `nested` row is not about registers: with promotion alone it is *slower* than before (0.104 against
+0.046) although it executes fewer instructions. The CPU here (Comet Lake) has the Intel JCC erratum: a
+jump that crosses a 32-byte boundary is far slower, so moving a loop by one instruction can cost 3x. The
+assembler can pad for it (`-mbranches-within-32B-boundaries`, now passed by default when `as` knows the
+option; `SETOC_AS_PAD=0` turns it off). Measured on the same kernels, best of 11:
+
+| kernel | promotion | promotion + padding | IR | IR + padding |
+|---|---:|---:|---:|---:|
+| run | 0.166 | 0.174 | 0.178 | 0.177 |
+| nested | 0.123 | **0.041** | 0.042 | 0.041 |
+| collatz | 0.475 | 0.491 | 0.424 | 0.422 |
+| fib | 0.079 | 0.078 | 0.073 | 0.073 |
+| primes | 0.137 | 0.133 | 0.136 | 0.139 |
+
+Padding costs nothing where the layout was already lucky and removes the 3x cases, so it is on for every
+generated object. What the IR back end adds on top is mostly in `collatz` (1.2x) and `nested`; `run` and
+`primes` are bound by the magic-number division and the `imul`/`div` latency, which both paths emit
+identically. `fib` is bound by the call itself (frame setup, saving and restoring the callee-saved
+registers), where C gets its speed from inlining and shrink-wrapping, neither of which exists yet.
+
 ## What the optimizer does (compiler/src/optimize.rs)
 
 * `push rax / mov rax, S / mov rcx, rax / pop rax` becomes `mov rcx, S`; `push R1 / pop R2` becomes a move.

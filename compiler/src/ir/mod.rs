@@ -1,0 +1,224 @@
+//! A typed three-address IR and its own back end, for functions made only of integer code.
+//!
+//! The code generator (`codegen.rs`) checks every function and emits stack-machine assembly. For a
+//! function that only uses `i64` and `bool` values, calls to other such functions, and the usual
+//! control flow, this module builds a control-flow graph of three-address instructions from the
+//! checked AST, optimizes it, allocates registers with a linear scan and emits x86-64 directly. The
+//! result replaces the stack-machine text of that function. Anything outside the subset (heap
+//! values, floats, other integer widths, `print`, classes, ...) makes `compile` return `None` and the
+//! function keeps the code generator's output; the checker has already accepted it either way, so
+//! every diagnostic is unchanged.
+//!
+//! * `lower.rs`: AST to IR, the eligibility test, and the semantics of each operator.
+//! * `opt.rs`: constant and copy propagation, folding, dead code, jump threading, block merging.
+//! * `alloc.rs`: liveness, live intervals and the linear-scan register allocator.
+//! * `emit.rs`: x86-64 text with the same traps and messages as the stack-machine code.
+//!
+//! `SETOC_IR=0` turns the whole path off (to compare outputs); `--emit-ir` shows which functions
+//! took it (`# seto-ir` marks them).
+
+mod alloc;
+mod emit;
+mod lower;
+mod opt;
+
+use crate::parser::{Func, IntTy, Ty};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// `--no-opt` / `SETOC_OPT=0` keep the stack-machine code of every function.
+pub fn set_enabled(on: bool) {
+    ENABLED.store(on, Ordering::Relaxed);
+}
+
+/// The IR type of a Seto type, for the types the subset has.
+pub fn to_t(t: &Ty) -> Option<T> {
+    match t {
+        Ty::Int(IntTy::I64) => Some(T::I64),
+        Ty::Bool => Some(T::Bool),
+        _ => None,
+    }
+}
+
+/// A virtual register. The parameters of the function are `0..nparams`.
+pub type V = usize;
+
+/// The two types the subset has. A `bool` is the integer 0 or 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum T {
+    I64,
+    Bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Val {
+    V(V),
+    Imm(i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum BinOp {
+    /// `+`, `-`, `*`: trap on overflow in a checked build, wrap in a release build.
+    Add,
+    Sub,
+    Mul,
+    /// `+` that never traps (the counter of a `for` loop).
+    AddW,
+    /// `//` and `%`: truncate toward zero; trap on a zero divisor.
+    Div,
+    Mod,
+    And,
+    Or,
+    Xor,
+    /// `<<` and arithmetic `>>`: a shift amount outside 0..64 traps (checked) or is masked (release).
+    Shl,
+    Shr,
+}
+
+impl BinOp {
+    pub fn commutative(self) -> bool {
+        matches!(self, BinOp::Add | BinOp::Mul | BinOp::AddW | BinOp::And | BinOp::Or | BinOp::Xor)
+    }
+}
+
+/// A signed comparison. Booleans are compared as the integers 0 and 1.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Cc {
+    Eq,
+    Ne,
+    Lt,
+    Gt,
+    Le,
+    Ge,
+}
+
+impl Cc {
+    pub fn invert(self) -> Cc {
+        match self {
+            Cc::Eq => Cc::Ne,
+            Cc::Ne => Cc::Eq,
+            Cc::Lt => Cc::Ge,
+            Cc::Ge => Cc::Lt,
+            Cc::Gt => Cc::Le,
+            Cc::Le => Cc::Gt,
+        }
+    }
+    /// The comparison with its operands swapped: `a < b` is `b > a`.
+    pub fn mirror(self) -> Cc {
+        match self {
+            Cc::Lt => Cc::Gt,
+            Cc::Gt => Cc::Lt,
+            Cc::Le => Cc::Ge,
+            Cc::Ge => Cc::Le,
+            c => c,
+        }
+    }
+    pub fn holds(self, a: i64, b: i64) -> bool {
+        match self {
+            Cc::Eq => a == b,
+            Cc::Ne => a != b,
+            Cc::Lt => a < b,
+            Cc::Gt => a > b,
+            Cc::Le => a <= b,
+            Cc::Ge => a >= b,
+        }
+    }
+    pub fn suffix(self) -> &'static str {
+        match self {
+            Cc::Eq => "e",
+            Cc::Ne => "ne",
+            Cc::Lt => "l",
+            Cc::Gt => "g",
+            Cc::Le => "le",
+            Cc::Ge => "ge",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Inst {
+    Mov(V, Val),
+    Bin(V, BinOp, Val, Val),
+    /// `-x`: traps on `i64::MIN` in a checked build.
+    Neg(V, Val),
+    /// `~x`
+    Compl(V, Val),
+    /// `not x` on a bool.
+    NotB(V, Val),
+    Cmp(V, Cc, Val, Val),
+    /// A call of a function with integer parameters (System V: rdi, rsi, rdx, rcx, r8, r9).
+    Call(Option<V>, String, Vec<Val>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Term {
+    Jmp(usize),
+    /// Compare, then go to the first block when it holds and to the second when it does not.
+    Br(Cc, Val, Val, usize, usize),
+    Ret(Val),
+}
+
+#[derive(Clone, Debug)]
+pub struct Block {
+    pub insts: Vec<Inst>,
+    pub term: Term,
+}
+
+#[derive(Clone, Debug)]
+pub struct IrFunc {
+    pub sym: String,
+    pub nparams: usize,
+    pub blocks: Vec<Block>,
+    pub nvregs: usize,
+    pub checked: bool,
+}
+
+/// What a callable function looks like to the IR.
+#[derive(Clone, Debug)]
+pub struct CallSig {
+    pub sym: String,
+    pub params: Vec<T>,
+    pub ret: Option<T>,
+}
+
+pub struct Env<'a> {
+    pub checked: bool,
+    pub sym: &'a str,
+    pub calls: &'a HashMap<String, CallSig>,
+}
+
+pub struct Compiled {
+    pub text: String,
+    pub needs_ovf: bool,
+    pub needs_div0: bool,
+}
+
+/// The assembly text of `f` when it is in the subset, else `None`. The text contains the
+/// placeholders `.LCOVF` and `.LCDIV0`, the string literals of the two trap messages, which the
+/// caller replaces (the flags say which ones the text uses).
+pub fn compile(f: &Func, env: &Env) -> Option<Compiled> {
+    if !ENABLED.load(Ordering::Relaxed) || std::env::var("SETOC_IR").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let mut ir = lower::lower(f, env)?;
+    opt::optimize(&mut ir);
+    let alloc = alloc::allocate(&ir);
+    Some(emit::emit(&ir, &alloc))
+}
+
+/// A readable dump of the IR (for tests and debugging).
+#[allow(dead_code)]
+pub fn dump(f: &IrFunc) -> String {
+    use std::fmt::Write;
+    let mut s = String::new();
+    for (i, b) in f.blocks.iter().enumerate() {
+        let _ = writeln!(s, "b{i}:");
+        for x in &b.insts {
+            let _ = writeln!(s, "    {x:?}");
+        }
+        let _ = writeln!(s, "    {:?}", b.term);
+    }
+    s
+}

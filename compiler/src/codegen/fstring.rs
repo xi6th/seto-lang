@@ -101,6 +101,7 @@ impl Gen {
                         self.emit("mov rdi, rax");
                         self.call("rt_u64_to_f64");
                     } else {
+                        self.emit("pxor xmm0, xmm0");
                         self.emit("cvtsi2sd xmm0, rax");
                         self.emit("movq rax, xmm0");
                     }

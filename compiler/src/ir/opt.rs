@@ -1,0 +1,457 @@
+//! IR optimizations. Each pass keeps the program's observable behavior, in particular every trap:
+//! an operation that can trap (a checked add, a division, a shift by a variable amount) is never
+//! removed or reordered, and a fold happens only when the operation would not have trapped.
+//!
+//! * propagation: within a block, constants and copies are substituted into later operands and the
+//!   instructions that become constant are folded; identities (`x + 0`, `x * 1`, `x - x`, ...) go.
+//! * CFG simplification: branches on constants, jump threading, merging a block into its only
+//!   predecessor, removal of unreachable blocks.
+//! * coalescing: `t = a op b; v = t` becomes `v = a op b` when `t` has no other use.
+//! * dead code: an instruction whose result is never used and that cannot trap is removed.
+
+use super::alloc::{def, liveness, succs, term_uses, uses};
+use super::*;
+
+pub fn optimize(f: &mut IrFunc) {
+    for _ in 0..12 {
+        let mut changed = propagate(f);
+        changed |= simplify_cfg(f);
+        changed |= coalesce(f);
+        changed |= dce(f);
+        if !changed {
+            break;
+        }
+    }
+}
+
+fn sub(map: &HashMap<V, Val>, v: Val) -> Val {
+    match v {
+        Val::V(x) => map.get(&x).copied().unwrap_or(v),
+        _ => v,
+    }
+}
+
+/// The value of `a op b` when computing it cannot trap.
+fn const_bin(op: BinOp, x: i64, y: i64, checked: bool) -> Option<i64> {
+    match op {
+        BinOp::Add => {
+            if checked {
+                x.checked_add(y)
+            } else {
+                Some(x.wrapping_add(y))
+            }
+        }
+        BinOp::Sub => {
+            if checked {
+                x.checked_sub(y)
+            } else {
+                Some(x.wrapping_sub(y))
+            }
+        }
+        BinOp::Mul => {
+            if checked {
+                x.checked_mul(y)
+            } else {
+                Some(x.wrapping_mul(y))
+            }
+        }
+        BinOp::AddW => Some(x.wrapping_add(y)),
+        BinOp::Div => x.checked_div(y),
+        BinOp::Mod => x.checked_rem(y),
+        BinOp::And => Some(x & y),
+        BinOp::Or => Some(x | y),
+        BinOp::Xor => Some(x ^ y),
+        BinOp::Shl => (0..64).contains(&y).then(|| ((x as u64) << y) as i64),
+        BinOp::Shr => (0..64).contains(&y).then(|| x >> y),
+    }
+}
+
+fn fold(i: &mut Inst, checked: bool) {
+    match i.clone() {
+        Inst::Bin(d, op, a, b) => {
+            let (a, b) = if op.commutative() && matches!(a, Val::Imm(_)) && matches!(b, Val::V(_)) { (b, a) } else { (a, b) };
+            if let (Val::Imm(x), Val::Imm(y)) = (a, b) {
+                if let Some(r) = const_bin(op, x, y, checked) {
+                    *i = Inst::Mov(d, Val::Imm(r));
+                    return;
+                }
+            }
+            *i = match (op, a, b) {
+                (BinOp::Add | BinOp::Sub | BinOp::AddW | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr, x, Val::Imm(0))
+                | (BinOp::Mul | BinOp::Div, x, Val::Imm(1))
+                | (BinOp::And, x, Val::Imm(-1)) => Inst::Mov(d, x),
+                (BinOp::Mul | BinOp::And, _, Val::Imm(0)) | (BinOp::Mod, _, Val::Imm(1)) => Inst::Mov(d, Val::Imm(0)),
+                (BinOp::Sub | BinOp::Xor, Val::V(x), Val::V(y)) if x == y => Inst::Mov(d, Val::Imm(0)),
+                _ => Inst::Bin(d, op, a, b),
+            };
+        }
+        Inst::Neg(d, Val::Imm(a)) => {
+            if !checked {
+                *i = Inst::Mov(d, Val::Imm(a.wrapping_neg()));
+            } else if let Some(r) = a.checked_neg() {
+                *i = Inst::Mov(d, Val::Imm(r));
+            }
+        }
+        Inst::Compl(d, Val::Imm(a)) => *i = Inst::Mov(d, Val::Imm(!a)),
+        Inst::NotB(d, Val::Imm(a)) => *i = Inst::Mov(d, Val::Imm(a ^ 1)),
+        Inst::Cmp(d, cc, a, b) => {
+            let (cc, a, b) = if matches!(a, Val::Imm(_)) && matches!(b, Val::V(_)) { (cc.mirror(), b, a) } else { (cc, a, b) };
+            *i = match (a, b) {
+                (Val::Imm(x), Val::Imm(y)) => Inst::Mov(d, Val::Imm(cc.holds(x, y) as i64)),
+                (Val::V(x), Val::V(y)) if x == y => Inst::Mov(d, Val::Imm(cc.holds(0, 0) as i64)),
+                _ => Inst::Cmp(d, cc, a, b),
+            };
+        }
+        _ => {}
+    }
+}
+
+fn propagate(f: &mut IrFunc) -> bool {
+    let checked = f.checked;
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let mut map: HashMap<V, Val> = HashMap::new();
+        for inst in &mut b.insts {
+            let before = inst.clone();
+            match inst {
+                Inst::Mov(_, s) => *s = sub(&map, *s),
+                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) => *a = sub(&map, *a),
+                Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) => {
+                    *a = sub(&map, *a);
+                    *c = sub(&map, *c);
+                }
+                Inst::Call(_, _, args) => args.iter_mut().for_each(|a| *a = sub(&map, *a)),
+            }
+            fold(inst, checked);
+            if *inst != before {
+                changed = true;
+            }
+            if let Some(d) = def(inst) {
+                map.remove(&d);
+                map.retain(|_, val| *val != Val::V(d));
+            }
+            if let Inst::Mov(d, s) = inst {
+                if *s != Val::V(*d) {
+                    map.insert(*d, *s);
+                }
+            }
+        }
+        let before = b.term.clone();
+        match &mut b.term {
+            Term::Ret(v) => *v = sub(&map, *v),
+            Term::Br(cc, a, c, t, e) => {
+                *a = sub(&map, *a);
+                *c = sub(&map, *c);
+                if matches!(a, Val::Imm(_)) && matches!(c, Val::V(_)) {
+                    std::mem::swap(a, c);
+                    *cc = cc.mirror();
+                }
+                if let (Val::Imm(x), Val::Imm(y)) = (*a, *c) {
+                    b.term = Term::Jmp(if cc.holds(x, y) { *t } else { *e });
+                } else if matches!((*a, *c), (Val::V(x), Val::V(y)) if x == y) {
+                    b.term = Term::Jmp(if cc.holds(0, 0) { *t } else { *e });
+                } else if t == e {
+                    b.term = Term::Jmp(*t);
+                }
+            }
+            Term::Jmp(_) => {}
+        }
+        if b.term != before {
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn retarget(t: &mut Term, map: &impl Fn(usize) -> usize) {
+    match t {
+        Term::Jmp(b) => *b = map(*b),
+        Term::Br(_, _, _, a, c) => {
+            *a = map(*a);
+            *c = map(*c);
+        }
+        Term::Ret(_) => {}
+    }
+}
+
+fn simplify_cfg(f: &mut IrFunc) -> bool {
+    let mut changed = false;
+    // thread jumps through empty blocks
+    let n = f.blocks.len();
+    let mut fwd: Vec<usize> = (0..n).collect();
+    for (b, slot) in fwd.iter_mut().enumerate() {
+        let mut cur = b;
+        let mut hops = 0;
+        while f.blocks[cur].insts.is_empty() && hops < n {
+            match f.blocks[cur].term {
+                Term::Jmp(t) if t != cur => {
+                    cur = t;
+                    hops += 1;
+                }
+                _ => break,
+            }
+        }
+        if hops < n {
+            *slot = cur;
+        }
+    }
+    for b in 0..n {
+        let before = f.blocks[b].term.clone();
+        retarget(&mut f.blocks[b].term, &|t| fwd[t]);
+        if let Term::Br(_, _, _, t, e) = f.blocks[b].term {
+            if t == e {
+                f.blocks[b].term = Term::Jmp(t);
+            }
+        }
+        if f.blocks[b].term != before {
+            changed = true;
+        }
+    }
+    // merge a block into its only predecessor
+    loop {
+        let mut preds = vec![0usize; n];
+        let mut reach = vec![false; n];
+        let mut stack = vec![0usize];
+        while let Some(b) = stack.pop() {
+            if std::mem::replace(&mut reach[b], true) {
+                continue;
+            }
+            for s in succs(&f.blocks[b].term) {
+                stack.push(s);
+            }
+        }
+        for (b, &r) in reach.iter().enumerate() {
+            if r {
+                for s in succs(&f.blocks[b].term) {
+                    preds[s] += 1;
+                }
+            }
+        }
+        let mut merged = false;
+        for a in 0..n {
+            if !reach[a] {
+                continue;
+            }
+            if let Term::Jmp(b) = f.blocks[a].term {
+                if b != a && b != 0 && preds[b] == 1 && reach[b] {
+                    let moved = std::mem::take(&mut f.blocks[b].insts);
+                    let term = std::mem::replace(&mut f.blocks[b].term, Term::Ret(Val::Imm(0)));
+                    f.blocks[a].insts.extend(moved);
+                    f.blocks[a].term = term;
+                    merged = true;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if !merged {
+            break;
+        }
+    }
+    // drop unreachable blocks, keeping the order
+    let mut reach = vec![false; n];
+    let mut stack = vec![0usize];
+    while let Some(b) = stack.pop() {
+        if std::mem::replace(&mut reach[b], true) {
+            continue;
+        }
+        for s in succs(&f.blocks[b].term) {
+            stack.push(s);
+        }
+    }
+    if reach.iter().any(|r| !r) {
+        let mut new_index = vec![usize::MAX; n];
+        let mut k = 0;
+        for b in 0..n {
+            if reach[b] {
+                new_index[b] = k;
+                k += 1;
+            }
+        }
+        let old = std::mem::take(&mut f.blocks);
+        f.blocks = old.into_iter().enumerate().filter(|(i, _)| reach[*i]).map(|(_, b)| b).collect();
+        for b in &mut f.blocks {
+            retarget(&mut b.term, &|t| new_index[t]);
+        }
+        changed = true;
+    }
+    changed
+}
+
+fn coalesce(f: &mut IrFunc) -> bool {
+    let mut nreads = vec![0usize; f.nvregs];
+    let mut ndefs = vec![0usize; f.nvregs];
+    for b in &f.blocks {
+        for i in &b.insts {
+            for u in uses(i) {
+                nreads[u] += 1;
+            }
+            if let Some(d) = def(i) {
+                ndefs[d] += 1;
+            }
+        }
+        for u in term_uses(&b.term) {
+            nreads[u] += 1;
+        }
+    }
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let mut i = 0;
+        while i + 1 < b.insts.len() {
+            if let Inst::Mov(v, Val::V(t)) = b.insts[i + 1].clone() {
+                if t != v && nreads[t] == 1 && ndefs[t] == 1 && def(&b.insts[i]) == Some(t) && t >= f.nparams {
+                    match &mut b.insts[i] {
+                        Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => *d = v,
+                        Inst::Call(d, ..) => *d = Some(v),
+                    }
+                    b.insts.remove(i + 1);
+                    changed = true;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+    changed
+}
+
+fn can_trap(i: &Inst, checked: bool) -> bool {
+    match i {
+        Inst::Bin(_, op, _, b) => match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => checked,
+            BinOp::Div | BinOp::Mod => !matches!(b, Val::Imm(c) if *c != 0 && *c != -1),
+            BinOp::Shl | BinOp::Shr => checked && !matches!(b, Val::Imm(k) if (0..64).contains(k)),
+            BinOp::AddW | BinOp::And | BinOp::Or | BinOp::Xor => false,
+        },
+        Inst::Neg(..) => checked,
+        Inst::Call(..) => true,
+        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) => false,
+    }
+}
+
+fn dce(f: &mut IrFunc) -> bool {
+    let live = liveness(f);
+    let checked = f.checked;
+    let mut changed = false;
+    for (bi, b) in f.blocks.iter_mut().enumerate() {
+        let mut alive = live.live_out[bi].clone();
+        for u in term_uses(&b.term) {
+            alive[u] = true;
+        }
+        let mut keep: Vec<bool> = vec![true; b.insts.len()];
+        for k in (0..b.insts.len()).rev() {
+            let inst = &mut b.insts[k];
+            if matches!(inst, Inst::Mov(d, Val::V(s)) if d == s) {
+                keep[k] = false;
+                changed = true;
+                continue;
+            }
+            match def(inst) {
+                Some(d) if !alive[d] => {
+                    if let Inst::Call(dst, ..) = inst {
+                        *dst = None; // the call stays, its unused result does not
+                        changed = true;
+                    } else if !can_trap(inst, checked) {
+                        keep[k] = false;
+                        changed = true;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            if let Some(d) = def(inst) {
+                alive[d] = false;
+            }
+            for u in uses(inst) {
+                alive[u] = true;
+            }
+        }
+        if keep.iter().any(|k| !k) {
+            let mut it = keep.iter();
+            b.insts.retain(|_| *it.next().unwrap());
+        }
+    }
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn func(checked: bool, nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, checked }
+    }
+
+    #[test]
+    fn constants_fold_and_propagate() {
+        let mut f = func(
+            true,
+            0,
+            3,
+            vec![Inst::Mov(0, Val::Imm(6)), Inst::Bin(1, BinOp::Mul, Val::V(0), Val::Imm(7)), Inst::Bin(2, BinOp::Add, Val::V(1), Val::Imm(0))],
+            Term::Ret(Val::V(2)),
+        );
+        optimize(&mut f);
+        assert!(f.blocks[0].insts.is_empty());
+        assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(42)));
+    }
+
+    #[test]
+    fn an_overflowing_constant_operation_is_kept_so_it_still_traps() {
+        let big = i64::MAX;
+        let mut f = func(true, 0, 1, vec![Inst::Bin(0, BinOp::Add, Val::Imm(big), Val::Imm(1))], Term::Ret(Val::V(0)));
+        optimize(&mut f);
+        assert_eq!(f.blocks[0].insts.len(), 1, "{:?}", f.blocks[0]);
+        // in a release build it wraps, and folds
+        let mut f = func(false, 0, 1, vec![Inst::Bin(0, BinOp::Add, Val::Imm(big), Val::Imm(1))], Term::Ret(Val::V(0)));
+        optimize(&mut f);
+        assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(i64::MIN)));
+    }
+
+    #[test]
+    fn a_dead_operation_that_can_trap_is_not_removed() {
+        // v1 = p0 + p0 is unused, but in a checked build it may overflow
+        let mut f = func(true, 1, 2, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::V(0))], Term::Ret(Val::Imm(0)));
+        optimize(&mut f);
+        assert_eq!(f.blocks[0].insts.len(), 1);
+        // in a release build nothing can trap, so it goes
+        let mut f = func(false, 1, 2, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::V(0))], Term::Ret(Val::Imm(0)));
+        optimize(&mut f);
+        assert!(f.blocks[0].insts.is_empty());
+        // a division by a variable can always trap
+        let mut f = func(false, 2, 3, vec![Inst::Bin(2, BinOp::Div, Val::V(0), Val::V(1))], Term::Ret(Val::Imm(0)));
+        optimize(&mut f);
+        assert_eq!(f.blocks[0].insts.len(), 1);
+    }
+
+    #[test]
+    fn division_edge_cases_are_not_folded() {
+        for (a, b) in [(5, 0), (i64::MIN, -1)] {
+            let mut f = func(true, 0, 1, vec![Inst::Bin(0, BinOp::Div, Val::Imm(a), Val::Imm(b))], Term::Ret(Val::V(0)));
+            optimize(&mut f);
+            assert_eq!(f.blocks[0].insts.len(), 1, "{a} // {b}");
+        }
+        let mut f = func(true, 0, 1, vec![Inst::Bin(0, BinOp::Div, Val::Imm(-7), Val::Imm(2))], Term::Ret(Val::V(0)));
+        optimize(&mut f);
+        assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(-3)), "truncates toward zero");
+    }
+
+    #[test]
+    fn branches_on_constants_and_empty_blocks_disappear() {
+        let f0 = Block { insts: vec![], term: Term::Br(Cc::Lt, Val::Imm(1), Val::Imm(2), 1, 2) };
+        let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
+        let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
+        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, checked: true };
+        optimize(&mut f);
+        assert_eq!(f.blocks.len(), 1);
+        assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));
+    }
+
+    #[test]
+    fn copies_are_forwarded_and_temporaries_coalesced() {
+        // t = a + 1; v = t; return v  ->  v = a + 1; return v
+        let mut f = func(true, 1, 3, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::Imm(1)), Inst::Mov(2, Val::V(1))], Term::Ret(Val::V(2)));
+        optimize(&mut f);
+        assert_eq!(f.blocks[0].insts.len(), 1, "{:?}", f.blocks[0]);
+    }
+}

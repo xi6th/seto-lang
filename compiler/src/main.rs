@@ -1,7 +1,10 @@
 mod codegen;
 mod lexer;
 mod modules;
+mod ir;
+mod lir;
 mod optimize;
+mod regalloc;
 mod parser;
 
 use modules::{Fail, Package, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
@@ -58,6 +61,8 @@ options:
                    declare a package (repeatable): `import NAME` reads DIR/src/lib.seto and
                    `import NAME.a.b` reads DIR/src/a/b.seto
   --runtime        the file is a runtime-mode source (low-level layer, no prelude), not a program
+  --emit-ir        like --emit-asm, with the register allocator's decisions as `# regalloc:` comments
+  --dump-types     like --emit-asm, with a `# types:` comment per declared variable (type, ownership, slot)
   --emit-runtime   write the generated assembly of the runtime's own Seto sources (-o file, default stdout)
   --version, -V    print the compiler version
   -h, --help       show this help
@@ -137,7 +142,7 @@ fn compile_runtime_sources(opt: bool) -> Result<String, Fail> {
         program.main.extend(p.main);
     }
     match codegen::Gen::new(false).runtime().compile(&program) {
-        Ok(asm) => Ok(format!("{}\n{}", if opt { optimize::optimize(&asm, false) } else { asm }, RT_HAND.join("\n"))),
+        Ok(asm) => Ok(format!("{}\n{}", if opt { optimize::run(&asm, false, false) } else { asm }, RT_HAND.join("\n"))),
         Err(msg) => Err(Fail { msg, files }),
     }
 }
@@ -202,7 +207,7 @@ fn runtime_objects(tmp: &Path, opt: bool) -> Result<Vec<PathBuf>, String> {
     let mut built = Vec::new();
     for n in names {
         let obj = tmp.join(format!("{n}.o"));
-        run(Command::new("as").arg(tmp.join(format!("{n}.s"))).arg("-o").arg(&obj), &format!("assembling the {n} runtime"))?;
+        run(assembler().arg(tmp.join(format!("{n}.s"))).arg("-o").arg(&obj), &format!("assembling the {n} runtime"))?;
         built.push(obj);
     }
     // Publish them for the next compile (copy then rename, so a concurrent reader never sees half a file).
@@ -216,6 +221,24 @@ fn runtime_objects(tmp: &Path, opt: bool) -> Result<Vec<PathBuf>, String> {
         }
     }
     Ok(built)
+}
+
+/// The assembler. It is told to pad branches so that none crosses a 32-byte boundary: on Skylake-family
+/// cores the JCC erratum makes such a jump slow (a hot loop ran three times slower for the shift of one
+/// instruction). Skipped when `as` does not know the option; `SETOC_AS_PAD=0` turns it off.
+fn assembler() -> Command {
+    use std::sync::OnceLock;
+    const FLAG: &str = "-mbranches-within-32B-boundaries";
+    static PAD: OnceLock<bool> = OnceLock::new();
+    let pad = *PAD.get_or_init(|| {
+        std::env::var("SETOC_AS_PAD").map_or(true, |v| v != "0")
+            && Command::new("as").arg("--help").output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains(FLAG))
+    });
+    let mut cmd = Command::new("as");
+    if pad {
+        cmd.arg(FLAG);
+    }
+    cmd
 }
 
 fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
@@ -235,7 +258,7 @@ fn link(asm: &str, out: &Path, opt: bool) -> Result<(), String> {
     let t = |n: &str| tmp.join(n);
     let result = (|| -> Result<(), String> {
         std::fs::write(t("prog.s"), asm).map_err(|e| e.to_string())?;
-        run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
+        run(assembler().arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
         let objects = runtime_objects(&tmp, opt)?;
         run(
             Command::new("ld").arg("-static").arg("-nostdlib").arg("-z").arg("noexecstack").arg("-o").arg(out).arg(t("prog.o")).args(&objects),
@@ -291,6 +314,7 @@ fn main() {
     let mut packages: Vec<Package> = Vec::new();
     let mut runtime_mode = false;
     let mut emit_runtime = false;
+    let mut emit_ir = false;
 
     let mut args = argv.into_iter();
     while let Some(a) = args.next() {
@@ -313,6 +337,14 @@ fn main() {
             "--no-libc" => {} // the only way to link now; accepted so old scripts keep working
             "--runtime" => runtime_mode = true,
             "--emit-runtime" => emit_runtime = true,
+            "--emit-ir" => {
+                emit_ir = true;
+                emit_asm = true;
+            }
+            "--dump-types" => {
+                codegen::set_dump_types(true);
+                emit_asm = true;
+            }
             "--release" | "-O" => checked = false,
             "--no-opt" | "-O0" => opt = false,
             _ if input.is_none() => input = Some(a),
@@ -344,6 +376,7 @@ fn main() {
         exit(1);
     });
 
+    ir::set_enabled(opt);
     let compiled = if runtime_mode {
         compile_runtime_program(Path::new(&input), src, &packages).map(|asm| (asm, Vec::new()))
     } else {
@@ -354,7 +387,7 @@ fn main() {
         exit(1);
     });
 
-    let asm = if opt { optimize::optimize(&asm, checked) } else { asm };
+    let asm = if opt { optimize::run(&asm, checked, emit_ir) } else { asm };
 
     let stem = Path::new(&input).file_stem().and_then(|s| s.to_str()).unwrap_or("a").to_string();
     if emit_asm {

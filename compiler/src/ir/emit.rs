@@ -1,0 +1,429 @@
+//! x86-64 from the allocated IR.
+//!
+//! The function has the usual frame (`push rbp; mov rbp, rsp; sub rsp, N`), so it can be called
+//! from anywhere the stack-machine code can, and it keeps rsp 16-byte aligned at every call. Spilled
+//! values and the saved callee-saved registers live in `[rbp - 8*(k+1)]`. Traps jump to two stubs at
+//! the end: the overflow stub and the zero-divisor stub, both of which realign the stack and call
+//! `rt_die` with the same messages as the stack-machine code.
+
+use super::alloc::{Alloc, Loc};
+use super::*;
+use std::fmt::Write;
+
+const ARGS: [&str; 6] = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"];
+
+#[derive(Clone, Copy)]
+enum Src {
+    Imm(i64),
+    Reg(&'static str),
+    Mem(usize),
+}
+
+struct E<'a> {
+    f: &'a IrFunc,
+    a: &'a Alloc,
+    out: String,
+    labels: usize,
+    needs_ovf: bool,
+    needs_div0: bool,
+}
+
+pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false };
+    e.function();
+    Compiled { text: e.out, needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
+}
+
+fn fits32(n: i64) -> bool {
+    i32::try_from(n).is_ok()
+}
+
+fn mem(s: usize) -> String {
+    format!("qword ptr [rbp - {}]", 8 * (s + 1))
+}
+
+impl E<'_> {
+    fn line(&mut self, s: &str) {
+        self.out.push_str("    ");
+        self.out.push_str(s);
+        self.out.push('\n');
+    }
+
+    fn block_label(&self, b: usize) -> String {
+        format!(".Lir_{}_{}", self.f.sym, b)
+    }
+
+    fn src(&self, v: Val) -> Src {
+        match v {
+            Val::Imm(n) => Src::Imm(n),
+            Val::V(x) => match self.a.loc[x] {
+                Loc::Reg(r) => Src::Reg(r),
+                Loc::Spill(s) => Src::Mem(s),
+                Loc::Unused => Src::Imm(0),
+            },
+        }
+    }
+
+    fn reg_of(&self, v: Val) -> Option<&'static str> {
+        match self.src(v) {
+            Src::Reg(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// `mov reg, <src>` (nothing when it already is there).
+    fn load(&mut self, reg: &str, s: Src) {
+        match s {
+            Src::Imm(n) => self.line(&format!("mov {reg}, {n}")),
+            Src::Reg(r) if r == reg => {}
+            Src::Reg(r) => self.line(&format!("mov {reg}, {r}")),
+            Src::Mem(m) => self.line(&format!("mov {reg}, {}", mem(m))),
+        }
+    }
+
+    /// Put the value in `reg` into the location of `d`.
+    fn store(&mut self, d: V, reg: &str) {
+        match self.a.loc[d] {
+            Loc::Reg(r) if r == reg => {}
+            Loc::Reg(r) => self.line(&format!("mov {r}, {reg}")),
+            Loc::Spill(s) => self.line(&format!("mov {}, {reg}", mem(s))),
+            Loc::Unused => {}
+        }
+    }
+
+    /// The register a result is computed in: its own register, or rax when it lives in memory.
+    fn target(&self, d: V) -> &'static str {
+        match self.a.loc[d] {
+            Loc::Reg(r) => r,
+            _ => "rax",
+        }
+    }
+
+    /// An operand text usable as the second operand of an ALU instruction (loads rcx for a wide
+    /// immediate).
+    fn operand(&mut self, s: Src) -> String {
+        match s {
+            Src::Imm(n) if fits32(n) => n.to_string(),
+            Src::Imm(n) => {
+                self.line(&format!("mov rcx, {n}"));
+                "rcx".to_string()
+            }
+            Src::Reg(r) => r.to_string(),
+            Src::Mem(m) => mem(m),
+        }
+    }
+
+    fn trap(&mut self, cc: &str) {
+        self.needs_ovf = true;
+        let target = format!(".Lovf_{}", self.f.sym);
+        self.line(&format!("j{cc} {target}"));
+    }
+
+    fn function(&mut self) {
+        let f = self.f;
+        let slots = self.a.nspill + self.a.saved.len();
+        let frame = (slots * 8).div_ceil(16) * 16;
+        let _ = writeln!(self.out, "{}:", f.sym);
+        self.line("push rbp");
+        self.line("mov rbp, rsp");
+        self.line("# seto-ir");
+        if frame > 0 {
+            self.line(&format!("sub rsp, {frame}"));
+        }
+        for (j, r) in self.a.saved.clone().into_iter().enumerate() {
+            let m = mem(self.a.nspill + j);
+            self.line(&format!("mov {m}, {r}"));
+        }
+        // parameters: the ones that live in memory first (they only read the argument registers), then the
+        // register-to-register moves as one parallel move
+        let mut moves: Vec<(&'static str, Src)> = Vec::new();
+        for (p, arg) in ARGS.iter().enumerate().take(f.nparams) {
+            match self.a.loc[p] {
+                Loc::Spill(s) => self.line(&format!("mov {}, {arg}", mem(s))),
+                Loc::Reg(r) => moves.push((r, Src::Reg(arg))),
+                Loc::Unused => {}
+            }
+        }
+        self.parallel_move(moves);
+        for (b, blk) in f.blocks.iter().enumerate() {
+            let _ = writeln!(self.out, "{}:", self.block_label(b));
+            for i in &blk.insts {
+                self.inst(i);
+            }
+            self.term(b, &blk.term);
+        }
+        if self.needs_ovf {
+            let _ = writeln!(self.out, ".Lovf_{}:", f.sym);
+            self.line("and rsp, -16");
+            self.line("lea rdi, [rip + .LCOVF]");
+            self.line("call rt_die");
+        }
+        if self.needs_div0 {
+            let _ = writeln!(self.out, ".Ldz_{}:", f.sym);
+            self.line("and rsp, -16");
+            self.line("lea rdi, [rip + .LCDIV0]");
+            self.line("call rt_die");
+        }
+    }
+
+    /// Several moves into registers at once, as if simultaneous: the register sources first (a cycle is
+    /// broken through rax), then the immediates and memory operands.
+    fn parallel_move(&mut self, moves: Vec<(&'static str, Src)>) {
+        let mut regs: Vec<(&'static str, &'static str)> = moves
+            .iter()
+            .filter_map(|(d, s)| match s {
+                Src::Reg(r) if r != d => Some((*d, *r)),
+                _ => None,
+            })
+            .collect();
+        while !regs.is_empty() {
+            let ready = (0..regs.len()).find(|&i| !regs.iter().enumerate().any(|(j, (_, s))| j != i && *s == regs[i].0));
+            match ready {
+                Some(i) => {
+                    let (d, s) = regs.remove(i);
+                    self.line(&format!("mov {d}, {s}"));
+                }
+                None => {
+                    let (d, s) = regs[0];
+                    self.line(&format!("mov rax, {s}"));
+                    regs[0] = (d, "rax");
+                }
+            }
+        }
+        for (d, s) in moves {
+            match s {
+                Src::Imm(n) => self.line(&format!("mov {d}, {n}")),
+                Src::Mem(m) => self.line(&format!("mov {d}, {}", mem(m))),
+                Src::Reg(_) => {}
+            }
+        }
+    }
+
+    fn inst(&mut self, i: &Inst) {
+        match i {
+            Inst::Mov(d, v) => {
+                let s = self.src(*v);
+                match (self.a.loc[*d], s) {
+                    (Loc::Unused, _) => {}
+                    (Loc::Reg(r), s) => self.load(r, s),
+                    (Loc::Spill(m), Src::Imm(n)) if fits32(n) => self.line(&format!("mov {}, {n}", mem(m))),
+                    (Loc::Spill(m), Src::Reg(r)) => self.line(&format!("mov {}, {r}", mem(m))),
+                    (Loc::Spill(_), s) => {
+                        self.load("rax", s);
+                        self.store(*d, "rax");
+                    }
+                }
+            }
+            Inst::Bin(d, op, a, b) => match op {
+                BinOp::Div | BinOp::Mod => self.divmod(*d, *op == BinOp::Mod, *a, *b),
+                BinOp::Shl | BinOp::Shr => self.shift(*d, *op == BinOp::Shl, *a, *b),
+                _ => self.alu(*d, *op, *a, *b),
+            },
+            Inst::Neg(d, a) => {
+                let tr = self.target(*d);
+                let s = self.src(*a);
+                self.load(tr, s);
+                self.line(&format!("neg {tr}"));
+                if self.f.checked {
+                    self.trap("o");
+                }
+                self.store(*d, tr);
+            }
+            Inst::Compl(d, a) => {
+                let tr = self.target(*d);
+                let s = self.src(*a);
+                self.load(tr, s);
+                self.line(&format!("not {tr}"));
+                self.store(*d, tr);
+            }
+            Inst::NotB(d, a) => {
+                let tr = self.target(*d);
+                let s = self.src(*a);
+                self.load(tr, s);
+                self.line(&format!("xor {tr}, 1"));
+                self.store(*d, tr);
+            }
+            Inst::Cmp(d, cc, a, b) => {
+                let (l, r) = self.cmp_operands(*a, *b);
+                self.line(&format!("cmp {l}, {r}"));
+                self.line(&format!("set{} al", cc.suffix()));
+                self.line("movzx eax, al");
+                self.store(*d, "rax");
+            }
+            Inst::Call(d, sym, args) => {
+                let moves: Vec<(&'static str, Src)> = args.iter().enumerate().map(|(k, a)| (ARGS[k], self.src(*a))).collect();
+                self.parallel_move(moves);
+                self.line(&format!("call {sym}"));
+                if let Some(d) = d {
+                    self.store(*d, "rax");
+                }
+            }
+        }
+    }
+
+    fn alu(&mut self, d: V, op: BinOp, a: Val, b: Val) {
+        let mnem = match op {
+            BinOp::Add | BinOp::AddW => "add",
+            BinOp::Sub => "sub",
+            BinOp::Mul => "imul",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            _ => "xor",
+        };
+        let (mut a, mut b) = (a, b);
+        let mut tr = self.target(d);
+        // `b` already sits in the register the result is built in
+        if self.reg_of(b) == Some(tr) && self.reg_of(a) != Some(tr) {
+            if op.commutative() {
+                std::mem::swap(&mut a, &mut b);
+            } else {
+                tr = "rax";
+            }
+        }
+        let sa = self.src(a);
+        self.load(tr, sa);
+        let sb = self.src(b);
+        let bt = self.operand(sb);
+        self.line(&format!("{mnem} {tr}, {bt}"));
+        if self.f.checked && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+            self.trap("o");
+        }
+        self.store(d, tr);
+    }
+
+    fn divmod(&mut self, d: V, is_mod: bool, a: Val, b: Val) {
+        match self.src(b) {
+            Src::Imm(0) => {
+                self.needs_div0 = true;
+                self.line(&format!("jmp .Ldz_{}", self.f.sym));
+            }
+            Src::Imm(c) if c != -1 => {
+                let sa = self.src(a);
+                self.load("rax", sa);
+                for l in crate::optimize::signed_div(c, is_mod) {
+                    self.out.push_str(&l);
+                    self.out.push('\n');
+                }
+                self.store(d, "rax");
+            }
+            sb => {
+                self.load("rcx", sb);
+                let sa = self.src(a);
+                self.load("rax", sa);
+                self.labels += 1;
+                let id = self.labels;
+                self.needs_div0 = true;
+                let sym = self.f.sym.clone();
+                self.line("test rcx, rcx");
+                self.line(&format!("jz .Ldz_{sym}"));
+                self.line("cmp rcx, -1");
+                self.line(&format!("jne .Lir_dv{id}_{sym}"));
+                if !is_mod {
+                    self.line("neg rax");
+                    if self.f.checked {
+                        self.trap("o");
+                    }
+                } else {
+                    if self.f.checked {
+                        self.line("mov rdx, -9223372036854775808");
+                        self.line("cmp rax, rdx");
+                        self.trap("e");
+                    }
+                    self.line("xor eax, eax");
+                }
+                self.line(&format!("jmp .Lir_dn{id}_{sym}"));
+                let _ = writeln!(self.out, ".Lir_dv{id}_{sym}:");
+                self.line("cqo");
+                self.line("idiv rcx");
+                if is_mod {
+                    self.line("mov rax, rdx");
+                }
+                let _ = writeln!(self.out, ".Lir_dn{id}_{sym}:");
+                self.store(d, "rax");
+            }
+        }
+    }
+
+    fn shift(&mut self, d: V, left: bool, a: Val, b: Val) {
+        let mnem = if left { "shl" } else { "sar" };
+        match self.src(b) {
+            Src::Imm(k) if (0..64).contains(&k) || !self.f.checked => {
+                let k = k & 63;
+                let tr = self.target(d);
+                let sa = self.src(a);
+                self.load(tr, sa);
+                self.line(&format!("{mnem} {tr}, {k}"));
+                self.store(d, tr);
+            }
+            Src::Imm(_) => {
+                // a constant shift amount out of range: always the overflow trap
+                self.needs_ovf = true;
+                self.line(&format!("jmp .Lovf_{}", self.f.sym));
+            }
+            sb => {
+                self.load("rcx", sb);
+                if self.f.checked {
+                    self.line("cmp rcx, 64");
+                    self.trap("ae");
+                } else {
+                    self.line("and rcx, 63");
+                }
+                let sa = self.src(a);
+                self.load("rax", sa);
+                self.line(&format!("{mnem} rax, cl"));
+                self.store(d, "rax");
+            }
+        }
+    }
+
+    /// The two operands of a `cmp`, loading what has to go through a register.
+    fn cmp_operands(&mut self, a: Val, b: Val) -> (String, String) {
+        let sa = self.src(a);
+        let sb = self.src(b);
+        let l = match sa {
+            Src::Reg(r) => r.to_string(),
+            Src::Mem(m) if !matches!(sb, Src::Mem(_)) => mem(m),
+            s => {
+                self.load("rax", s);
+                "rax".to_string()
+            }
+        };
+        let r = self.operand(sb);
+        (l, r)
+    }
+
+    fn term(&mut self, b: usize, t: &Term) {
+        let next = b + 1;
+        match t {
+            Term::Jmp(x) => {
+                if *x != next {
+                    let l = self.block_label(*x);
+                    self.line(&format!("jmp {l}"));
+                }
+            }
+            Term::Br(cc, a, c, yes, no) => {
+                let (l, r) = self.cmp_operands(*a, *c);
+                self.line(&format!("cmp {l}, {r}"));
+                let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
+                if *yes == next {
+                    self.line(&format!("j{} {ln}", cc.invert().suffix()));
+                } else {
+                    self.line(&format!("j{} {ly}", cc.suffix()));
+                    if *no != next {
+                        self.line(&format!("jmp {ln}"));
+                    }
+                }
+            }
+            Term::Ret(v) => {
+                let s = self.src(*v);
+                self.load("rax", s);
+                for (j, r) in self.a.saved.clone().into_iter().enumerate() {
+                    let m = mem(self.a.nspill + j);
+                    self.line(&format!("mov {r}, {m}"));
+                }
+                self.line("leave");
+                self.line("ret");
+            }
+        }
+    }
+}

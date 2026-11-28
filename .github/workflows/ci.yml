@@ -21,6 +21,7 @@ jobs:
         run: |
           cargo test --workspace
           python3 tools/fuzz/fuzz_opt.py 0 40
+          python3 tools/fuzz/fuzz_ir.py 0 40
       - name: Package manager
         run: tests/pkg/run.sh
       - name: Documentation examples
