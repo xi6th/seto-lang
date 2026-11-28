@@ -17,7 +17,6 @@ objcopy --weaken-symbol=rt_alloc --weaken-symbol=rt_calloc --weaken-symbol=rt_re
 as runtime/thread.s -o "$tmp/thread.o" || exit 1
 g++ -O1 -g -fsanitize=address,undefined -c tests/asan_alloc.cpp -o "$tmp/asan_alloc.o" || exit 1
 g++ -O1 -g -fsanitize=address,undefined -c runtime/rt.cpp -o "$tmp/rt.o" || exit 1
-g++ -O1 -g -fsanitize=address,undefined -c runtime/fmt.cpp -o "$tmp/fmt.o" || exit 1
 fail=0
 for f in tests/run-pass/*.seto; do
     if net_skipped "$f"; then continue; fi
@@ -27,7 +26,7 @@ for f in tests/run-pass/*.seto; do
     # shellcheck disable=SC2086
     if ./target/debug/setoc "$f" $flags --emit-asm -o "$tmp/t.s" 2>"$tmp/err" \
         && as "$tmp/t.s" -o "$tmp/t.o" \
-        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/rtseto.o" "$tmp/thread.o" "$tmp/asan_alloc.o" "$tmp/rt.o" "$tmp/fmt.o" -pthread -o "$tmp/t" \
+        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/rtseto.o" "$tmp/thread.o" "$tmp/asan_alloc.o" "$tmp/rt.o" -pthread -o "$tmp/t" \
         && net_run "$f" env SETO_DEBUG_LEAKS=1 "$tmp/t" "${pargs[@]}" <"$in" >/dev/null 2>"$tmp/err" && [ ! -s "$tmp/err" ]; then
         :
     else
@@ -41,7 +40,7 @@ for d in tests/modules/*/; do
     if { if [ -f "$d/flags" ]; then (cd "$d" && "$root/target/debug/setoc" main.seto $(cat flags) --emit-asm -o "$tmp/t.s"); \
          else ./target/debug/setoc "$d/main.seto" --emit-asm -o "$tmp/t.s"; fi; } 2>"$tmp/err" \
         && as "$tmp/t.s" -o "$tmp/t.o" \
-        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/rtseto.o" "$tmp/thread.o" "$tmp/asan_alloc.o" "$tmp/rt.o" "$tmp/fmt.o" -pthread -o "$tmp/t" \
+        && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/rtseto.o" "$tmp/thread.o" "$tmp/asan_alloc.o" "$tmp/rt.o" -pthread -o "$tmp/t" \
         && SETO_DEBUG_LEAKS=1 "$tmp/t" </dev/null >/dev/null 2>"$tmp/err" && [ ! -s "$tmp/err" ]; then
         :
     else

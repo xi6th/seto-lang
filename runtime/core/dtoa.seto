@@ -1,0 +1,278 @@
+# Seto runtime: float -> text, exactly. The digits of a double come from bignum arithmetic
+# (bignum.seto), so nothing here rounds: the shortest digits that read back as the same double, and
+# the correctly rounded digits for {:.2f} and {:e}, are both exact.
+#
+#   dt_gen(bits, mode, arg, rec)   produces the digits of a finite, nonzero double (sign ignored):
+#       mode 0: the SHORTEST digit string that reads back as the same double (Steele-White /
+#               Burger-Dybvig free-format). Of the shortest strings the closest one wins, and an exact
+#               tie rounds up, like the C++ runtime this replaces.
+#       mode 1: the digits of {:.<arg>f}: as many digits as end at the arg-th place after the point.
+#       mode 2: the digits of {:.<arg>e}: arg + 1 digits.
+#       Exact modes round to nearest, ties to even, on the exact value (as glibc's printf does).
+#   The result is in rec: [0] = n digits, [8] = k, digit i (a number 0..9) at byte 16 + i, and the
+#   value is 0.d0 d1 d2 ... * 10^k. n == 0 means the value rounded to zero (mode 1 only).
+#   rec needs 16 + n bytes; mode 0 produces at most 17 digits, modes 1 and 2 at most
+#   max(arg, 0) + 312 (use dt_rec_size).
+#
+#   dt_float_text(bits, buf) -> length     the default text, laid out like Rust's {:?}: 2.0, 0.1,
+#                                          1e16, 1.5e-7, -0.0, NaN, inf. buf needs 40 bytes.
+
+# Bytes a digit record needs for a precision.
+def dt_rec_size(prec: i64) -> i64:
+    if prec < 0:
+        prec = 0
+    return 16 + prec + 340
+
+def dt_gen(bits: u64, mode: i64, arg: i64, rec: ptr):
+    be = i64((bits >> 52) & 0x7FF)
+    fr: u64 = bits & 0xFFFFFFFFFFFFF
+    f: u64 = fr
+    e = -1074
+    if be != 0:
+        f = fr | 0x10000000000000
+        e = be - 1075
+    inclusive = (f & 1) == 0            # a boundary reads back as f when f is even (round half even)
+    unequal = be > 1 and fr == 0        # f is a power of two: the gap below is half the gap above
+
+    blk = bg_block(5)
+    r = bg_at(blk, 0)
+    s = bg_at(blk, 1)
+    mp = bg_at(blk, 2)
+    t = bg_at(blk, 3)
+    mm = mp
+    if unequal:
+        mm = bg_at(blk, 4)
+    # r / s = the value; mp / s and mm / s = half the gap above and below it.
+    if e >= 0:
+        if unequal:
+            bg_set(r, f)
+            bg_shl(r, e + 2)
+            bg_set(s, 4)
+            bg_set(mp, 1)
+            bg_shl(mp, e + 1)
+            bg_set(mm, 1)
+            bg_shl(mm, e)
+        else:
+            bg_set(r, f)
+            bg_shl(r, e + 1)
+            bg_set(s, 2)
+            bg_set(mp, 1)
+            bg_shl(mp, e)
+    else:
+        if unequal:
+            bg_set(r, f)
+            bg_shl(r, 2)
+            bg_set(s, 1)
+            bg_shl(s, 2 - e)
+            bg_set(mp, 2)
+            bg_set(mm, 1)
+        else:
+            bg_set(r, f)
+            bg_shl(r, 1)
+            bg_set(s, 1)
+            bg_shl(s, 1 - e)
+            bg_set(mp, 1)
+
+    # k: the smallest power of ten above the value (above the upper boundary for mode 0).
+    top = i64(bsr(f))
+    k = f64_to_i64(f64_ceil(i64_to_f64(e + top) * 0.30102999566398114 - 0.0000000001))
+    if k >= 0:
+        bg_mul_pow10(s, k)
+    else:
+        bg_mul_pow10(r, 0 - k)
+        bg_mul_pow10(mp, 0 - k)
+        if unequal:
+            bg_mul_pow10(mm, 0 - k)
+    while True:
+        again = False
+        if mode == 0:
+            bg_copy(t, r)
+            bg_add(t, mp)
+            c = bg_cmp(t, s)
+            again = c > 0 or (inclusive and c == 0)
+        else:
+            again = bg_cmp(r, s) >= 0
+        if not again:
+            break
+        bg_muladd(s, 10, 0)
+        k += 1
+
+    nd = 0
+    if mode == 0:
+        while True:
+            bg_muladd(r, 10, 0)
+            bg_muladd(mp, 10, 0)
+            if unequal:
+                bg_muladd(mm, 10, 0)
+            d = bg_divrem_digit(r, s)
+            c1 = bg_cmp(r, mm)
+            tc1 = c1 < 0 or (inclusive and c1 == 0)
+            bg_copy(t, r)
+            bg_add(t, mp)
+            c2 = bg_cmp(t, s)
+            tc2 = c2 > 0 or (inclusive and c2 == 0)
+            if (not tc1) and (not tc2):
+                store8(rec + 16 + nd, d)
+                nd += 1
+                continue
+            if tc1 and tc2:
+                bg_copy(t, r)
+                bg_shl(t, 1)
+                if bg_cmp(t, s) >= 0:
+                    d += 1
+            elif tc2:
+                d += 1
+            store8(rec + 16 + nd, d)
+            nd += 1
+            break
+    else:
+        ndig = arg + 1
+        if mode == 1:
+            ndig = k + arg
+        if ndig < 0:
+            store64(rec, 0)
+            store64(rec + 8, 0)
+            rt_free(blk)
+            return
+        while nd < ndig:
+            bg_muladd(r, 10, 0)
+            store8(rec + 16 + nd, bg_divrem_digit(r, s))
+            nd += 1
+        bg_copy(t, r)
+        bg_shl(t, 1)
+        c = bg_cmp(t, s)
+        up = c > 0
+        if c == 0 and nd > 0:
+            up = (load8(rec + 16 + nd - 1) & 1) == 1
+        if up:
+            i = nd - 1
+            while i >= 0 and load8(rec + 16 + i) == 9:
+                store8(rec + 16 + i, 0)
+                i -= 1
+            if i >= 0:
+                store8(rec + 16 + i, load8(rec + 16 + i) + 1)
+            else:
+                k += 1
+                if nd == 0:
+                    nd = 1
+                store8(rec + 16, 1)
+    store64(rec, nd)
+    store64(rec + 8, k)
+    rt_free(blk)
+
+# ---- the default text ---------------------------------------------------------------------------
+
+def dt_put(buf: ptr, p: i64, text: ptr) -> i64:        # append a literal string, returns the new length
+    n = i64(load64(text + 16))
+    memcpy(buf + p, text + 24, n)
+    return p + n
+
+# The decimal digits of a (non-negative) number, appended at buf + p; returns the new length.
+def dt_put_int(buf: ptr, p: i64, v: i64) -> i64:
+    tmp = buf + p + 24
+    end = tmp
+    start = u64_to_buf(end, u64(v))
+    n = end - start
+    memmove(buf + p, start, n)
+    return p + n
+
+@export("rt_float_text")
+def rt_float_text(bits: i64, buf: ptr) -> i64:
+    b: u64 = u64(bits)
+    neg = (b >> 63) != 0
+    mag: u64 = b & 0x7FFFFFFFFFFFFFFF
+    if mag > 0x7FF0000000000000:
+        return dt_put(buf, 0, lit("NaN"))
+    p = 0
+    if neg:
+        store8(buf, 45)
+        p = 1
+    if mag == 0x7FF0000000000000:
+        return dt_put(buf, p, lit("inf"))
+    if mag == 0:
+        return dt_put(buf, p, lit("0.0"))
+    rec = rt_alloc(16 + 24)
+    dt_gen(mag, 0, 0, rec)
+    nd = i64(load64(rec))
+    x = i64(load64(rec + 8)) - 1                   # the decimal exponent of the first digit
+    dig = rec + 16
+    if x >= -4 and x < 16:
+        if x < 0:
+            store8(buf + p, 48)
+            store8(buf + p + 1, 46)
+            p += 2
+            z = 0 - x - 1
+            while z > 0:
+                store8(buf + p, 48)
+                p += 1
+                z -= 1
+            i = 0
+            while i < nd:
+                store8(buf + p, 48 + load8(dig + i))
+                p += 1
+                i += 1
+        else:
+            i = 0
+            while i <= x:
+                c = 48
+                if i < nd:
+                    c = 48 + load8(dig + i)
+                store8(buf + p, c)
+                p += 1
+                i += 1
+            store8(buf + p, 46)
+            p += 1
+            if nd > x + 1:
+                i = x + 1
+                while i < nd:
+                    store8(buf + p, 48 + load8(dig + i))
+                    p += 1
+                    i += 1
+            else:
+                store8(buf + p, 48)
+                p += 1
+    else:
+        store8(buf + p, 48 + load8(dig))
+        p += 1
+        if nd > 1:
+            store8(buf + p, 46)
+            p += 1
+            i = 1
+            while i < nd:
+                store8(buf + p, 48 + load8(dig + i))
+                p += 1
+                i += 1
+        store8(buf + p, 101)
+        p += 1
+        if x < 0:
+            store8(buf + p, 45)
+            p += 1
+            x = 0 - x
+        p = dt_put_int(buf, p, x)
+    rt_free(rec)
+    return p
+
+# The default text as a string.
+@export("rt_str_from_float")
+def rt_str_from_float(bits: i64) -> ptr:
+    buf = rt_alloc(48)
+    n = rt_float_text(bits, buf)
+    s = rt_str_alloc(n)
+    memcpy(s + 24, buf, n)
+    rt_free(buf)
+    return s
+
+@export("rt_print_float")
+def rt_print_float(bits: i64):
+    buf = rt_alloc(48)
+    n = rt_float_text(bits, buf)
+    store8(buf + n, 10)
+    rt_write(1, buf, n + 1)
+    rt_free(buf)
+
+@export("rt_write_float")
+def rt_write_float(bits: i64):
+    buf = rt_alloc(48)
+    n = rt_float_text(bits, buf)
+    rt_write(1, buf, n)
+    rt_free(buf)

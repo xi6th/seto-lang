@@ -1,0 +1,6 @@
+# libm (runtime/core/math.seto): sin cos exp log atan sqrt pow per iteration
+acc = 0.0
+for i in range(1, 200000):
+    x = f64(i) * 0.001
+    acc += sin(x) + cos(x) + exp(x * 0.01) + log(x) + atan(x) + sqrt(x) + pow(x, 1.5)
+print(acc)

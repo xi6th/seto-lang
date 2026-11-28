@@ -1,0 +1,7 @@
+# Float -> text: the shortest round-trip digits (runtime/core/dtoa.seto)
+total = 0
+x = 0.1
+for i in range(300000):
+    total += len(str(x))
+    x = x * 1.0000001 + 0.37
+print(total)

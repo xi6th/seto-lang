@@ -23,6 +23,15 @@ runtime/
   start.s              _start (only for programs linked without libc)
   thread.s             rt_clone (start a thread), the per-thread register (rt_tls_*), a weak rt_drop
   rt.cpp, stdlib_rt.cpp, dict_rt.cpp, fmt.cpp     the C++ that is left
+  core/bignum.seto     bignums (32-bit limbs) for exact float conversion
+  core/dtoa.seto       float -> text: shortest digits and exact fixed/exp digits
+  core/strtod.seto     text -> float and integer (strtod, strtol), Eisel-Lemire fast path
+  core/num.seto        integer text, f2i, fmod, gcd, ipow, random numbers, the clock
+  core/fmt.seto        the f-string formatter, print(a, b, sep=, end=)
+  core/math.seto       libm in double-double arithmetic (+ math_tables.seto, strtod_table.seto: generated)
+  start.s              _start (only for programs linked without libc)
+  thread.s             rt_clone, the way to start a thread
+  rt.cpp, stdlib_rt.cpp, dict_rt.cpp, conc.cpp     the C++ that is left
 tests/runtime/         tests of the low-level layer and of the runtime, linked without libc
 ```
 
@@ -296,6 +305,94 @@ and sends its queries again (as glibc without nscd did).
 can run a fake DNS server on a high port; leave them unset otherwise. `rt_net_literal(host, out)` and
 `rt_net_resolve(host, out, max)` are exported for the runtime-mode tests (the literal parser, and the full
 resolution without connecting).
+### Numbers (`core/num.seto`, `bignum`, `dtoa`, `strtod`, `fmt`, `math`)
+
+No libc: every conversion between numbers and text, and the math library, is Seto code.
+
+* **Float -> text** (`dtoa.seto`, exported `rt_float_text`, `rt_str_from_float`, `rt_print_float`,
+  `rt_write_float`). The digits come from exact bignum arithmetic (`bignum.seto`: 32-bit limbs, one per
+  64-bit word). The *shortest* string that reads back as the same double is generated Steele-White /
+  Burger-Dybvig style (boundaries are inclusive when the mantissa is even, the gap below a power of two is
+  half the gap above); among the shortest strings the closest wins and an exact tie rounds up. The layout
+  is Rust's `{:?}`: positional for `1e-4 <= |x| < 1e16`, `1e16` / `1.5e-7` otherwise, `2.0`, `-0.0`, `NaN`,
+  `inf`. `rt_float_text(bits, buf)` writes into a 40-byte buffer for C++ that still needs the text.
+  Because the generator is exact, it prints Rust's digits also for the powers of two, where the C++
+  printer it replaces (fewest digits that round-trip *at the nearest p-digit decimal*) was sometimes one
+  digit too long: 46 of 10052 test values, e.g. `7.1202363472230444e-307` against Rust's
+  `7.120236347223045e-307`.
+* **Exact fixed and exponent digits** (`dt_gen`, modes 1 and 2): the digits of `{:.Nf}` and `{:.Ne}`
+  with correct rounding (ties to even) of the exact binary value, any precision; `fm_fast_fixed`
+  (`fmt.seto`) does `{:.Nf}` without a bignum when `|v| < 2^53` and `N <= 19`, in exact 128-bit integer
+  arithmetic.
+* **Text -> float** (`strtod.seto`, `rt_strtod(p, n, out)`, `rt_str_to_float`, `rt_parse_float_*`): C's
+  `strtod` syntax (white space, sign, `inf`, `infinity`, `nan`, `nan(...)`, hex floats) and always the
+  nearest double. Three paths: Clinger (mantissa below 2^53, power of ten up to 22: one multiplication),
+  `sd_fast` (Eisel-Lemire's idea with a table of 128-bit powers of five, `strtod_table.seto`, with its own
+  error analysis: it answers unless the rounding is within 3 units of half-way) and `sd_slow` (exact
+  bignum division, up to 800 digits plus a sticky bit). `rt_str_to_int` / `rt_parse_int_*` are `strtol`.
+  *Behaviour changes*: `int("   ")` and `float("   ")` (only spaces) used to return 0 by accident and now
+  stop with `invalid literal for int()`/`float()`, as Python does.
+* **Formatting** (`fmt.seto`): `rt_fmt_int`, `rt_fmt_float`, `rt_fmt_str`, `rt_fstr_join`,
+  `rt_print_args`, byte for byte what `fmt.cpp` did (fill, alignment, width, `0` padding, `,` grouping,
+  `+`, `x X b o`, `nan`/`inf` as printf writes them). Width and precision count UTF-8 characters.
+  Precision is capped at 1,000,000 digits (the C++ silently truncated its output at 511 bytes).
+* **Integers** (`num.seto`): `rt_str_from_int/uint`, `rt_write_int/uint`, `rt_int_text`/`rt_uint_text`
+  (for C++), `rt_f2i` and `rt_u64_to_f64` (the saturating `as` casts), `rt_float_rem` (an exact `fmod` by
+  shifting and subtracting mantissas), `rt_gcd`, `rt_ipow` (square-and-multiply with exact overflow
+  detection; wrapping mode computes mod 2^64), `rt_rand_seed/int` (xorshift), `rt_time_ms`
+  (`clock_gettime`). `rt_num_release(s)` frees a string and counts it as dropped, for runtime-mode tests.
+* **libm** (`math.seto`: `rt_sin cos tan asin acos atan atan2 exp log log2 log10 pow hypot sqrt floor ceil
+  trunc fabs round`). Everything is computed in *double-double* arithmetic (an unevaluated sum `hi + lo`,
+  about 106 bits; `two_sum` and Veltkamp splitting, no FMA needed), so the result is the correctly rounded
+  double except when the exact value is within about 2^-100 of a rounding boundary. exp reduces by
+  `ln 2` and sums the Taylor series; log is `2 atanh((m-1)/(m+1))` plus `e ln 2`; sin and cos reduce
+  by `pi/2` (Cody-Waite with four 33-bit pieces below `|x| = 10^6`, Payne-Hanek with 1280 bits of
+  `2/pi` above), asin/acos/atan2 are built on atan (three half-angle steps then a series), pow is
+  `exp(y log x)` in double-double (square-and-multiply for small integer exponents), hypot scales and
+  uses a double-double square root. Subnormal results are rounded once (`lm_scale_dd`). Special values
+  follow C99 Annex F (signed zeros, `pow(-1, +-inf) = 1`, `pow(x, +-0) = 1`, domain errors give the default
+  NaN). The series tails are summed in plain double where they are below 2^-52 of the result.
+  The constants and coefficients are generated, not typed (`tools/fuzz/gen_math_consts.py`,
+  `gen_strtod_table.py`).
+
+Accuracy, measured with `tools/fuzz/math_diff.py 8000 21` (glibc 2.41 through `ctypes`, plus exact decimal
+references for a subsample), over each function's whole domain, tiny and huge arguments, the neighbourhood
+of multiples of pi/2, of 1 and of the overflow and underflow limits, and the special values:
+
+| function | samples | differs from glibc | by more than 1 ulp | checked against the exact value | ours wrong | glibc wrong |
+|---|---|---|---|---|---|---|
+| sin | 8028 | 12 | 0 | 594 | 0 | 1 |
+| cos | 8028 | 4 | 0 | 595 | 0 | 0 |
+| tan | 8028 | 8 | 0 | 595 | 0 | 0 |
+| asin | 8028 | 5 | 0 | 493 | 0 | 1 |
+| acos | 8028 | 6 | 0 | 472 | 0 | 0 |
+| atan | 8028 | 3 | 0 | 595 | 0 | 0 |
+| exp | 8028 | 6 | 0 | 578 | 0 | 1 |
+| log | 8035 | 0 | 0 | 592 | 0 | 0 |
+| log2 | 8035 | 4 | 0 | 592 | 0 | 0 |
+| log10 | 8035 | 523 | 0 | 592 | 0 | 35 (glibc's log10 is not correctly rounded) |
+| pow | 8055 | 3 | 0 | 543 | 0 | 0 |
+| atan2 | 8055 | 2 | 0 | 543 | 0 | 0 |
+| hypot | 8055 | 13 | 0 | 579 | 0 | 0 |
+| fmod | 8055 | 0 | 0 | exact | 0 | 0 |
+| sqrt floor ceil trunc fabs round | 8028 each | 0 | 0 | exact | 0 | 0 |
+
+Every function is within 1 ulp of glibc on every sample, and ours is the correctly rounded double on every
+sample that was checked against the exact value (glibc itself is off by one ulp on a few).
+
+Speed (`bench/runtime/run.sh`, release, seconds; old = the C++/glibc runtime before this port):
+float printing 1.16 vs 3.47 (3x faster: the old printer ran snprintf and strtod up to 17 times), float
+parsing 0.037 vs 0.044, `{:.3f}`/`{:e}`/`{:>8}` formatting 0.44 vs 0.28 (`{:e}` still uses the bignum
+path), libm 1.5 vs 0.017: **about 1 microsecond per transcendental call against 25 ns for glibc**. That
+is the price of exact rounding in a stack-machine code generator without FMA; a Ziv-style fast path
+(a table-driven double evaluation with an error bound, double-double only when the rounding is close)
+would recover most of it.
+
+Differential tools (all need the built `setoc`, and python3; none run in CI because they are long):
+`tools/fuzz/math_diff.py [n] [seed] [functions]` (libm), `parse_diff.py [n] [seed]` (strtod and the
+printer, against Python's `float` and `repr`), `fmt_diff.py [n] [seed]` ({:.Nf}/{:e} against Python's `%`).
+The committed tests are generated by `tools/fuzz/gen_float.py` (Rust, Python and the reference C++
+`ref_numfmt.cpp` as oracles) and `gen_math.py`.
 
 ### Starting a thread (`thread.s`)
 
@@ -454,11 +551,7 @@ Static helpers used everywhere: `list_alloc`, `list_push`, `obj_alloc`, `tuple_a
 | `rt_obj_from_rev` `rt_obj_new` `rt_obj_new_dyn` `rt_itable` `rt_implements` `rt_isinstance` `rt_obj_clone` `rt_obj_eq` `rt_print_obj` `rt_str_from_obj` | `malloc`(done), `std::string` | straight port; repr via `buf.seto` |
 | `rt_tuple_from_rev` `rt_tuple_clone` `rt_tuple_eq` `rt_print_tuple` `rt_str_from_tuple` | `std::string` | `buf.seto` |
 | `rt_list_*` (`from_rev append len get addr set pop slice concat eq contains clone`) `rt_str_from_list` `rt_print_list` | `memcpy`/`memcmp`, `std::string` | intrinsics, `buf.seto` |
-| `rt_str_*` (`index contains len eq concat slice clone`) `rt_str_from_int/uint/bool` | `memcmp`, `memchr`, `snprintf` | intrinsics, `u64_to_buf` |
-| `rt_str_to_int` `rt_str_to_float` | `strtol`, `strtod` | own integer parser (overflow detection as C's `strtol` does, `fatal("invalid literal for int()")`), own float parser (below) |
-| `rt_print_float` `rt_str_from_float` `fmt_float` | `snprintf("%.*e")`, `strtod`, `std::string`, `isnan`, `signbit`, `atoi` | **shortest round-trip printing** laid out like Rust's `{:?}` (`2.0`, `1e16`, `1.5e-7`, `-0.0`, `NaN`, `inf`): Ryu (needs `mulhi`) or Grisu with a fallback; it must reproduce the current ties-round-up rule (see the comment in `fmt_float`) |
-| `rt_float_rem` | `fmod` | exact `fmod` on the bits (align exponents, subtract) |
-| `rt_f2i` `rt_u64_to_f64` | `ldexp`, `isnan` | bit tests and `f64_to_i64`; exact for the unsigned range |
+| `rt_str_*` (`index contains len eq concat slice clone`) `rt_str_from_bool` (`rt_str_from_int/uint` are in `core/num.seto`) | `memcmp`, `memchr` | intrinsics, `u64_to_buf` |
 | `rt_sleep_ms` | `usleep` | `nanosleep` (syscall 35) |
 | ~~`rt_tcp_open`~~ | | **Done** (`core/net.seto`: own resolver, raw sockets). |
 | `LeakInit` (static constructor), `rt_init_c`, `rt_set_leak_hook` | `atexit`, `environ` | disappears: `rt_start` does it |
@@ -469,15 +562,12 @@ Static helpers used everywhere: `list_alloc`, `list_push`, `obj_alloc`, `tuple_a
 |---|---|---|
 | `rt_str_upper lower capitalize strip lstrip rstrip startswith endswith find rfind count replace split split_ws splitlines join isupper islower ljust rjust zfill repeat`, `rt_list_repeat` | `std::string`, `toupper`/`tolower`/`isupper`/`islower`, `memcmp` | ASCII tables (`table8`), `buf.seto`, `memcmp` |
 | `rt_ord rt_chr` | none | straight port |
-| `rt_parse_int_ok/_val`, `rt_parse_float_ok/_val` | `strtol`, `strtod`, `errno` | own parsers; the float one must round correctly (Eisel-Lemire with a big-integer fallback) |
-| math: `rt_sqrt floor ceil round trunc sin cos tan asin acos atan exp log log10 log2 pow atan2 hypot` (the `F1`/`F2` macros) | libm | `f64_sqrt` / `f64_floor` / `f64_ceil` / `f64_trunc` are single instructions; `round` is half away from zero (not `round_even`); the transcendental ones need fdlibm-style implementations (argument reduction plus polynomials). **Compare with glibc over a large sample**: tests print these values to 17 digits |
-| `rt_gcd rt_ipow rt_rand_seed rt_rand_int` | none | straight port (xorshift state in a global) |
-| `rt_time_ms` | `gettimeofday` | `clock_gettime` (syscall 228) or `gettimeofday` (96) |
+| ~~`rt_parse_int_*`, `rt_parse_float_*`, the math functions, `rt_gcd rt_ipow rt_rand_*`, `rt_time_ms`~~ | | **Done** (`core/num.seto`, `strtod.seto`, `math.seto`). |
 | ~~`rt_args`~~ | | **Done** (`core/io.seto`, from `rt_argc`/`rt_argv`). |
 | ~~`rt_rl_next rt_io_take`~~ | | **Done** (`core/io.seto`). |
 | ~~`rt_file_read rt_file_write`~~ | | **Done** (`core/io.seto`, with the `strerror` table). |
 | ~~`rt_env_get`~~ | | **Done** (`core/io.seto`). |
-| `rt_write_float`, `rt_write_list`, `rt_write_obj` (and `rt_write_dict` in `dict_rt.cpp`) | `std::string`, `fmt_float` | `rt_write_int/uint/bool/str` are **done** (`core/io.seto`); these need the shortest float printer and the object repr, then are the same one-`write` helpers |
+| `rt_write_list`, `rt_write_obj` (and `rt_write_dict` in `dict_rt.cpp`) | `std::string` | `rt_write_int/uint/float/bool/str` are done; these need `buf.seto` and the object port. |
 | `rt_list_sort sorted reverse reversed clear insert remove pop_at index count extend min max sum_int sum_float` | `std::stable_sort`, `std::reverse` | merge sort, loops; keep the exact error messages (`min() of an empty list`, ...) |
 
 ### `dict_rt.cpp` (249 lines)
@@ -497,17 +587,14 @@ clone; `rt_conc_live` is kept only because `rt.cpp`'s `LeakInit` still registers
 exported under that name; and any code a task runs may use the per-thread storage but must not install
 its own `GS` block.
 
-### `fmt.cpp` (160 lines)
+### `fmt.cpp`, the number parts of `rt.cpp` and `stdlib_rt.cpp`
 
-`rt_fmt_int` (`{:>8}`, `{:08d}`, `{:x}`, `{:b}`, ... with fill, align, width, flags), `rt_fmt_float`
-(`{:.2f}`, `{:e}`, ...), `rt_fmt_str`, `rt_fstr_join`, `rt_print_args`. Uses `snprintf` for integers and
-floats: integers are radix conversion plus padding (straight port); fixed and scientific float
-formatting need **exact decimal expansion with correct rounding** (a small big-integer or Ryu's
-`d2fixed`), shared with the shortest printer in `rt.cpp`.
+Done: see *Numbers* above (`core/num.seto`, `dtoa`, `strtod`, `fmt`, `math`). `fmt.cpp` is gone. What remains of the
+C++ calls into them through `rt_float_text`, `rt_int_text` and `rt_uint_text`.
 
 ### The last step
 
-When no C++ is left: delete `rt.cpp`, `stdlib_rt.cpp`, `dict_rt.cpp`, `fmt.cpp` and the
+When no C++ is left: delete `rt.cpp`, `stdlib_rt.cpp`, `dict_rt.cpp` and the
 `g++` branch of `link` in `compiler/src/main.rs`, make `--no-libc` the only mode, remove
 `rt_init_c`/`rt_set_leak_hook` and the allocator shim of `tests/asan.sh` (there is no ASan without libc:
 drop `tests/asan.sh` or keep only a UBSan-free variant; the debug mode and the leak counter replace
@@ -517,8 +604,8 @@ it), and run `./x all`.
 
 1. **Objects and containers** (`rt.cpp` drop/clone/eq/repr for objects, tuples, lists, strings; the
    string methods of `stdlib_rt.cpp`; `buf.seto`; `dict_rt.cpp`).
-2. **Numbers** (float printing and parsing, `fmt.cpp`, libm, integer parsing).
-3. **Concurrency and time** (`conc.cpp`, futexes, `rt_sleep_ms`: done; `rt_time_ms` is with the numbers).
+2. **Numbers**: done (`core/num.seto`, `fmt.seto`, `math.seto`, ...).
+3. **Concurrency and time**: done (`core/conc.seto`; `rt_time_ms` is in `num.seto`).
 4. **I/O and network**: done (`core/io.seto`, `core/net.seto`).
 
 They touch different files, so they merge cleanly; the shared contracts are the ABI and layouts above,

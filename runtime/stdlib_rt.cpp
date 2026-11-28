@@ -239,112 +239,10 @@ Str *rt_chr(long c) {
     return mkstr(&ch, 1);
 }
 
-// int("..") / float("..") that report failure instead of stopping: used by parse_int / parse_float
-static bool parse_long(const Str *s, long *out) {
-    long a = 0, b = s->len;
-    while (a < b && is_ws(s->data[a])) a++;
-    while (b > a && is_ws(s->data[b - 1])) b--;
-    if (a == b) return false;
-    std::string t(s->data + a, (size_t)(b - a));
-    char *end = nullptr;
-    errno = 0;
-    long v = std::strtol(t.c_str(), &end, 10);
-    if (errno != 0 || *end != 0) return false;
-    *out = v;
-    return true;
-}
-
-static bool parse_dbl(const Str *s, double *out) {
-    long a = 0, b = s->len;
-    while (a < b && is_ws(s->data[a])) a++;
-    while (b > a && is_ws(s->data[b - 1])) b--;
-    if (a == b) return false;
-    std::string t(s->data + a, (size_t)(b - a));
-    char *end = nullptr;
-    double v = std::strtod(t.c_str(), &end);
-    if (*end != 0) return false;
-    *out = v;
-    return true;
-}
-
-long rt_parse_int_ok(Str *s) { long v; return parse_long(s, &v); }
-long rt_parse_int_val(Str *s) { long v = 0; parse_long(s, &v); return v; }
-long rt_parse_float_ok(Str *s) { double v; return parse_dbl(s, &v); }
-long rt_parse_float_val(Str *s) { double v = 0; parse_dbl(s, &v); return as_bits(v); }
-
-// ---------------------------------------------------------------- math (floats are bit patterns)
-#define F1(name, expr) long rt_##name(long a) { double x = as_double(a); return as_bits(expr); }
-#define F2(name, expr) long rt_##name(long a, long b) { double x = as_double(a), y = as_double(b); return as_bits(expr); }
-F1(sqrt, std::sqrt(x))
-F1(floor, std::floor(x))
-F1(ceil, std::ceil(x))
-F1(round, std::round(x))
-F1(trunc, std::trunc(x))
-F1(sin, std::sin(x))
-F1(cos, std::cos(x))
-F1(tan, std::tan(x))
-F1(asin, std::asin(x))
-F1(acos, std::acos(x))
-F1(atan, std::atan(x))
-F1(exp, std::exp(x))
-F1(log, std::log(x))
-F1(log10, std::log10(x))
-F1(log2, std::log2(x))
-F1(fabs, std::fabs(x))
-F2(pow, std::pow(x, y))
-F2(atan2, std::atan2(x, y))
-F2(hypot, std::hypot(x, y))
-
-long rt_gcd(long a, long b) {
-    unsigned long x = a < 0 ? 0UL - (unsigned long)a : (unsigned long)a;
-    unsigned long y = b < 0 ? 0UL - (unsigned long)b : (unsigned long)b;
-    while (y) { unsigned long t = x % y; x = y; y = t; }
-    return (long)x;
-}
-
-// base ** exp for integers of the given width: stops on overflow when `checked`, wraps otherwise.
-long rt_ipow(long base, long exp, long bits, long is_signed, long checked) {
-    if (exp < 0) fatal("integer ** a negative exponent");
-    __int128 lo = is_signed ? -((__int128)1 << (bits - 1)) : 0;
-    __int128 hi = is_signed ? ((__int128)1 << (bits - 1)) - 1 : (((__int128)1 << bits) - 1);
-    __int128 b = is_signed ? (__int128)base : (__int128)(unsigned long)base;
-    __int128 r = 1;
-    unsigned long mask = bits == 64 ? ~0UL : ((1UL << bits) - 1);
-    for (long i = 0; i < exp; i++) {
-        r *= b;
-        if (r < lo || r > hi) {
-            if (checked) fatal("integer overflow");
-            unsigned long w = (unsigned long)r & mask;  // wrap into the type
-            r = is_signed && bits < 64 && (w >> (bits - 1)) ? (__int128)((long)(w | ~mask)) : (__int128)(is_signed ? (long)w : w);
-        }
-    }
-    return (long)r;
-}
+// The math functions (sqrt floor ceil round trunc sin cos tan asin acos atan exp log log10 log2 fabs pow atan2
+// hypot) are Seto code now: runtime/core/math.seto.
 
 // ---------------------------------------------------------------- process, time, I/O
-long rt_time_ms() {
-    struct timeval tv;
-    gettimeofday(&tv, nullptr);
-    return (long)tv.tv_sec * 1000 + tv.tv_usec / 1000;
-}
-
-static uint64_t g_rng = 0x9E3779B97F4A7C15ULL;
-
-void rt_rand_seed(long s) { g_rng = (uint64_t)s * 0x9E3779B97F4A7C15ULL + 1; }
-
-static uint64_t next_rand() {
-    g_rng ^= g_rng << 13;
-    g_rng ^= g_rng >> 7;
-    g_rng ^= g_rng << 17;
-    return g_rng;
-}
-
-long rt_rand_int(long lo, long hi) {  // inclusive on both ends, like Python's randint
-    if (lo > hi) fatal("rand_int: lo is greater than hi");
-    unsigned long span = (unsigned long)hi - (unsigned long)lo + 1;
-    return span == 0 ? (long)next_rand() : lo + (long)(next_rand() % span);
-}
-
 // rt_exit is Seto now (runtime/core/sys.seto): it runs the leak report, then leaves the process.
 
 // Input, files, the environment, the arguments and the print pieces rt_write_int/uint/bool/str are Seto
@@ -354,7 +252,6 @@ void rt_set_args(long argc, char **argv);
 __attribute__((constructor)) static void args_init(int argc, char **argv, char **) { rt_set_args(argc, argv); }
 
 // print() pieces, for print(a, b, sep=..., end=...)
-void rt_write_float(long bits) { char b[64]; int n = fmt_float(as_double(bits), b, sizeof b); rt_sys_write(1, b, n); }
 }
 
 static void write_repr(long tag, long v, bool as_str) {

@@ -1,0 +1,7 @@
+# {:.3f} and {:e}: exact decimal expansion with correct rounding (runtime/core/fmt.seto)
+total = 0
+x = 0.5
+for i in range(200000):
+    total += len(f"{x:.3f}") + len(f"{x:e}") + len(f"{i:>8}")
+    x = x * 1.0001 + 0.013
+print(total)

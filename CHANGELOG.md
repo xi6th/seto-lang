@@ -20,6 +20,13 @@
   sockets. The C++ versions are gone. Tests start a local fake DNS and TCP server (`tests/net/server.py`);
   programs can have a `NAME.in` (stdin) and `NAME.args` next to them. `SETO_HOSTS` and `SETO_RESOLV_CONF`
   are test hooks for the resolver.
+- Numbers moved from C++ to Seto (docs/RUNTIME.md, *Numbers*): float printing (exact shortest digits,
+  Rust's `{:?}` layout), correctly rounded float and integer parsing, the f-string formatter, `{:.Nf}`
+  and `{:e}` with exact rounding, the float remainder, integer power, gcd, random numbers and the clock,
+  and a libm (sin cos tan asin acos atan atan2 exp log log2 log10 pow hypot) in double-double arithmetic
+  that returns the correctly rounded result. `runtime/fmt.cpp` is gone. Float printing is 3x faster,
+  parsing as fast as before, math calls about 90x slower than glibc. `int("   ")` and `float("   ")` now
+  stop with an error instead of returning 0. Powers of two now print with Rust's (shorter) digits.
 - Repository layout reorganized into `compiler/`, `library/`, `runtime/`, `tools/` and `tests/`, with
   a `./x` entry script.
 
