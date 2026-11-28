@@ -1,0 +1,344 @@
+# Seto runtime: dict[K, V]. A hash map that remembers insertion order (like Python's). Keys are
+# integers, bools or strings. The dict owns its keys and values (heap ones are dropped with it);
+# lookups borrow the key.
+#
+#     Dict   +0 rc   +8 kind=40   +16 len   +24 key tag   +32 value tag   +40 implementation
+#
+# The implementation (what C++ kept in four std::vectors) is a 64-byte block of arrays that grow by
+# doubling:
+#     +0 keys     entries in insertion order, one word each (also the dead ones until the next rebuild)
+#     +8 vals     the values, same index
+#     +16 alive   one byte per entry: 0 once the entry was removed
+#     +24 table   the hash table: words, -1 empty, -2 deleted, otherwise an entry index (linear probing)
+#     +32 n       entries used (alive or dead)
+#     +40 ecap    capacity of keys / vals / alive
+#     +48 tsize   size of the table (a power of two), 0 while there is none
+#     +56 live    entries alive
+# Removing an entry marks it dead; the next rebuild (when the table is half full) compacts them.
+
+def hash_mix(x: u64) -> u64:
+    x = x ^ (x >> 33)
+    x = x * 0xff51afd7ed558ccd
+    x = x ^ (x >> 33)
+    x = x * 0xc4ceb9fe1a85ec53
+    x = x ^ (x >> 33)
+    return x
+
+def hash_key(tag: i64, v: i64) -> u64:
+    if tag == 4:
+        n = load64(v + 16)
+        h = 1469598103934665603
+        i = 0
+        while i < n:
+            h = (h ^ load8(v + 24 + i)) * 1099511628211
+            i += 1
+        return hash_mix(h)
+    return hash_mix(u64(v))
+
+# The entry index of key, or -1.
+def dict_find(d: ptr, key: i64) -> i64:
+    m = load64(d + 40)
+    ts = load64(m + 48)
+    if ts == 0:
+        return -1
+    ktag = load64(d + 24)
+    keys = load64(m)
+    table = load64(m + 24)
+    mask = ts - 1
+    h = hash_key(ktag, key) & mask
+    found = -2
+    while found == -2:
+        e = i64(load64(table + h * 8))
+        if e == -1:
+            found = -1
+        elif e >= 0 and val_eq(ktag, load64(keys + e * 8), key):
+            found = e
+        else:
+            h = (h + 1) & mask
+    return found
+
+# Drop the dead entries and size the table for at least `want` entries.
+def dict_rebuild(d: ptr, want: i64):
+    m = load64(d + 40)
+    ktag = load64(d + 24)
+    keys = load64(m)
+    vals = load64(m + 8)
+    alive = load64(m + 16)
+    n = load64(m + 32)
+    j = 0
+    i = 0
+    while i < n:
+        if load8(alive + i) != 0:
+            if j != i:
+                store64(keys + j * 8, load64(keys + i * 8))
+                store64(vals + j * 8, load64(vals + i * 8))
+            store8(alive + j, 1)
+            j += 1
+        i += 1
+    store64(m + 32, j)
+    cap = 8
+    while cap < want * 4:
+        cap = cap * 2
+    rt_free(load64(m + 24))
+    table = rt_alloc(cap * 8)
+    memset(table, 255, cap * 8)
+    store64(m + 24, table)
+    store64(m + 48, cap)
+    i = 0
+    while i < j:
+        h = hash_key(ktag, load64(keys + i * 8)) & (cap - 1)
+        while i64(load64(table + h * 8)) != -1:
+            h = (h + 1) & (cap - 1)
+        store64(table + h * 8, i)
+        i += 1
+
+# Add an entry for a key that is not there. Takes ownership of key and val.
+def dict_insert_new(d: ptr, key: i64, val: i64):
+    m = load64(d + 40)
+    if (load64(m + 32) + 1) * 2 > load64(m + 48):
+        dict_rebuild(d, load64(m + 56) + 1)
+    n = load64(m + 32)
+    ecap = load64(m + 40)
+    if n == ecap:
+        ecap = ecap * 2
+        if ecap < 8:
+            ecap = 8
+        store64(m, rt_realloc(load64(m), ecap * 8))
+        store64(m + 8, rt_realloc(load64(m + 8), ecap * 8))
+        store64(m + 16, rt_realloc(load64(m + 16), ecap))
+        store64(m + 40, ecap)
+    table = load64(m + 24)
+    mask = load64(m + 48) - 1
+    h = hash_key(load64(d + 24), key) & mask
+    while i64(load64(table + h * 8)) >= 0:
+        h = (h + 1) & mask
+    store64(table + h * 8, n)
+    store64(load64(m) + n * 8, key)
+    store64(load64(m + 8) + n * 8, val)
+    store8(load64(m + 16) + n, 1)
+    store64(m + 32, n + 1)
+    live = load64(m + 56) + 1
+    store64(m + 56, live)
+    store64(d + 16, live)
+
+def dict_alloc(ktag: i64, vtag: i64) -> ptr:
+    d = rt_alloc(48)
+    m = rt_alloc(64)
+    memset(m, 0, 64)
+    store64(d, 1)
+    store64(d + 8, 40)
+    store64(d + 16, 0)
+    store64(d + 24, ktag)
+    store64(d + 32, vtag)
+    store64(d + 40, m)
+    live_inc()
+    return d
+
+# {k: v, ...}
+def repr_dict(b: ptr, d: ptr):
+    m = load64(d + 40)
+    ktag = load64(d + 24)
+    vtag = load64(d + 32)
+    n = load64(m + 32)
+    rt_buf_push8(b, 123)
+    first = True
+    i = 0
+    while i < n:
+        if load8(load64(m + 16) + i) != 0:
+            if not first:
+                rt_buf_push8(b, 44)
+                rt_buf_push8(b, 32)
+            first = False
+            repr_val(b, ktag, load64(load64(m) + i * 8))
+            rt_buf_push8(b, 58)
+            rt_buf_push8(b, 32)
+            repr_val(b, vtag, load64(load64(m + 8) + i * 8))
+        i += 1
+    rt_buf_push8(b, 125)
+
+@export("rt_dict_clone")
+def rt_dict_clone(d: ptr) -> ptr:
+    ktag = load64(d + 24)
+    vtag = load64(d + 32)
+    r = dict_alloc(ktag, vtag)
+    m = load64(d + 40)
+    n = load64(m + 32)
+    i = 0
+    while i < n:
+        if load8(load64(m + 16) + i) != 0:
+            dict_insert_new(r, clone_val(ktag, load64(load64(m) + i * 8)), clone_val(vtag, load64(load64(m + 8) + i * 8)))
+        i += 1
+    return r
+
+@export("rt_dict_eq")
+def rt_dict_eq(a: ptr, b: ptr) -> i64:
+    if load64(a + 16) != load64(b + 16):
+        return 0
+    ma = load64(a + 40)
+    mb = load64(b + 40)
+    vtag = load64(a + 32)
+    n = load64(ma + 32)
+    i = 0
+    while i < n:
+        if load8(load64(ma + 16) + i) != 0:
+            e = dict_find(b, load64(load64(ma) + i * 8))
+            if e < 0:
+                return 0
+            if not val_eq(vtag, load64(load64(ma + 8) + i * 8), load64(load64(mb + 8) + e * 8)):
+                return 0
+        i += 1
+    return 1
+
+# Drop every entry (heap keys and values included) and forget the table.
+def dict_clear_all(d: ptr):
+    m = load64(d + 40)
+    ktag = load64(d + 24)
+    vtag = load64(d + 32)
+    n = load64(m + 32)
+    i = 0
+    while i < n:
+        if load8(load64(m + 16) + i) != 0:
+            if ktag >= 4:
+                rt_drop(load64(load64(m) + i * 8))
+            if vtag >= 4:
+                rt_drop(load64(load64(m + 8) + i * 8))
+        i += 1
+    store64(m + 32, 0)
+    store64(m + 56, 0)
+    store64(m + 48, 0)
+    rt_free(load64(m + 24))
+    store64(m + 24, 0)
+    store64(d + 16, 0)
+
+# rt_drop of a dict: its entries, then the arrays and the implementation block.
+def dict_release(d: ptr):
+    dict_clear_all(d)
+    m = load64(d + 40)
+    rt_free(load64(m))
+    rt_free(load64(m + 8))
+    rt_free(load64(m + 16))
+    rt_free(m)
+
+# A literal {k: v, ...}: 2n owned words laid out in REVERSE on the stack (see rt_list_from_rev).
+@export("rt_dict_from_rev")
+def rt_dict_from_rev(n: i64, ktag: i64, vtag: i64, rev: ptr) -> ptr:
+    d = dict_alloc(ktag, vtag)
+    j = 0
+    while j < n:
+        key = load64(rev + (2 * n - 1 - 2 * j) * 8)
+        val = load64(rev + (2 * n - 2 - 2 * j) * 8)
+        e = dict_find(d, key)
+        if e >= 0:                            # a repeated key: the later value wins
+            vals = load64(load64(d + 40) + 8)
+            if ktag >= 4:
+                rt_drop(key)
+            if vtag >= 4:
+                rt_drop(load64(vals + e * 8))
+            store64(vals + e * 8, val)
+        else:
+            dict_insert_new(d, key, val)
+        j += 1
+    return d
+
+@export("rt_dict_len")
+def rt_dict_len(d: ptr) -> i64:
+    return load64(d + 16)
+
+@export("rt_dict_has")
+def rt_dict_has(d: ptr, key: i64) -> i64:
+    if dict_find(d, key) >= 0:
+        return 1
+    return 0
+
+# A borrowed value.
+@export("rt_dict_get")
+def rt_dict_get(d: ptr, key: i64, line: i64) -> i64:
+    e = dict_find(d, key)
+    if e < 0:
+        b = rt_buf_new(64)
+        rt_buf_append_cstr(b, lit("key not found: ") + 24)
+        repr_val(b, load64(d + 24), key)
+        rt_fatal_at(line, rt_buf_cstr(b))
+    return load64(load64(load64(d + 40) + 8) + e * 8)
+
+# d[key] = val: the key is borrowed (copied when new), the value moves in.
+@export("rt_dict_set")
+def rt_dict_set(d: ptr, key: i64, val: i64, line: i64):
+    e = dict_find(d, key)
+    if e >= 0:
+        slot = load64(load64(d + 40) + 8) + e * 8
+        if load64(d + 32) >= 4:
+            rt_drop(load64(slot))
+        store64(slot, val)
+    else:
+        dict_insert_new(d, clone_val(load64(d + 24), key), val)
+
+# Remove the entry and hand its value to the caller (the key is dropped).
+@export("rt_dict_take")
+def rt_dict_take(d: ptr, key: i64, line: i64) -> i64:
+    e = dict_find(d, key)
+    if e < 0:
+        rt_fatal_at(line, lit("key not found") + 24)
+    m = load64(d + 40)
+    table = load64(m + 24)
+    mask = load64(m + 48) - 1
+    h = hash_key(load64(d + 24), key) & mask
+    while i64(load64(table + h * 8)) != e:
+        h = (h + 1) & mask
+    store64(table + h * 8, -2)
+    v = load64(load64(m + 8) + e * 8)
+    if load64(d + 24) >= 4:
+        rt_drop(load64(load64(m) + e * 8))
+    store8(load64(m + 16) + e, 0)
+    live = load64(m + 56) - 1
+    store64(m + 56, live)
+    store64(d + 16, live)
+    return v
+
+@export("rt_dict_keys")
+def rt_dict_keys(d: ptr) -> ptr:
+    m = load64(d + 40)
+    ktag = load64(d + 24)
+    l = rt_list_new(load64(d + 16), ktag)
+    n = load64(m + 32)
+    i = 0
+    while i < n:
+        if load8(load64(m + 16) + i) != 0:
+            rt_list_append(l, clone_val(ktag, load64(load64(m) + i * 8)))
+        i += 1
+    return l
+
+@export("rt_dict_values")
+def rt_dict_values(d: ptr) -> ptr:
+    m = load64(d + 40)
+    vtag = load64(d + 32)
+    l = rt_list_new(load64(d + 16), vtag)
+    n = load64(m + 32)
+    i = 0
+    while i < n:
+        if load8(load64(m + 16) + i) != 0:
+            rt_list_append(l, clone_val(vtag, load64(load64(m + 8) + i * 8)))
+        i += 1
+    return l
+
+@export("rt_dict_clear")
+def rt_dict_clear(d: ptr):
+    dict_clear_all(d)
+
+@export("rt_write_dict")
+def rt_write_dict(d: ptr):
+    b = rt_buf_new(64)
+    repr_dict(b, d)
+    print_buf(b, False)
+
+@export("rt_print_dict")
+def rt_print_dict(d: ptr):
+    b = rt_buf_new(64)
+    repr_dict(b, d)
+    print_buf(b, True)
+
+@export("rt_str_from_dict")
+def rt_str_from_dict(d: ptr) -> ptr:
+    b = rt_buf_new(64)
+    repr_dict(b, d)
+    return rt_buf_finish(b)

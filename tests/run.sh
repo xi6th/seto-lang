@@ -64,7 +64,9 @@ runrt() { # runrt <debug: 1 or empty> <program>
 }
 for f in tests/runtime/*.seto; do
     want=$(head -1 "$f" | sed -n 's/^# expect: //p')
-    if ! ./target/debug/setoc "$f" --runtime --no-libc -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $f (did not compile)"; cat "$tmp/err"; fail=1; continue; fi
+    # SETO_LD_FLAGS: a few functions of the Seto runtime still call C++ that these programs do not link;
+    # they stay unresolved (address 0) and are never called. Drop the flag when the last C++ is gone.
+    if ! SETO_LD_FLAGS=--unresolved-symbols=ignore-all ./target/debug/setoc "$f" --runtime --no-libc -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $f (did not compile)"; cat "$tmp/err"; fail=1; continue; fi
     for dbg in "" 1; do
         mode=${dbg:+ (debug mode)}
         if [ -n "$want" ]; then

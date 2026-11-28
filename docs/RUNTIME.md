@@ -17,9 +17,14 @@ runtime/
   core/mem.seto        the allocator, memcpy/memmove/memset/memcmp/strlen
   core/sys.seto        system calls, start-up, exit, fatal errors, the leak report, argv/envp
   core/print.seto      the string object and the print family
+  core/buf.seto        the growable byte buffer that builds text
+  core/objects.seto    lists, tuples, class instances, enum variants, string basics: alloc, drop, clone, eq, repr
+  core/strings.seto    the string methods (upper, split, join, replace, strip, ...)
+  core/lists.seto      the list methods (sort, insert, remove, min, sum, ...)
+  core/dict.seto       dict[K, V]
   start.s              _start (only for programs linked without libc)
   thread.s             rt_clone, the way to start a thread
-  rt.cpp, stdlib_rt.cpp, dict_rt.cpp, conc.cpp, fmt.cpp     the C++ that is left
+  rt.cpp, stdlib_rt.cpp, conc.cpp, fmt.cpp     the C++ that is left
 tests/runtime/         tests of the low-level layer and of the runtime, linked without libc
 ```
 
@@ -229,6 +234,55 @@ blocks above 32 KiB it was 13x slower.
 `rt_print_str`, `rt_print_int`, `rt_print_uint`, `rt_print_bool`, each as a single `write` so lines from
 different threads never mix.
 
+### The byte buffer (`core/buf.seto`)
+
+Everything that builds text a piece at a time uses a buffer instead of `std::string`. A buffer is a
+24-byte header from `rt_alloc` (`data +0`, `len +8`, `cap +16`) whose bytes grow by doubling. It is not a
+Seto object: it is never counted as live and never dropped by `rt_drop`; finish it or free it.
+
+```text
+b = rt_buf_new(64)                     b = rt_buf_new(16)
+rt_buf_append_cstr(b, lit("x = ") + 24)    ...
+rt_buf_append_int(b, 42)
+s = rt_buf_finish(b)                   # an owned string "x = 42"; the buffer is gone
+```
+
+`rt_buf_new(cap)`, `rt_buf_reserve(b, n)`, `rt_buf_len`, `rt_buf_data`, `rt_buf_push8(b, byte)`,
+`rt_buf_append(b, p, n)`, `rt_buf_append_str(b, str)`, `rt_buf_append_cstr(b, cstr)`,
+`rt_buf_append_fill(b, byte, n)`, `rt_buf_append_int`, `rt_buf_append_uint`, `rt_buf_append_hex2`,
+`rt_buf_finish(b) -> Str*`, `rt_buf_free(b)`, and `rt_buf_cstr(b)` (a NUL after the text, for handing a
+message to `rt_fatal`).
+
+### Objects, lists, strings, dicts (`core/objects.seto`, `strings.seto`, `lists.seto`, `dict.seto`)
+
+The object model of "Object layouts" above, in Seto: `rt_drop` (recursive, calls `__del__`), `clone`
+(deep, honours `__copy__`), `eq` (honours `__eq__`) and `repr` (honours `__str__` and `__repr__`) for
+strings, lists, tuples, class instances, enum variants and dicts; the literals' constructors
+(`rt_list_from_rev`, `rt_tuple_from_rev`, `rt_obj_from_rev`, `rt_dict_from_rev`) and all the list, tuple,
+string and dict operations the compiler calls. `rt_list_new(cap, tag)` and `rt_list_append(l, v)` are what
+a function of the runtime uses to build a list (the C++ that is left reaches them through
+`list_alloc` / `list_push` in `rt.cpp`).
+
+* **Printing:** `rt_print_*` writes the whole line with one `write`, so lines from threads do not mix;
+  `rt_write_*` is the same without the newline (for `print(a, b, sep=..., end=...)`).
+* **Sorting:** `rt_list_sort` is a stable bottom-up merge sort over the list's words; the comparison is a
+  function called through `call_ptr(cmp, a, b, ctx)` (`cmp_val` with the element tag as `ctx`). Only
+  integers, floats and strings are ordered; anything else stops with `these items cannot be ordered`.
+* **Dict:** insertion ordered, open addressing with linear probing over four word arrays (`keys`, `vals`,
+  `alive`, `table`) that live in a 64-byte implementation block (layout in the file's header), compacted
+  when the table is half full.
+* **Float text** is still C++ (`rt_str_from_float`): the repr of a float asks for it through `@extern`.
+
+### Pitfalls of the dialect (found while porting)
+
+* `load64(p)` is `u64`, so `i = load64(p) - 1` makes `i` unsigned and `while i >= 0` never ends. A variable
+  takes the type of its first assignment: write `n = i64(load64(p))` when `n` takes part in signed
+  arithmetic or counts down. Function parameters declared `i64` are signed.
+* `while True:` is not understood as "never falls through": a function that ends in one needs a result
+  variable and a `return` after the loop.
+* Top-level names are global symbols (`seto_g_NAME`), also in test programs: do not reuse a name from
+  `core/*.seto` (`LIVE`, `SCRATCH`, ...). Do not keep scratch state in globals that threads can reach.
+
 ### Starting a thread (`thread.s`)
 
 `rt_clone(fn, arg, stack_top, flags)` creates a thread running `fn(arg)` on the stack ending at
@@ -252,12 +306,17 @@ concurrency port builds on; `tests/runtime/allocator_threads.seto` shows it in u
 ## Testing
 
 * `tests/runtime/*.seto` are runtime-mode programs (`setoc --runtime --no-libc`): they use only the
-  runtime, linked with `ld`, and print `ok    name` lines compared with the `.out` file. They run
-  twice, normally and with `SETO_DEBUG_LEAKS=1` (debug mode). A file whose first line is
+  runtime, linked with `ld` (`tests/run.sh` sets `SETO_LD_FLAGS=--unresolved-symbols=ignore-all`: a few
+  functions of the Seto runtime, such as the repr of a float, still call C++ that these programs do not
+  link; they resolve to address 0 and are never called. Drop the flag when the last C++ is gone), and
+  print `ok    name` lines compared with the `.out` file. They run twice, normally and with `SETO_DEBUG_LEAKS=1` (debug mode). A file whose first line is
   `# expect: message` must stop with that message instead. `tests/runtime/lib/rtest.seto` has the helpers.
   They cover each intrinsic, the process services, the allocator (every size class, patterns that
   survive, alignment, no overlap, reuse, realloc growth and shrinkage, calloc, large blocks, a double
-  free, out of memory) and the allocator from six threads started with `rt_clone`.
+  free, out of memory), the allocator from six threads started with `rt_clone`, the byte buffer (`buf.seto`),
+  list sorting (every size around the merge boundaries, random, sorted, reversed and equal input, unsigned
+  and float items, stability) and the list methods, and the dict (20000 keys, removals and reinsertion,
+  string keys that are different objects, list values, repeated literal keys, clone and equality).
 * `tests/compile-fail/lowlevel_*.seto` check that a user program cannot use the low-level layer;
   `tests/run-pass/lowlevel_names_are_free.seto` that a program may use those names for its own functions.
 * The existing suite (`tests/run-pass`, `tests/modules`, ...) runs against the ported pieces unchanged:
@@ -279,51 +338,31 @@ and the C++ simply stops defining them). Work from the leaves up.
 * **A merge sort** over words with a comparison callback (`call_ptr`) replaces `std::stable_sort`.
 * **`rt_alloc`-based growable arrays** replace `std::vector` (the dict and the concurrency runtime).
 
-### `rt.cpp` (784 lines, plus `stdlib_rt.cpp` and `dict_rt.cpp`, which it `#include`s)
+### `rt.cpp` and `stdlib_rt.cpp` (what is left)
 
-Static helpers used everywhere: `list_alloc`, `list_push`, `obj_alloc`, `tuple_alloc`, `val_eq`,
-`clone_val`, `repr_val` (these use `std::string`), `tag_heap`, `ext_drop`/`ext_clone`/`ext_eq`/`ext_repr`
-(hooks for the dict). Port these first (as exported Seto functions) and the rest follows.
+The objects, tuples, lists, strings and dict are ported (see above): `rt_drop`, the `rt_obj_*`, `rt_tuple_*`,
+`rt_list_*`, `rt_str_*` families, the string and list methods, `rt_write_*` (except the float one) and the
+dict, together with their C++ files' helpers (`std::string`, `std::vector`, `std::stable_sort`).
+`dict_rt.cpp` is gone. What is still C++:
 
 | Functions | C++ facility | Replace with |
 |---|---|---|
-| `rt_drop` | recursion over the descriptor | straight port (layouts above); keep `seto_g_LIVE` accounting |
-| `rt_obj_from_rev` `rt_obj_new` `rt_obj_new_dyn` `rt_itable` `rt_implements` `rt_isinstance` `rt_obj_clone` `rt_obj_eq` `rt_print_obj` `rt_str_from_obj` | `malloc`(done), `std::string` | straight port; repr via `buf.seto` |
-| `rt_tuple_from_rev` `rt_tuple_clone` `rt_tuple_eq` `rt_print_tuple` `rt_str_from_tuple` | `std::string` | `buf.seto` |
-| `rt_list_*` (`from_rev append len get addr set pop slice concat eq contains clone`) `rt_str_from_list` `rt_print_list` | `memcpy`/`memcmp`, `std::string` | intrinsics, `buf.seto` |
-| `rt_str_*` (`index contains len eq concat slice clone`) `rt_str_from_int/uint/bool` | `memcmp`, `memchr`, `snprintf` | intrinsics, `u64_to_buf` |
-| `rt_str_to_int` `rt_str_to_float` | `strtol`, `strtod` | own integer parser (overflow detection as C's `strtol` does, `fatal("invalid literal for int()")`), own float parser (below) |
-| `rt_print_float` `rt_str_from_float` `fmt_float` | `snprintf("%.*e")`, `strtod`, `std::string`, `isnan`, `signbit`, `atoi` | **shortest round-trip printing** laid out like Rust's `{:?}` (`2.0`, `1e16`, `1.5e-7`, `-0.0`, `NaN`, `inf`): Ryu (needs `mulhi`) or Grisu with a fallback; it must reproduce the current ties-round-up rule (see the comment in `fmt_float`) |
+| `rt_print_float` `rt_write_float` `rt_str_from_float` `fmt_float` | `snprintf("%.*e")`, `strtod`, `std::string`, `isnan`, `signbit`, `atoi` | **shortest round-trip printing** laid out like Rust's `{:?}` (`2.0`, `1e16`, `1.5e-7`, `-0.0`, `NaN`, `inf`): Ryu (needs `mulhi`) or Grisu with a fallback; it must reproduce the current ties-round-up rule (see the comment in `fmt_float`). The repr of a float in `objects.seto` calls `rt_str_from_float`, so nothing else changes. |
 | `rt_float_rem` | `fmod` | exact `fmod` on the bits (align exponents, subtract) |
 | `rt_f2i` `rt_u64_to_f64` | `ldexp`, `isnan` | bit tests and `f64_to_i64`; exact for the unsigned range |
-| `rt_sleep_ms` | `usleep` | `nanosleep` (syscall 35) |
-| `rt_tcp_open` | `getaddrinfo`, `socket`, `fcntl`, `connect`, `poll`, `getsockopt`, `close`, `freeaddrinfo`, `errno` | raw syscalls: `socket` 41, `fcntl` 72 (`O_NONBLOCK`), `connect` 42, `poll` 7, `getsockopt` 55, `close` 3; **a resolver of our own**: numeric addresses, then `/etc/hosts`, then a UDP query (A, then AAAA) to the first `nameserver` of `/etc/resolv.conf` (one retry, 1 s timeout) |
-| `LeakInit` (static constructor), `rt_init_c`, `rt_set_leak_hook` | `atexit`, `environ` | disappears: `rt_start` does it |
-
-### `stdlib_rt.cpp` (560 lines)
-
-| Functions | C++ facility | Replace with |
-|---|---|---|
-| `rt_str_upper lower capitalize strip lstrip rstrip startswith endswith find rfind count replace split split_ws splitlines join isupper islower ljust rjust zfill repeat`, `rt_list_repeat` | `std::string`, `toupper`/`tolower`/`isupper`/`islower`, `memcmp` | ASCII tables (`table8`), `buf.seto`, `memcmp` |
-| `rt_ord rt_chr` | none | straight port |
-| `rt_parse_int_ok/_val`, `rt_parse_float_ok/_val` | `strtol`, `strtod`, `errno` | own parsers; the float one must round correctly (Eisel-Lemire with a big-integer fallback) |
-| math: `rt_sqrt floor ceil round trunc sin cos tan asin acos atan exp log log10 log2 pow atan2 hypot` (the `F1`/`F2` macros) | libm | `f64_sqrt` / `f64_floor` / `f64_ceil` / `f64_trunc` are single instructions; `round` is half away from zero (not `round_even`); the transcendental ones need fdlibm-style implementations (argument reduction plus polynomials). **Compare with glibc over a large sample**: tests print these values to 17 digits |
-| `rt_gcd rt_ipow rt_rand_seed rt_rand_int` | none | straight port (xorshift state in a global) |
-| `rt_time_ms` | `gettimeofday` | `clock_gettime` (syscall 228) or `gettimeofday` (96) |
-| `rt_args` | `fopen("/proc/self/cmdline")` | `rt_argc()` / `rt_argv()` |
+| `rt_str_to_int` `rt_str_to_float` `rt_parse_int_ok/_val` `rt_parse_float_ok/_val` | `strtol`, `strtod`, `errno` | own integer parser (overflow detection as C's `strtol` does, `fatal("invalid literal for int()")`), own float parser (Eisel-Lemire with a big-integer fallback so it rounds correctly) |
+| math: `rt_sqrt floor ceil round trunc sin cos tan asin acos atan exp log log10 log2 pow atan2 hypot fabs` (the `F1`/`F2` macros) | libm | `f64_sqrt` / `f64_floor` / `f64_ceil` / `f64_trunc` are single instructions; `round` is half away from zero (not `round_even`); the transcendental ones need fdlibm-style implementations. **Compare with glibc over a large sample**: tests print these values to 17 digits |
+| `rt_gcd rt_ipow rt_rand_seed rt_rand_int` | `__int128` (inline) | straight port (xorshift state in a global) |
+| `rt_time_ms` `rt_sleep_ms` | `gettimeofday`, `usleep` | `clock_gettime` (228), `nanosleep` (35) |
+| `rt_args` | `fopen("/proc/self/cmdline")`, `std::string` | `rt_argc()` / `rt_argv()` |
 | `rt_rl_next rt_io_take` | `getline`, `free` (libc), `std::string g_io` | a buffered read loop on fd 0 with `rt_read`; a global `buf.seto` buffer |
 | `rt_file_read rt_file_write` | `fopen`, `fread`, `fwrite`, `fclose`, `strerror` | `open` 2, `read`, `write`, `close`; **a table of the `strerror` messages** the tests and users see (`No such file or directory`, ...): index by errno |
 | `rt_env_get` | `getenv` | `rt_getenv` |
-| `rt_write_int/uint/float/bool/str/list/obj` (print without a newline) | `std::string`, `snprintf` | the same helpers as `rt_print_*` |
-| `rt_list_sort sorted reverse reversed clear insert remove pop_at index count extend min max sum_int sum_float` | `std::stable_sort`, `std::reverse` | merge sort, loops; keep the exact error messages (`min() of an empty list`, ...) |
+| `rt_tcp_open` | `getaddrinfo`, `socket`, `fcntl`, `connect`, `poll`, `getsockopt`, `close`, `freeaddrinfo`, `errno` | raw syscalls: `socket` 41, `fcntl` 72 (`O_NONBLOCK`), `connect` 42, `poll` 7, `getsockopt` 55, `close` 3; **a resolver of our own**: numeric addresses, then `/etc/hosts`, then a UDP query (A, then AAAA) to the first `nameserver` of `/etc/resolv.conf` (one retry, 1 s timeout) |
+| `LeakInit` (static constructor), `rt_init_c`, `rt_set_leak_hook` | `atexit`, `environ` | disappears: `rt_start` does it |
 
-### `dict_rt.cpp` (249 lines)
-
-`DictImpl` is four `std::vector`s and a `new`/`delete`: replace with four word arrays managed with
-`rt_alloc`/`rt_realloc` (the layout of `Dict` at `+40` points at the implementation, which can simply
-become a Seto-defined struct). `mix64`, `hash_key` and the probing are pure arithmetic (straight port).
-Functions: `rt_dict_from_rev len has get set take keys values clear clone eq`, `rt_write_dict`,
-`rt_print_dict`, `rt_str_from_dict`. repr uses `std::string` (`buf.seto`).
+The remaining C++ builds strings and lists through `str_alloc` / `mkstr` / `list_alloc` / `list_push`, which
+are one-line shims over `rt_str_alloc`, `rt_list_new` and `rt_list_append`.
 
 ### `conc.cpp` (242 lines)
 
@@ -347,7 +386,7 @@ formatting need **exact decimal expansion with correct rounding** (a small big-i
 
 ### The last step
 
-When no C++ is left: delete `rt.cpp`, `stdlib_rt.cpp`, `dict_rt.cpp`, `conc.cpp`, `fmt.cpp` and the
+When no C++ is left: delete `rt.cpp`, `stdlib_rt.cpp`, `conc.cpp`, `fmt.cpp` and the
 `g++` branch of `link` in `compiler/src/main.rs`, make `--no-libc` the only mode, remove
 `rt_init_c`/`rt_set_leak_hook` and the allocator shim of `tests/asan.sh` (there is no ASan without libc:
 drop `tests/asan.sh` or keep only a UBSan-free variant; the debug mode and the leak counter replace
@@ -355,8 +394,7 @@ it), and run `./x all`.
 
 ### Suggested split between forks
 
-1. **Objects and containers** (`rt.cpp` drop/clone/eq/repr for objects, tuples, lists, strings; the
-   string methods of `stdlib_rt.cpp`; `buf.seto`; `dict_rt.cpp`).
+1. **Objects and containers**: done (`buf.seto`, `objects.seto`, `strings.seto`, `lists.seto`, `dict.seto`).
 2. **Numbers** (float printing and parsing, `fmt.cpp`, libm, integer parsing).
 3. **Concurrency and time** (`conc.cpp`, `rt_clone` users, futexes, `rt_time_ms`, `rt_sleep_ms`).
 4. **I/O and network** (`rt_rl_next`, files, `strerror`, `rt_tcp_open` with the resolver).

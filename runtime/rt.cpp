@@ -1,4 +1,6 @@
-// Seto Script runtime, C++ layer: built-in functions callable from compiled programs.
+// Seto Script runtime, C++ layer: what has not been ported to Seto yet (docs/RUNTIME.md). Strings, lists,
+// tuples, objects, dicts and their methods are Seto now (runtime/core/*.seto); what is left here is the
+// float formatting and parsing, TCP connect, and (in stdlib_rt.cpp) math, parsing and I/O helpers.
 #include <arpa/inet.h>
 #include <algorithm>
 #include <atomic>
@@ -14,55 +16,13 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-// Heap objects share a header {rc, kind}. Every heap value has exactly one owner (the compiler moves
-// values and drops them when their owner goes away); rc < 0 marks an immortal object (the string
-// literals the compiler emits), which rt_drop leaves alone. Runtime functions BORROW their heap
-// arguments unless noted as taking ownership, and every heap result is a fresh, owned value.
-enum Kind : long { K_STR = 1, K_LIST = 2, K_STRUCT = 3, K_ENUM = 4, K_TUPLE = 20 };
-// Element tags, stored in each list so release/equality/printing know what the words are.
-// Must match Ty::tag() in parser.rs; tags >= T_STR are heap pointers.
+// Heap objects share a header {rc, kind}; rc < 0 marks an immortal object (the string literals the
+// compiler emits). Element tags, stored in each list, must match Ty::tag() in parser.rs.
 enum Tag : long { T_INT = 0, T_UINT = 1, T_FLOAT = 2, T_BOOL = 3, T_STR = 4, T_LIST = 5, T_OBJ = 6, T_TUPLE = 7 };
-// A tuple: n elements w[0..n) followed by their n element tags w[n..2n). Codegen reads element i at
-// byte offset 24 + 8*i, so keep the layout in step with compiler/src/codegen/tuples.rs.
-struct Tuple { long rc; long kind; long n; long w[]; };
-static bool tag_heap(long t) { return t >= T_STR; }
 
-struct Obj { long rc; long kind; };
 struct Str { long rc; long kind; long len; char data[]; };  // data is also NUL-terminated for C calls
-// Field offsets are hard-coded in codegen (len at +16, data pointer at +40): keep in sync.
 struct List { long rc; long kind; long len; long cap; long tag; long *data; };
 
-struct Object;
-// A class or enum. The compiler emits one descriptor per type; a class has exactly one "variant"
-// (its fields). Offsets are hard-coded in codegen: variant at +24, fields from +32.
-struct VDesc {
-    const char *name;
-    long nfields;
-    const char *const *fnames;  // field names (null for an enum payload: positional)
-    const long *tags;           // element tag of each field
-};
-struct Desc {
-    const char *name;
-    long kind;  // K_STRUCT or K_ENUM
-    long nvariants;
-    const VDesc *variants;
-    // Compiled special methods (null when the class does not define them); they follow the C
-    // calling convention, so the runtime can call them directly.
-    Str *(*str_fn)(Object *);
-    Str *(*repr_fn)(Object *);
-    long (*eq_fn)(Object *, Object *);
-    void (*del_fn)(Object *);
-    const Desc *parent;       // base class, or null
-    void *const *vtable;      // virtual methods by slot (see codegen: vtable at +72)
-    const struct ITEntry *itable;  // protocols this class implements (at +80), ends with a null entry
-    Object *(*copy_fn)(Object *);  // __copy__: what .clone() does for this class (at +88), or null
-    void *init_fn;                 // the class's __init__ (at +96), for cls(...) in a classmethod
-};
-struct ITEntry { const Desc *proto; void *const *table; };
-struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
-
-// The core services are Seto code now (runtime/core/*.seto): the allocator, the process (exit, fatal
-// errors, the leak report) and the string object. Their symbols are declared here.
 extern "C" {
 void *rt_alloc(long n);
 void *rt_realloc(void *p, long n);
@@ -70,29 +30,17 @@ void rt_free(void *p);
 [[noreturn]] void rt_fatal(const char *msg);
 [[noreturn]] void rt_fatal_at(long line, const char *msg);
 Str *rt_str_alloc(long len);
+List *rt_list_new(long cap, long tag);   // runtime/core/objects.seto
+void rt_list_append(List *l, long v);
 long rt_init_c(char **envp);
 void rt_set_leak_hook(void *f);
 void rt_leak_report();
 long rt_conc_live();     // cores (tasks, channels, atomics) alive, from conc.cpp; for SETO_DEBUG_LEAKS
-extern long seto_g_LIVE; // live heap objects, counted by the Seto runtime
-}
-extern char **environ;
-// Atomic: tasks (threads) allocate and free objects too.
-#define LIVE_INC() __atomic_fetch_add(&seto_g_LIVE, 1, __ATOMIC_SEQ_CST)
-#define LIVE_DEC() __atomic_fetch_sub(&seto_g_LIVE, 1, __ATOMIC_SEQ_CST)
-
-// Hooks for the standard library's own heap types (dict), defined in stdlib_rt.cpp.
-static void ext_drop(void *obj);
-static long ext_clone(long tag, long v);
-static bool ext_eq(long tag, long a, long b);
-static void ext_repr(std::string &out, long tag, long v);
-
-extern "C" {
 long rt_sys_write(long fd, const char *buf, long len);  // runtime/core/sys.seto
 }
+extern char **environ;
 
 [[noreturn]] static void fatal(const char *msg) { rt_fatal(msg); }
-[[noreturn]] static void fatal_at(long line, const char *msg) { rt_fatal_at(line, msg); }
 
 // Start-up while linked with libc: hand the environment to the Seto runtime, which decides whether
 // SETO_DEBUG_LEAKS asks for the leak report (it then also poisons freed memory).
@@ -104,44 +52,10 @@ static struct LeakInit {
 } leak_init;
 
 static Str *str_alloc(long len) { return rt_str_alloc(len); }
+static List *list_alloc(long cap, long tag) { return rt_list_new(cap, tag); }
+static void list_push(List *l, long v) { rt_list_append(l, v); }  // takes ownership of v
 
 extern "C" {
-// Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
-void rt_drop(void *p) {
-    Obj *o = (Obj *)p;
-    if (!o || o->rc < 0) return;
-    switch (o->kind) {
-        case K_STR: break;
-        case K_STRUCT:
-        case K_ENUM: {
-            Object *ob = (Object *)o;
-            if (ob->desc->del_fn) ob->desc->del_fn(ob);  // __del__ runs while the object is still whole
-            const VDesc &v = ob->desc->variants[ob->variant];
-            for (long i = 0; i < v.nfields; i++)
-                if (tag_heap(v.tags[i])) rt_drop((void *)ob->f[i]);
-            break;
-        }
-        case K_LIST: {
-            List *l = (List *)o;
-            if (tag_heap(l->tag))
-                for (long i = 0; i < l->len; i++) rt_drop((void *)l->data[i]);
-            rt_free(l->data);
-            break;
-        }
-        case K_TUPLE: {
-            Tuple *t = (Tuple *)o;
-            for (long i = 0; i < t->n; i++)
-                if (tag_heap(t->w[t->n + i])) rt_drop((void *)t->w[i]);  // a moved-out element is null
-            break;
-        }
-        default: ext_drop(o); break;
-    }
-    LIVE_DEC();
-    rt_free(o);
-}
-
-// rt_die, rt_panic and the rt_print_* family are Seto now: runtime/core/sys.seto and print.seto.
-
 // TCP connect check with a 1s timeout. Returns 1 if the port accepts a connection.
 long rt_tcp_open(Str *host_s, long port) {
     const char *host = host_s->data;
@@ -273,479 +187,11 @@ long rt_f2i(long bits, long nbits, long is_signed) {
 
 long rt_u64_to_f64(long v) { return as_bits((double)(unsigned long)v); }
 
-
-// ---- lists. Elements are 64-bit words: ints, bool, float bits, or owned heap pointers.
-// Every function consumes its heap arguments unless noted; a stored element is an owned reference.
-static List *list_alloc(long cap, long tag) {
-    List *l = (List *)rt_alloc(sizeof(List));
-    if (!l) fatal("out of memory");
-    l->rc = 1;
-    l->kind = K_LIST;
-    l->len = 0;
-    l->cap = cap < 4 ? 4 : cap;
-    l->tag = tag;
-    l->data = (long *)rt_alloc((long)l->cap * (long)sizeof(long));
-    if (!l->data) fatal("out of memory");
-    LIVE_INC();
-    return l;
-}
-
-static void list_push(List *l, long v) {  // takes ownership of v
-    if (l->len == l->cap) {
-        l->cap *= 2;
-        l->data = (long *)rt_realloc(l->data, (long)l->cap * (long)sizeof(long));
-        if (!l->data) fatal("out of memory");
-    }
-    l->data[l->len++] = v;
-}
-
-// Python indexing: negative counts from the end. Returns the real index or stops the program.
-static long norm_index(long i, long n, long line, const char *what) {
-    if (i < 0) i += n;
-    if (i < 0 || i >= n) fatal_at(line, what);
-    return i;
-}
-
-static bool val_eq(long tag, long a, long b);
-static long clone_val(long tag, long v);
-static Tuple *tuple_clone(const Tuple *t);
-static bool tuple_eq(const Tuple *a, const Tuple *b);
-static void repr_tuple(std::string &out, const Tuple *t);
-static Object *obj_clone(const Object *o);
-static bool obj_eq(const Object *a, const Object *b);
-static void repr_obj(std::string &out, const Object *o);
-static void repr_val(std::string &out, long tag, long v);
-
-static List *list_clone(const List *l) {
-    List *r = list_alloc(l->len, l->tag);
-    for (long i = 0; i < l->len; i++) list_push(r, clone_val(l->tag, l->data[i]));
-    return r;
-}
-
-static Str *str_clone(const Str *s) {
-    if (s->rc < 0) return (Str *)s;  // immortal literal: sharing it is safe
-    Str *r = str_alloc(s->len);
-    std::memcpy(r->data, s->data, (size_t)s->len);
-    return r;
-}
-
-// An independent copy of one item (deep for strings and lists).
-static long clone_val(long tag, long v) {
-    switch (tag) {
-        case T_STR: return (long)str_clone((const Str *)v);
-        case T_LIST: return (long)list_clone((const List *)v);
-        case T_OBJ: return (long)obj_clone((const Object *)v);
-        case T_TUPLE: return (long)tuple_clone((const Tuple *)v);
-        default: return ext_clone(tag, v);
-    }
-}
-
-static bool list_eq(const List *a, const List *b) {
-    if (a->len != b->len) return false;
-    for (long i = 0; i < a->len; i++)
-        if (!val_eq(a->tag, a->data[i], b->data[i])) return false;
-    return true;
-}
-
-static bool val_eq(long tag, long a, long b) {
-    switch (tag) {
-        case T_FLOAT: return as_double(a) == as_double(b);
-        case T_STR: {
-            const Str *x = (const Str *)a, *y = (const Str *)b;
-            return x->len == y->len && std::memcmp(x->data, y->data, (size_t)x->len) == 0;
-        }
-        case T_LIST: return list_eq((const List *)a, (const List *)b);
-        case T_OBJ: return obj_eq((const Object *)a, (const Object *)b);
-        case T_TUPLE: return tuple_eq((const Tuple *)a, (const Tuple *)b);
-        default: return ext_eq(tag, a, b);
-    }
-}
-
-static Object *obj_alloc(const Desc *d, long variant, long nfields) {
-    Object *o = (Object *)rt_alloc((long)sizeof(Object) + nfields * (long)sizeof(long));
-    if (!o) fatal("out of memory");
-    o->rc = 1;
-    o->kind = d->kind;
-    o->desc = d;
-    o->variant = variant;
-    for (long i = 0; i < nfields; i++) o->f[i] = 0;
-    LIVE_INC();
-    return o;
-}
-
-static Object *obj_clone(const Object *o) {
-    if (o->rc < 0) return (Object *)o;  // a unit variant: one immortal copy
-    if (o->desc->copy_fn) return o->desc->copy_fn((Object *)o);  // a user-defined __copy__
-    const VDesc &v = o->desc->variants[o->variant];
-    Object *r = obj_alloc(o->desc, o->variant, v.nfields);
-    for (long i = 0; i < v.nfields; i++) r->f[i] = clone_val(v.tags[i], o->f[i]);
-    return r;
-}
-
-static bool obj_eq(const Object *a, const Object *b) {
-    // A user-defined __eq__ is used when both objects share that very implementation (so its
-    // parameter type is a common ancestor and reading either object through it is safe).
-    if (a->desc->eq_fn && a->desc->eq_fn == b->desc->eq_fn) return a->desc->eq_fn((Object *)a, (Object *)b) != 0;
-    if (a->desc != b->desc) return false;
-    if (a->variant != b->variant) return false;
-    const VDesc &v = a->desc->variants[a->variant];
-    for (long i = 0; i < v.nfields; i++)
-        if (!val_eq(v.tags[i], a->f[i], b->f[i])) return false;
-    return true;
-}
-
-// Point(x=1.0, y=2.0)  /  Shape.Circle(2.0)  /  Shape.Empty
-static void repr_obj(std::string &out, const Object *o) {
-    if (o->desc->repr_fn) {  // a user-defined __repr__
-        Str *s = o->desc->repr_fn((Object *)o);
-        out.append(s->data, (size_t)s->len);
-        rt_drop(s);
-        return;
-    }
-    const VDesc &v = o->desc->variants[o->variant];
-    out += o->desc->name;
-    if (o->desc->kind == K_ENUM) { out += '.'; out += v.name; }
-    if (o->desc->kind == K_ENUM && v.nfields == 0) return;
-    out += '(';
-    for (long i = 0; i < v.nfields; i++) {
-        if (i) out += ", ";
-        if (v.fnames) { out += v.fnames[i]; out += '='; }
-        repr_val(out, v.tags[i], o->f[i]);
-    }
-    out += ')';
-}
-
-static void repr_str(std::string &out, const Str *s) {
-    bool has_sq = std::memchr(s->data, '\'', (size_t)s->len) != nullptr;
-    bool has_dq = std::memchr(s->data, '"', (size_t)s->len) != nullptr;
-    char q = (has_sq && !has_dq) ? '"' : '\'';
-    out += q;
-    for (long i = 0; i < s->len; i++) {
-        unsigned char c = (unsigned char)s->data[i];
-        if (c == (unsigned char)q || c == '\\') { out += '\\'; out += (char)c; }
-        else if (c == '\n') out += "\\n";
-        else if (c == '\r') out += "\\r";
-        else if (c == '\t') out += "\\t";
-        else if (c < 32 || c == 127) { char b[8]; std::snprintf(b, sizeof b, "\\x%02x", c); out += b; }
-        else out += (char)c;
-    }
-    out += q;
-}
-
-static void repr_val(std::string &out, long tag, long v);
-
-static void repr_list(std::string &out, const List *l) {
-    out += '[';
-    for (long i = 0; i < l->len; i++) {
-        if (i) out += ", ";
-        repr_val(out, l->tag, l->data[i]);
-    }
-    out += ']';
-}
-
-static void repr_val(std::string &out, long tag, long v) {
-    char buf[64];
-    switch (tag) {
-        case T_INT: std::snprintf(buf, sizeof buf, "%ld", v); out += buf; break;
-        case T_UINT: std::snprintf(buf, sizeof buf, "%lu", (unsigned long)v); out += buf; break;
-        case T_FLOAT: { int n = fmt_float(as_double(v), buf, sizeof buf); out.append(buf, (size_t)n); break; }
-        case T_BOOL: out += v ? "true" : "false"; break;
-        case T_STR: repr_str(out, (const Str *)v); break;
-        case T_LIST: repr_list(out, (const List *)v); break;
-        case T_OBJ: repr_obj(out, (const Object *)v); break;
-        case T_TUPLE: repr_tuple(out, (const Tuple *)v); break;
-        default: ext_repr(out, tag, v); break;
-    }
-}
-
-static Tuple *tuple_alloc(long n) {
-    Tuple *t = (Tuple *)rt_alloc((long)sizeof(Tuple) + 2 * n * (long)sizeof(long));
-    if (!t) fatal("out of memory");
-    t->rc = 1;
-    t->kind = K_TUPLE;
-    t->n = n;
-    for (long i = 0; i < 2 * n; i++) t->w[i] = 0;
-    LIVE_INC();
-    return t;
-}
-
-static Tuple *tuple_clone(const Tuple *t) {
-    Tuple *r = tuple_alloc(t->n);
-    for (long i = 0; i < t->n; i++) {
-        r->w[t->n + i] = t->w[t->n + i];
-        r->w[i] = clone_val(t->w[t->n + i], t->w[i]);
-    }
-    return r;
-}
-
-static bool tuple_eq(const Tuple *a, const Tuple *b) {
-    if (a->n != b->n) return false;
-    for (long i = 0; i < a->n; i++)
-        if (a->w[a->n + i] != b->w[b->n + i] || !val_eq(a->w[a->n + i], a->w[i], b->w[i])) return false;
-    return true;
-}
-
-// (1, 'a')  and  (1,)
-static void repr_tuple(std::string &out, const Tuple *t) {
-    out += '(';
-    for (long i = 0; i < t->n; i++) {
-        if (i) out += ", ";
-        repr_val(out, t->w[t->n + i], t->w[i]);
-    }
-    if (t->n == 1) out += ',';
-    out += ')';
-}
-
-extern "C" {
-// Build a class instance or enum variant from n owned words laid out in REVERSE on the stack.
-Object *rt_obj_from_rev(const Desc *d, long variant, long n, const long *rev) {
-    Object *o = obj_alloc(d, variant, n);
-    for (long i = 0; i < n; i++) o->f[i] = rev[n - 1 - i];
-    return o;
-}
-
-// An instance with every field zeroed (null), to be filled in by __init__.
-Object *rt_obj_new(const Desc *d, long variant, long n) { return obj_alloc(d, variant, n); }
-
-// An empty instance of the class described by `d` (cls(...) in a classmethod).
-Object *rt_obj_new_dyn(const Desc *d) { return obj_alloc(d, 0, d->variants[0].nfields); }
-
-// The method table of protocol `proto` for an object of class `d` (calls through a protocol value).
-void *const *rt_itable(const Desc *d, const Desc *proto) {
-    for (const ITEntry *e = d->itable; e && e->proto; e++)
-        if (e->proto == proto) return e->table;
-    fatal("internal error: the object does not implement the protocol");
-}
-
-// isinstance(x, P) for a protocol P.
-long rt_implements(Object *o, const Desc *proto) {
-    for (const ITEntry *e = o->desc->itable; e && e->proto; e++)
-        if (e->proto == proto) return 1;
-    return 0;
-}
-
-// isinstance(x, C): is x's class C or a subclass of it?
-long rt_isinstance(Object *o, const Desc *c) {
-    for (const Desc *d = o->desc; d; d = d->parent)
-        if (d == c) return 1;
-    return 0;
-}
-
-Object *rt_obj_clone(Object *o) { return obj_clone(o); }
-long rt_obj_eq(Object *a, Object *b) { return obj_eq(a, b); }
-
-// print() and str() use __str__ when there is one, else the representation.
-static void str_obj(std::string &out, const Object *o) {
-    if (o->desc->str_fn) {
-        Str *s = o->desc->str_fn((Object *)o);
-        out.append(s->data, (size_t)s->len);
-        rt_drop(s);
-    } else {
-        repr_obj(out, o);
-    }
-}
-
-void rt_print_obj(Object *o) {
-    std::string s;
-    str_obj(s, o);
-    s += '\n';
-    rt_sys_write(1, s.data(), (long)s.size());
-}
-
-Str *rt_str_from_obj(Object *o) {
-    std::string s;
-    str_obj(s, o);
-    Str *r = str_alloc((long)s.size());
-    std::memcpy(r->data, s.data(), s.size());
-    return r;
-}
-
-// Build a tuple from n owned words laid out in REVERSE on the stack; `packed` holds each element's
-// tag in 4 bits, element 0 in the lowest bits.
-Tuple *rt_tuple_from_rev(long n, long packed, const long *rev) {
-    Tuple *t = tuple_alloc(n);
-    for (long i = 0; i < n; i++) {
-        t->w[i] = rev[n - 1 - i];
-        t->w[n + i] = (packed >> (4 * i)) & 15;
-    }
-    return t;
-}
-
-Tuple *rt_tuple_clone(Tuple *t) { return tuple_clone(t); }
-long rt_tuple_eq(Tuple *a, Tuple *b) { return tuple_eq(a, b); }
-
-void rt_print_tuple(Tuple *t) {
-    std::string s;
-    repr_tuple(s, t);
-    s += '\n';
-    rt_sys_write(1, s.data(), (long)s.size());
-}
-
-Str *rt_str_from_tuple(Tuple *t) {
-    std::string s;
-    repr_tuple(s, t);
-    Str *r = str_alloc((long)s.size());
-    std::memcpy(r->data, s.data(), s.size());
-    return r;
-}
-
-Str *rt_str_clone(Str *s) { return str_clone(s); }
-List *rt_list_clone(List *l) { return list_clone(l); }
-
-// Build a list from n owned words laid out in REVERSE (they come straight off the machine stack,
-// where the first element was pushed first and so sits at the highest address).
-List *rt_list_from_rev(long n, long tag, const long *rev) {
-    List *l = list_alloc(n, tag);
-    for (long i = n - 1; i >= 0; i--) list_push(l, rev[i]);
-    return l;
-}
-
-// Appends v, which moves into the list.
-void rt_list_append(List *l, long v) { list_push(l, v); }
-
-long rt_list_len(List *l) {
-    long n = l->len;
-    return n;
-}
-
-long rt_list_get(List *l, long i, long line) {
-    i = norm_index(i, l->len, line, "list index out of range");
-    long v = l->data[i];  // a borrowed item: the list still owns it
-    return v;
-}
-
-// The address of an item, for passing it as a mut[int] / mut[f64] / mut[bool] parameter.
-long rt_list_addr(List *l, long i, long line) {
-    i = norm_index(i, l->len, line, "list index out of range");
-    return (long)&l->data[i];
-}
-
-void rt_list_set(List *l, long i, long v, long line) {
-    if (i < 0) i += l->len;
-    if (i < 0 || i >= l->len) {
-        fatal_at(line, "list assignment index out of range");
-    }
-    if (tag_heap(l->tag)) rt_drop((void *)l->data[i]);
-    l->data[i] = v;  // v moves in
-}
-
-long rt_list_pop(List *l, long line) {
-    if (l->len == 0) fatal_at(line, "pop from empty list");
-    long v = l->data[--l->len];  // ownership moves to the caller
-    return v;
-}
-
-List *rt_list_slice(List *l, long lo, long hi) {
-    long n = l->len;
-    if (lo < 0) lo = (lo + n < 0) ? 0 : lo + n;
-    if (hi < 0) hi = (hi + n < 0) ? 0 : hi + n;
-    if (lo > n) lo = n;
-    if (hi > n) hi = n;
-    if (hi < lo) hi = lo;
-    List *r = list_alloc(hi - lo, l->tag);
-    for (long i = lo; i < hi; i++) list_push(r, clone_val(l->tag, l->data[i]));
-    return r;
-}
-
-List *rt_list_concat(List *a, List *b) {
-    List *r = list_alloc(a->len + b->len, a->tag);
-    for (const List *src : {a, b})
-        for (long i = 0; i < src->len; i++) list_push(r, clone_val(src->tag, src->data[i]));
-    return r;
-}
-
-long rt_list_eq(List *a, List *b) {
-    long eq = list_eq(a, b);
-    return eq;
-}
-
-// `v in list`; consumes both the list and (when it is a heap value) v.
-long rt_list_contains(List *l, long v) {
-    long found = 0;
-    for (long i = 0; i < l->len && !found; i++) found = val_eq(l->tag, l->data[i], v);
-    return found;
-}
-
-Str *rt_str_from_list(List *l) {
-    std::string s;
-    repr_list(s, l);
-    Str *r = str_alloc((long)s.size());
-    std::memcpy(r->data, s.data(), s.size());
-    return r;
-}
-
-void rt_print_list(List *l) {
-    std::string s;
-    repr_list(s, l);
-    s += '\n';
-    rt_sys_write(1, s.data(), (long)s.size());
-}
-
-Str *rt_str_index(Str *s, long i, long line) {
-    i = norm_index(i, s->len, line, "string index out of range");
-    Str *r = str_alloc(1);
-    r->data[0] = s->data[i];
-    return r;
-}
-
-// `needle in haystack` for strings; consumes both.
-long rt_str_contains(Str *hay, Str *needle) {
-    bool found = needle->len == 0 ||
-        (hay->len >= needle->len && memmem(hay->data, (size_t)hay->len, needle->data, (size_t)needle->len));
-    return found;
-}
-}
-
-// ---- strings (binary-safe: the length is stored, NUL bytes are allowed)
-long rt_str_len(Str *s) {
-    long n = s->len;
-    return n;
-}
-
-long rt_str_eq(Str *a, Str *b) {
-    long eq = a->len == b->len && std::memcmp(a->data, b->data, (size_t)a->len) == 0;
-    return eq;
-}
-
-Str *rt_str_concat(Str *a, Str *b) {
-    Str *r = str_alloc(a->len + b->len);
-    std::memcpy(r->data, a->data, (size_t)a->len);
-    std::memcpy(r->data + a->len, b->data, (size_t)b->len);
-    return r;
-}
-
-// Python slice semantics: negative bounds count from the end, out-of-range bounds clamp.
-Str *rt_str_slice(Str *s, long lo, long hi) {
-    long n = s->len;
-    if (lo < 0) lo = (lo + n < 0) ? 0 : lo + n;
-    if (hi < 0) hi = (hi + n < 0) ? 0 : hi + n;
-    if (lo > n) lo = n;
-    if (hi > n) hi = n;
-    if (hi < lo) hi = lo;
-    Str *r = str_alloc(hi - lo);
-    std::memcpy(r->data, s->data + lo, (size_t)(hi - lo));
-    return r;
-}
-
-Str *rt_str_from_uint(long v) {
-    char buf[32];
-    int n = std::snprintf(buf, sizeof buf, "%lu", (unsigned long)v);
-    Str *r = str_alloc(n);
-    std::memcpy(r->data, buf, (size_t)n);
-    return r;
-}
-
 Str *rt_str_from_float(long bits) {
     char buf[64];
     int n = fmt_float(as_double(bits), buf, sizeof buf);
     Str *r = str_alloc(n);
     std::memcpy(r->data, buf, (size_t)n);
-    return r;
-}
-
-Str *rt_str_from_bool(long v) {
-    Str *r = str_alloc(v ? 4 : 5);
-    std::memcpy(r->data, v ? "true" : "false", v ? 4 : 5);
     return r;
 }
 
@@ -769,16 +215,8 @@ long rt_str_to_float(Str *s) {
     return as_bits(v);
 }
 
-Str *rt_str_from_int(long v) {
-    char buf[32];
-    int n = std::snprintf(buf, sizeof buf, "%ld", v);
-    Str *r = str_alloc(n);
-    std::memcpy(r->data, buf, (size_t)n);
-    return r;
-}
-
 void rt_sleep_ms(long ms) { usleep((useconds_t)ms * 1000); }
 }
 
-// The standard library's runtime (string methods, math, I/O, dict).
+// The standard library's runtime (math, parsing, I/O helpers).
 #include "stdlib_rt.cpp"

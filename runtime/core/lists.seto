@@ -1,0 +1,324 @@
+# Seto runtime: the list methods of the standard library (sort, reverse, insert, remove, min, sum, ...).
+# The list object itself and its basic operations are in objects.seto.
+#
+# Ownership: a list owns its items. insert/append take the new item; pop_at hands one out; extend,
+# sorted, reversed, min and max copy (clone) what they take from another list. Items are 64-bit words
+# whose meaning is the list's element tag (0 int, 1 uint, 2 float, 3 bool, 4 str, ...).
+
+# ---- ordering -------------------------------------------------------------------------------------------
+
+# Compare two items of the given tag: -1, 0 or 1. Only integers, floats and strings are ordered.
+def cmp_val(a: i64, b: i64, tag: i64) -> i64:
+    if tag == 0:
+        if a < b:
+            return -1
+        if a > b:
+            return 1
+        return 0
+    if tag == 1:
+        if u64(a) < u64(b):
+            return -1
+        if u64(a) > u64(b):
+            return 1
+        return 0
+    if tag == 2:
+        x = f64_from_bits(a)
+        y = f64_from_bits(b)
+        if x < y:
+            return -1
+        if x > y:
+            return 1
+        return 0
+    if tag == 4:
+        na = load64(a + 16)
+        nb = load64(b + 16)
+        n = na
+        if nb < n:
+            n = nb
+        c = memcmp(a + 24, b + 24, n)
+        if c != 0:
+            if c < 0:
+                return -1
+            return 1
+        if na < nb:
+            return -1
+        if na > nb:
+            return 1
+        return 0
+    rt_fatal(lit("these items cannot be ordered (only integers, floats and strings)") + 24)
+    return 0
+
+# Stable merge sort of the n words at data. cmp(a, b, ctx) returns <0, 0 or >0 (called with call_ptr);
+# an item moves ahead of an equal one from the left run never, so equal items keep their order.
+def merge_sort(data: ptr, n: i64, cmp: ptr, ctx: i64):
+    if n < 2:
+        return
+    tmp = rt_alloc(n * 8)
+    src = data
+    dst = tmp
+    width = 1
+    while width < n:
+        i = 0
+        while i < n:
+            mid = i + width
+            if mid > n:
+                mid = n
+            hi = i + 2 * width
+            if hi > n:
+                hi = n
+            a = i
+            b = mid
+            k = i
+            while a < mid and b < hi:
+                if i64(call_ptr(cmp, load64(src + b * 8), load64(src + a * 8), ctx)) < 0:
+                    store64(dst + k * 8, load64(src + b * 8))
+                    b += 1
+                else:
+                    store64(dst + k * 8, load64(src + a * 8))
+                    a += 1
+                k += 1
+            while a < mid:
+                store64(dst + k * 8, load64(src + a * 8))
+                a += 1
+                k += 1
+            while b < hi:
+                store64(dst + k * 8, load64(src + b * 8))
+                b += 1
+                k += 1
+            i += 2 * width
+        t = src
+        src = dst
+        dst = t
+        width = width * 2
+    if src != data:
+        memcpy(data, src, n * 8)
+    rt_free(tmp)
+
+def sort_list(l: ptr):
+    merge_sort(load64(l + 40), load64(l + 16), addr_of(cmp_val), load64(l + 32))
+
+@export("rt_list_sort")
+def rt_list_sort(l: ptr):
+    sort_list(l)
+
+@export("rt_list_sorted")
+def rt_list_sorted(l: ptr) -> ptr:
+    r = rt_list_clone(l)
+    sort_list(r)
+    return r
+
+@export("rt_list_reverse")
+def rt_list_reverse(l: ptr):
+    data = load64(l + 40)
+    i = 0
+    j = i64(load64(l + 16)) - 1
+    while i < j:
+        t = load64(data + i * 8)
+        store64(data + i * 8, load64(data + j * 8))
+        store64(data + j * 8, t)
+        i += 1
+        j -= 1
+
+@export("rt_list_reversed")
+def rt_list_reversed(l: ptr) -> ptr:
+    n = i64(load64(l + 16))
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    r = rt_list_new(n, tag)
+    i = n - 1
+    while i >= 0:
+        rt_list_append(r, clone_val(tag, load64(data + i * 8)))
+        i -= 1
+    return r
+
+# ---- editing --------------------------------------------------------------------------------------------
+
+@export("rt_list_clear")
+def rt_list_clear(l: ptr):
+    if load64(l + 32) >= 4:
+        data = load64(l + 40)
+        n = load64(l + 16)
+        i = 0
+        while i < n:
+            rt_drop(load64(data + i * 8))
+            i += 1
+    store64(l + 16, 0)
+
+# insert(i, x): x moves in; a negative i counts from the end, a too-large i appends (as in Python).
+@export("rt_list_insert")
+def rt_list_insert(l: ptr, i: i64, v: i64):
+    n = load64(l + 16)
+    if i < 0:
+        i += n
+        if i < 0:
+            i = 0
+    if i > n:
+        i = n
+    rt_list_append(l, 0)                      # grow by one
+    data = load64(l + 40)
+    memmove(data + (i + 1) * 8, data + i * 8, (n - i) * 8)
+    store64(data + i * 8, v)
+
+# Removes the first item equal to x; 1 if there was one.
+@export("rt_list_remove")
+def rt_list_remove(l: ptr, x: i64) -> i64:
+    n = load64(l + 16)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    i = 0
+    while i < n:
+        if val_eq(tag, load64(data + i * 8), x):
+            if tag >= 4:
+                rt_drop(load64(data + i * 8))
+            memmove(data + i * 8, data + (i + 1) * 8, (n - i - 1) * 8)
+            store64(l + 16, n - 1)
+            return 1
+        i += 1
+    return 0
+
+# The item moves out to the caller.
+@export("rt_list_pop_at")
+def rt_list_pop_at(l: ptr, i: i64) -> i64:
+    n = load64(l + 16)
+    if i < 0:
+        i += n
+    if i < 0 or i >= n:
+        rt_fatal(lit("pop index out of range") + 24)
+    data = load64(l + 40)
+    v = load64(data + i * 8)
+    memmove(data + i * 8, data + (i + 1) * 8, (n - i - 1) * 8)
+    store64(l + 16, n - 1)
+    return v
+
+@export("rt_list_index")
+def rt_list_index(l: ptr, x: i64) -> i64:
+    n = load64(l + 16)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    i = 0
+    while i < n:
+        if val_eq(tag, load64(data + i * 8), x):
+            return i
+        i += 1
+    return -1
+
+@export("rt_list_count")
+def rt_list_count(l: ptr, x: i64) -> i64:
+    n = load64(l + 16)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    c = 0
+    i = 0
+    while i < n:
+        if val_eq(tag, load64(data + i * 8), x):
+            c += 1
+        i += 1
+    return c
+
+# Copies the items of other (extending a list with itself is not possible: both would be borrowed).
+@export("rt_list_extend")
+def rt_list_extend(l: ptr, other: ptr):
+    n = load64(other + 16)
+    tag = load64(other + 32)
+    data = load64(other + 40)
+    i = 0
+    while i < n:
+        rt_list_append(l, clone_val(tag, load64(data + i * 8)))
+        i += 1
+
+@export("rt_list_repeat")
+def rt_list_repeat(l: ptr, n: i64) -> ptr:
+    cnt = load64(l + 16)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    size = 0
+    if n > 0:
+        size = cnt * n
+    r = rt_list_new(size, tag)
+    k = 0
+    while k < n:
+        i = 0
+        while i < cnt:
+            rt_list_append(r, clone_val(tag, load64(data + i * 8)))
+            i += 1
+        k += 1
+    return r
+
+# ---- reductions -----------------------------------------------------------------------------------------
+
+@export("rt_list_min")
+def rt_list_min(l: ptr) -> i64:
+    n = load64(l + 16)
+    if n == 0:
+        rt_fatal(lit("min() of an empty list") + 24)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    best = load64(data)
+    i = 1
+    while i < n:
+        if cmp_val(load64(data + i * 8), best, tag) < 0:
+            best = load64(data + i * 8)
+        i += 1
+    return clone_val(tag, best)
+
+@export("rt_list_max")
+def rt_list_max(l: ptr) -> i64:
+    n = load64(l + 16)
+    if n == 0:
+        rt_fatal(lit("max() of an empty list") + 24)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    best = load64(data)
+    i = 1
+    while i < n:
+        if cmp_val(load64(data + i * 8), best, tag) > 0:
+            best = load64(data + i * 8)
+        i += 1
+    return clone_val(tag, best)
+
+def sum_overflow():
+    rt_fatal(lit("integer overflow") + 24)
+
+# The sum of an integer list, checked against the width of its type (bits, signed or not).
+@export("rt_list_sum_int")
+def rt_list_sum_int(l: ptr, bits: i64, is_signed: i64) -> i64:
+    n = load64(l + 16)
+    data = load64(l + 40)
+    if is_signed != 0:
+        lo = 0 - (1 << (bits - 1))
+        hi = (1 << (bits - 1)) - 1
+        s = 0
+        i = 0
+        while i < n:
+            x = i64(load64(data + i * 8))
+            t = s + x
+            if ((s ^ t) & (x ^ t)) < 0:
+                sum_overflow()
+            if t < lo or t > hi:
+                sum_overflow()
+            s = t
+            i += 1
+        return s
+    hi = -1
+    if bits < 64:
+        hi = (1 << bits) - 1
+    s = u64(0)
+    i = 0
+    while i < n:
+        t = s + load64(data + i * 8)
+        if t < s or t > u64(hi):
+            sum_overflow()
+        s = t
+        i += 1
+    return i64(s)
+
+@export("rt_list_sum_float")
+def rt_list_sum_float(l: ptr) -> i64:
+    n = load64(l + 16)
+    data = load64(l + 40)
+    s = 0.0
+    i = 0
+    while i < n:
+        s = s + f64_from_bits(load64(data + i * 8))
+        i += 1
+    return f64_bits(s)

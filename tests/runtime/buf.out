@@ -1,0 +1,12 @@
+ok    text and an integer
+ok    integers
+ok    string objects, with a NUL inside
+ok    fill and hex
+ok    length after growth
+ok    bytes after growth
+ok    finished length
+ok    reserve keeps length
+ok    one big append
+ok    cstr view
+ok    cstr view of a full buffer
+ok    no blocks left

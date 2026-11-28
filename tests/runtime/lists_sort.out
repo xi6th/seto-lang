@@ -1,0 +1,7 @@
+ok    sort: every size from 0 to 69
+ok    sort: random, sorted, reversed, all equal, 100000 items
+ok    sort: unsigned integers above 2^63
+ok    sort: floats
+ok    sort: strings, stable
+ok    list methods
+ok    sums

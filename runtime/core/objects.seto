@@ -1,0 +1,773 @@
+# Seto runtime: heap objects. Strings, lists, tuples, class instances and enum variants: allocation,
+# drop, clone, equality and text (repr), and the basic string and list operations. The dict (kind 40)
+# lives in dict.seto, the string and list methods of the standard library in strings.seto and lists.seto.
+#
+# Layouts (hard-coded in the code generator, see docs/RUNTIME.md; keep them in step):
+#
+#     Str     +0 rc    +8 kind=1   +16 len    +24 bytes... NUL
+#     List    +0 rc    +8 kind=2   +16 len    +24 cap   +32 elem tag   +40 data pointer (words)
+#     Tuple   +0 rc    +8 kind=20  +16 n      +24 w[0..n) then the n element tags w[n..2n)
+#     Object  +0 rc    +8 kind=3 (class) or 4 (enum)   +16 descriptor   +24 variant   +32 fields...
+#
+# rc is 1 for a live object and -1 for an immortal one (the literals the compiler emits): rt_drop
+# leaves those alone. Element tags: 0 int, 1 uint, 2 float, 3 bool, 4 str, 5 list, 6 object, 7 tuple,
+# 40 dict (tags >= 4 are heap pointers).
+#
+# Ownership: every heap value has exactly one owner. A function here BORROWS its heap arguments unless
+# it says it takes them, and every heap result is a fresh, owned value. Each heap object counts as one
+# live object (LIVE, see sys.seto) from its allocation until rt_drop.
+#
+# A class or enum descriptor (emitted by the compiler as .LD_name):
+#     +0 name  +8 kind  +16 nvariants  +24 variants  +32 str_fn  +40 repr_fn  +48 eq_fn  +56 del_fn
+#     +64 parent  +72 vtable  +80 itable  +88 copy_fn  +96 init_fn
+# A variant descriptor: +0 name  +8 nfields  +16 field names (null for an enum payload)  +24 field tags.
+# An itable is a list of {protocol descriptor, method table} pairs ended by a null protocol.
+
+# Float text ("2.0", "1e16") is still in the C++ runtime (rt.cpp); a float's repr asks for it.
+@extern("rt_str_from_float")
+def float_text(bits: i64) -> ptr:
+    pass
+
+def live_inc():
+    atomic_add(global_addr(LIVE), 1)
+
+def live_dec():
+    atomic_add(global_addr(LIVE), -1)
+
+# ---- lists --------------------------------------------------------------------------------------------
+
+# A new empty list with room for `cap` words (at least 4) whose elements have the given tag.
+@export("rt_list_new")
+def rt_list_new(cap: i64, tag: i64) -> ptr:
+    if cap < 4:
+        cap = 4
+    l = rt_alloc(48)
+    store64(l, 1)
+    store64(l + 8, 2)
+    store64(l + 16, 0)
+    store64(l + 24, cap)
+    store64(l + 32, tag)
+    store64(l + 40, rt_alloc(cap * 8))
+    live_inc()
+    return l
+
+# Build a list from n owned words laid out in REVERSE (they come straight off the machine stack, where
+# the first element was pushed first and so sits at the highest address).
+@export("rt_list_from_rev")
+def rt_list_from_rev(n: i64, tag: i64, rev: ptr) -> ptr:
+    l = rt_list_new(n, tag)
+    i = n - 1
+    while i >= 0:
+        rt_list_append(l, load64(rev + i * 8))
+        i -= 1
+    return l
+
+# Appends v, which moves into the list.
+@export("rt_list_append")
+def rt_list_append(l: ptr, v: i64):
+    n = load64(l + 16)
+    cap = load64(l + 24)
+    if n == cap:
+        cap = cap * 2
+        store64(l + 24, cap)
+        store64(l + 40, rt_realloc(load64(l + 40), cap * 8))
+    store64(load64(l + 40) + n * 8, v)
+    store64(l + 16, n + 1)
+
+# Python indexing: a negative index counts from the end. Returns the real index or stops the program.
+def norm_index(i: i64, n: i64, line: i64, msg: ptr) -> i64:
+    if i < 0:
+        i += n
+    if i < 0 or i >= n:
+        rt_fatal_at(line, msg)
+    return i
+
+# An independent copy of one item (deep for strings, lists, objects, tuples and dicts).
+def clone_val(tag: i64, v: i64) -> i64:
+    if tag < 4:
+        return v
+    if tag == 4:
+        return rt_str_clone(v)
+    if tag == 5:
+        return rt_list_clone(v)
+    if tag == 6:
+        return rt_obj_clone(v)
+    if tag == 7:
+        return rt_tuple_clone(v)
+    if tag == 40:
+        return rt_dict_clone(v)
+    return v
+
+@export("rt_list_clone")
+def rt_list_clone(l: ptr) -> ptr:
+    n = load64(l + 16)
+    tag = load64(l + 32)
+    r = rt_list_new(n, tag)
+    data = load64(l + 40)
+    i = 0
+    while i < n:
+        rt_list_append(r, clone_val(tag, load64(data + i * 8)))
+        i += 1
+    return r
+
+# Are two items of the given tag equal?
+def val_eq(tag: i64, a: i64, b: i64) -> bool:
+    if tag < 4:
+        if tag == 2:
+            return f64_from_bits(a) == f64_from_bits(b)
+        return a == b
+    if tag == 4:
+        n = load64(a + 16)
+        return n == load64(b + 16) and memcmp(a + 24, b + 24, n) == 0
+    if tag == 5:
+        return rt_list_eq(a, b) != 0
+    if tag == 6:
+        return rt_obj_eq(a, b) != 0
+    if tag == 7:
+        return rt_tuple_eq(a, b) != 0
+    if tag == 40:
+        return rt_dict_eq(a, b) != 0
+    return a == b
+
+@export("rt_list_eq")
+def rt_list_eq(a: ptr, b: ptr) -> i64:
+    n = load64(a + 16)
+    if n != load64(b + 16):
+        return 0
+    tag = load64(a + 32)
+    da = load64(a + 40)
+    db = load64(b + 40)
+    i = 0
+    while i < n:
+        if not val_eq(tag, load64(da + i * 8), load64(db + i * 8)):
+            return 0
+        i += 1
+    return 1
+
+@export("rt_list_len")
+def rt_list_len(l: ptr) -> i64:
+    return load64(l + 16)
+
+# A borrowed item: the list still owns it.
+@export("rt_list_get")
+def rt_list_get(l: ptr, i: i64, line: i64) -> i64:
+    n = load64(l + 16)
+    if i < 0:
+        i += n
+    if i < 0 or i >= n:
+        rt_fatal_at(line, lit("list index out of range") + 24)
+    return load64(load64(l + 40) + i * 8)
+
+# The address of an item, for passing it as a mut[int] / mut[f64] / mut[bool] parameter.
+@export("rt_list_addr")
+def rt_list_addr(l: ptr, i: i64, line: i64) -> ptr:
+    i = norm_index(i, load64(l + 16), line, lit("list index out of range") + 24)
+    return load64(l + 40) + i * 8
+
+# l[i] = v: v moves in, the old item is dropped.
+@export("rt_list_set")
+def rt_list_set(l: ptr, i: i64, v: i64, line: i64):
+    n = load64(l + 16)
+    if i < 0:
+        i += n
+    if i < 0 or i >= n:
+        rt_fatal_at(line, lit("list assignment index out of range") + 24)
+    slot = load64(l + 40) + i * 8
+    if load64(l + 32) >= 4:
+        rt_drop(load64(slot))
+    store64(slot, v)
+
+# Ownership of the last item moves to the caller.
+@export("rt_list_pop")
+def rt_list_pop(l: ptr, line: i64) -> i64:
+    n = load64(l + 16)
+    if n == 0:
+        rt_fatal_at(line, lit("pop from empty list") + 24)
+    store64(l + 16, n - 1)
+    return load64(load64(l + 40) + (n - 1) * 8)
+
+# Python slice bounds: a negative bound counts from the end, out-of-range bounds clamp. The low bound
+# first, then the high one (which also needs the clamped low bound).
+def slice_lo(n: i64, lo: i64) -> i64:
+    if lo < 0:
+        lo += n
+        if lo < 0:
+            lo = 0
+    if lo > n:
+        lo = n
+    return lo
+
+def slice_hi(n: i64, lo: i64, hi: i64) -> i64:
+    if hi < 0:
+        hi += n
+        if hi < 0:
+            hi = 0
+    if hi > n:
+        hi = n
+    if hi < lo:
+        hi = lo
+    return hi
+
+@export("rt_list_slice")
+def rt_list_slice(l: ptr, lo: i64, hi: i64) -> ptr:
+    n = i64(load64(l + 16))
+    lo = slice_lo(n, lo)
+    hi = slice_hi(n, lo, hi)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    r = rt_list_new(hi - lo, tag)
+    i = lo
+    while i < hi:
+        rt_list_append(r, clone_val(tag, load64(data + i * 8)))
+        i += 1
+    return r
+
+@export("rt_list_concat")
+def rt_list_concat(a: ptr, b: ptr) -> ptr:
+    tag = load64(a + 32)
+    r = rt_list_new(load64(a + 16) + load64(b + 16), tag)
+    k = 0
+    while k < 2:
+        src = a
+        if k == 1:
+            src = b
+        n = load64(src + 16)
+        data = load64(src + 40)
+        i = 0
+        while i < n:
+            rt_list_append(r, clone_val(load64(src + 32), load64(data + i * 8)))
+            i += 1
+        k += 1
+    return r
+
+# `v in list`
+@export("rt_list_contains")
+def rt_list_contains(l: ptr, v: i64) -> i64:
+    n = load64(l + 16)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    i = 0
+    while i < n:
+        if val_eq(tag, load64(data + i * 8), v):
+            return 1
+        i += 1
+    return 0
+
+# ---- strings ------------------------------------------------------------------------------------------
+
+# A fresh string holding n bytes copied from p.
+def mkstr(p: ptr, n: i64) -> ptr:
+    r = rt_str_alloc(n)
+    if n > 0:
+        memcpy(r + 24, p, n)
+    return r
+
+@export("rt_str_clone")
+def rt_str_clone(s: ptr) -> ptr:
+    if i64(load64(s)) < 0:
+        return s              # an immortal literal: sharing it is safe
+    return mkstr(s + 24, load64(s + 16))
+
+@export("rt_str_len")
+def rt_str_len(s: ptr) -> i64:
+    return load64(s + 16)
+
+@export("rt_str_eq")
+def rt_str_eq(a: ptr, b: ptr) -> i64:
+    n = load64(a + 16)
+    if n != load64(b + 16):
+        return 0
+    if memcmp(a + 24, b + 24, n) == 0:
+        return 1
+    return 0
+
+@export("rt_str_concat")
+def rt_str_concat(a: ptr, b: ptr) -> ptr:
+    na = load64(a + 16)
+    nb = load64(b + 16)
+    r = rt_str_alloc(na + nb)
+    memcpy(r + 24, a + 24, na)
+    memcpy(r + 24 + na, b + 24, nb)
+    return r
+
+@export("rt_str_slice")
+def rt_str_slice(s: ptr, lo: i64, hi: i64) -> ptr:
+    n = i64(load64(s + 16))
+    lo = slice_lo(n, lo)
+    hi = slice_hi(n, lo, hi)
+    return mkstr(s + 24 + lo, hi - lo)
+
+@export("rt_str_index")
+def rt_str_index(s: ptr, i: i64, line: i64) -> ptr:
+    i = norm_index(i, load64(s + 16), line, lit("string index out of range") + 24)
+    r = rt_str_alloc(1)
+    store8(r + 24, load8(s + 24 + i))
+    return r
+
+# The index of the first occurrence of the n bytes at nd in the hn bytes at h, or -1.
+def mem_find(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
+    if nn == 0:
+        return 0
+    if nn > hn:
+        return -1
+    first = load8(nd)
+    last = hn - nn
+    i = 0
+    while i <= last:
+        p = memchr(h + i, first, last - i + 1)
+        if p == 0:
+            return -1
+        i = p - h
+        if memcmp(h + i, nd, nn) == 0:
+            return i
+        i += 1
+    return -1
+
+# `needle in haystack`
+@export("rt_str_contains")
+def rt_str_contains(hay: ptr, needle: ptr) -> i64:
+    if mem_find(hay + 24, load64(hay + 16), needle + 24, load64(needle + 16)) >= 0:
+        return 1
+    return 0
+
+# A string from a number: the digits are written at the end of a 20-byte string and moved to the front.
+def int_text(v: i64, signed: bool) -> ptr:
+    s = rt_str_alloc(20)
+    end = s + 44
+    mag = u64(v)
+    if signed and v < 0:
+        mag = 0 - mag
+    p = u64_to_buf(end, mag)
+    if signed and v < 0:
+        p -= 1
+        store8(p, 45)
+    n = end - p
+    memmove(s + 24, p, n)
+    store64(s + 16, n)
+    store8(s + 24 + n, 0)
+    return s
+
+@export("rt_str_from_int")
+def rt_str_from_int(v: i64) -> ptr:
+    return int_text(v, True)
+
+@export("rt_str_from_uint")
+def rt_str_from_uint(v: i64) -> ptr:
+    return int_text(v, False)
+
+@export("rt_str_from_bool")
+def rt_str_from_bool(v: i64) -> ptr:
+    if v != 0:
+        return mkstr(lit("true") + 24, 4)
+    return mkstr(lit("false") + 24, 5)
+
+# ---- class instances and enum variants ----------------------------------------------------------------
+
+def obj_alloc(d: ptr, variant: i64, nf: i64) -> ptr:
+    o = rt_alloc(32 + nf * 8)
+    store64(o, 1)
+    store64(o + 8, load64(d + 8))
+    store64(o + 16, d)
+    store64(o + 24, variant)
+    memset(o + 32, 0, nf * 8)
+    live_inc()
+    return o
+
+# Build a class instance or enum variant from n owned words laid out in REVERSE on the stack.
+@export("rt_obj_from_rev")
+def rt_obj_from_rev(d: ptr, variant: i64, n: i64, rev: ptr) -> ptr:
+    o = obj_alloc(d, variant, n)
+    i = 0
+    while i < n:
+        store64(o + 32 + i * 8, load64(rev + (n - 1 - i) * 8))
+        i += 1
+    return o
+
+# An instance with every field zeroed (null), to be filled in by __init__.
+@export("rt_obj_new")
+def rt_obj_new(d: ptr, variant: i64, n: i64) -> ptr:
+    return obj_alloc(d, variant, n)
+
+# An empty instance of the class described by d (cls(...) in a classmethod).
+@export("rt_obj_new_dyn")
+def rt_obj_new_dyn(d: ptr) -> ptr:
+    return obj_alloc(d, 0, load64(load64(d + 24) + 8))
+
+# The method table of protocol `proto` for an object of class d (calls through a protocol value).
+@export("rt_itable")
+def rt_itable(d: ptr, proto: ptr) -> ptr:
+    e = load64(d + 80)
+    while e != 0 and load64(e) != 0:
+        if load64(e) == proto:
+            return load64(e + 8)
+        e += 16
+    rt_fatal(lit("internal error: the object does not implement the protocol") + 24)
+    return 0
+
+# isinstance(x, P) for a protocol P.
+@export("rt_implements")
+def rt_implements(o: ptr, proto: ptr) -> i64:
+    e = load64(load64(o + 16) + 80)
+    while e != 0 and load64(e) != 0:
+        if load64(e) == proto:
+            return 1
+        e += 16
+    return 0
+
+# isinstance(x, C): is x's class C or a subclass of it?
+@export("rt_isinstance")
+def rt_isinstance(o: ptr, c: ptr) -> i64:
+    d = load64(o + 16)
+    while d != 0:
+        if d == c:
+            return 1
+        d = load64(d + 64)
+    return 0
+
+@export("rt_obj_clone")
+def rt_obj_clone(o: ptr) -> ptr:
+    if i64(load64(o)) < 0:
+        return o                              # a unit variant: one immortal copy
+    d = load64(o + 16)
+    copy_fn = load64(d + 88)
+    if copy_fn != 0:
+        return call_ptr(copy_fn, o)           # a user-defined __copy__
+    v = load64(d + 24) + load64(o + 24) * 32
+    nf = load64(v + 8)
+    tags = load64(v + 24)
+    r = obj_alloc(d, load64(o + 24), nf)
+    i = 0
+    while i < nf:
+        store64(r + 32 + i * 8, clone_val(load64(tags + i * 8), load64(o + 32 + i * 8)))
+        i += 1
+    return r
+
+@export("rt_obj_eq")
+def rt_obj_eq(a: ptr, b: ptr) -> i64:
+    da = load64(a + 16)
+    db = load64(b + 16)
+    # A user-defined __eq__ is used when both objects share that very implementation (so its parameter
+    # type is a common ancestor and reading either object through it is safe).
+    eq_fn = load64(da + 48)
+    if eq_fn != 0 and eq_fn == load64(db + 48):
+        if call_ptr(eq_fn, a, b) != 0:
+            return 1
+        return 0
+    if da != db:
+        return 0
+    if load64(a + 24) != load64(b + 24):
+        return 0
+    v = load64(da + 24) + load64(a + 24) * 32
+    nf = load64(v + 8)
+    tags = load64(v + 24)
+    i = 0
+    while i < nf:
+        if not val_eq(load64(tags + i * 8), load64(a + 32 + i * 8), load64(b + 32 + i * 8)):
+            return 0
+        i += 1
+    return 1
+
+# ---- tuples -------------------------------------------------------------------------------------------
+
+def tuple_alloc(n: i64) -> ptr:
+    t = rt_alloc(24 + 2 * n * 8)
+    store64(t, 1)
+    store64(t + 8, 20)
+    store64(t + 16, n)
+    memset(t + 24, 0, 2 * n * 8)
+    live_inc()
+    return t
+
+# Build a tuple from n owned words laid out in REVERSE on the stack; `packed` holds each element's tag
+# in 4 bits, element 0 in the lowest bits.
+@export("rt_tuple_from_rev")
+def rt_tuple_from_rev(n: i64, packed: i64, rev: ptr) -> ptr:
+    t = tuple_alloc(n)
+    i = 0
+    while i < n:
+        store64(t + 24 + i * 8, load64(rev + (n - 1 - i) * 8))
+        store64(t + 24 + (n + i) * 8, (packed >> (4 * i)) & 15)
+        i += 1
+    return t
+
+@export("rt_tuple_clone")
+def rt_tuple_clone(t: ptr) -> ptr:
+    n = load64(t + 16)
+    r = tuple_alloc(n)
+    i = 0
+    while i < n:
+        tag = load64(t + 24 + (n + i) * 8)
+        store64(r + 24 + (n + i) * 8, tag)
+        store64(r + 24 + i * 8, clone_val(tag, load64(t + 24 + i * 8)))
+        i += 1
+    return r
+
+@export("rt_tuple_eq")
+def rt_tuple_eq(a: ptr, b: ptr) -> i64:
+    n = load64(a + 16)
+    if n != load64(b + 16):
+        return 0
+    i = 0
+    while i < n:
+        tag = load64(a + 24 + (n + i) * 8)
+        if tag != load64(b + 24 + (n + i) * 8):
+            return 0
+        if not val_eq(tag, load64(a + 24 + i * 8), load64(b + 24 + i * 8)):
+            return 0
+        i += 1
+    return 1
+
+# ---- drop ---------------------------------------------------------------------------------------------
+
+# Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
+@export("rt_drop")
+def rt_drop(p: ptr):
+    if p == 0:
+        return
+    if i64(load64(p)) < 0:
+        return
+    kind = load64(p + 8)
+    if kind == 2:
+        data = load64(p + 40)
+        if load64(p + 32) >= 4:
+            n = load64(p + 16)
+            i = 0
+            while i < n:
+                rt_drop(load64(data + i * 8))
+                i += 1
+        rt_free(data)
+    elif kind == 3 or kind == 4:
+        desc = load64(p + 16)
+        del_fn = load64(desc + 56)
+        if del_fn != 0:
+            call_ptr(del_fn, p)               # __del__ runs while the object is still whole
+        v = load64(desc + 24) + load64(p + 24) * 32
+        nf = load64(v + 8)
+        tags = load64(v + 24)
+        i = 0
+        while i < nf:
+            if load64(tags + i * 8) >= 4:
+                rt_drop(load64(p + 32 + i * 8))
+            i += 1
+    elif kind == 20:
+        n = load64(p + 16)
+        i = 0
+        while i < n:
+            if load64(p + 24 + (n + i) * 8) >= 4:
+                rt_drop(load64(p + 24 + i * 8))      # a moved-out element is null
+            i += 1
+    elif kind == 40:
+        dict_release(p)
+    live_dec()
+    rt_free(p)
+
+# ---- text (repr) --------------------------------------------------------------------------------------
+
+# 'it''s' -> "it's"; control characters as \n \r \t or \xNN.
+def repr_str(b: ptr, s: ptr):
+    n = load64(s + 16)
+    data = s + 24
+    q = 39
+    if memchr(data, 39, n) != 0 and memchr(data, 34, n) == 0:
+        q = 34
+    rt_buf_push8(b, q)
+    i = 0
+    while i < n:
+        c = load8(data + i)
+        if c == q or c == 92:
+            rt_buf_push8(b, 92)
+            rt_buf_push8(b, c)
+        elif c == 10:
+            rt_buf_push8(b, 92)
+            rt_buf_push8(b, 110)
+        elif c == 13:
+            rt_buf_push8(b, 92)
+            rt_buf_push8(b, 114)
+        elif c == 9:
+            rt_buf_push8(b, 92)
+            rt_buf_push8(b, 116)
+        elif c < 32 or c == 127:
+            rt_buf_push8(b, 92)
+            rt_buf_push8(b, 120)
+            rt_buf_append_hex2(b, c)
+        else:
+            rt_buf_push8(b, c)
+        i += 1
+    rt_buf_push8(b, q)
+
+# The text of one item of the given tag, appended to the buffer.
+def repr_val(b: ptr, tag: i64, v: i64):
+    if tag == 0:
+        rt_buf_append_int(b, v)
+    elif tag == 1:
+        rt_buf_append_uint(b, v)
+    elif tag == 2:
+        s = float_text(v)
+        rt_buf_append_str(b, s)
+        rt_drop(s)
+    elif tag == 3:
+        if v != 0:
+            rt_buf_append_cstr(b, lit("true") + 24)
+        else:
+            rt_buf_append_cstr(b, lit("false") + 24)
+    elif tag == 4:
+        repr_str(b, v)
+    elif tag == 5:
+        repr_list(b, v)
+    elif tag == 6:
+        repr_obj(b, v)
+    elif tag == 7:
+        repr_tuple(b, v)
+    elif tag == 40:
+        repr_dict(b, v)
+
+def repr_list(b: ptr, l: ptr):
+    n = load64(l + 16)
+    tag = load64(l + 32)
+    data = load64(l + 40)
+    rt_buf_push8(b, 91)
+    i = 0
+    while i < n:
+        if i > 0:
+            rt_buf_push8(b, 44)
+            rt_buf_push8(b, 32)
+        repr_val(b, tag, load64(data + i * 8))
+        i += 1
+    rt_buf_push8(b, 93)
+
+# (1, 'a')  and  (1,)
+def repr_tuple(b: ptr, t: ptr):
+    n = load64(t + 16)
+    rt_buf_push8(b, 40)
+    i = 0
+    while i < n:
+        if i > 0:
+            rt_buf_push8(b, 44)
+            rt_buf_push8(b, 32)
+        repr_val(b, load64(t + 24 + (n + i) * 8), load64(t + 24 + i * 8))
+        i += 1
+    if n == 1:
+        rt_buf_push8(b, 44)
+    rt_buf_push8(b, 41)
+
+# Point(x=1.0, y=2.0)  /  Shape.Circle(2.0)  /  Shape.Empty
+def repr_obj(b: ptr, o: ptr):
+    desc = load64(o + 16)
+    repr_fn = load64(desc + 40)
+    if repr_fn != 0:                         # a user-defined __repr__
+        s = call_ptr(repr_fn, o)
+        rt_buf_append_str(b, s)
+        rt_drop(s)
+        return
+    v = load64(desc + 24) + load64(o + 24) * 32
+    nf = load64(v + 8)
+    rt_buf_append_cstr(b, load64(desc))
+    if load64(desc + 8) == 4:
+        rt_buf_push8(b, 46)
+        rt_buf_append_cstr(b, load64(v))
+        if nf == 0:
+            return
+    rt_buf_push8(b, 40)
+    fnames = load64(v + 16)
+    tags = load64(v + 24)
+    i = 0
+    while i < nf:
+        if i > 0:
+            rt_buf_push8(b, 44)
+            rt_buf_push8(b, 32)
+        if fnames != 0:
+            rt_buf_append_cstr(b, load64(fnames + i * 8))
+            rt_buf_push8(b, 61)
+        repr_val(b, load64(tags + i * 8), load64(o + 32 + i * 8))
+        i += 1
+    rt_buf_push8(b, 41)
+
+# print() and str() use __str__ when there is one, else the representation.
+def str_obj(b: ptr, o: ptr):
+    str_fn = load64(load64(o + 16) + 32)
+    if str_fn != 0:
+        s = call_ptr(str_fn, o)
+        rt_buf_append_str(b, s)
+        rt_drop(s)
+    else:
+        repr_obj(b, o)
+
+# The text in the buffer as a line on stdout (one write), then the buffer is gone.
+def print_buf(b: ptr, newline: bool):
+    if newline:
+        rt_buf_push8(b, 10)
+    rt_write(1, load64(b), load64(b + 8))
+    rt_buf_free(b)
+
+@export("rt_str_from_list")
+def rt_str_from_list(l: ptr) -> ptr:
+    b = rt_buf_new(64)
+    repr_list(b, l)
+    return rt_buf_finish(b)
+
+@export("rt_print_list")
+def rt_print_list(l: ptr):
+    b = rt_buf_new(64)
+    repr_list(b, l)
+    print_buf(b, True)
+
+@export("rt_write_list")
+def rt_write_list(l: ptr):
+    b = rt_buf_new(64)
+    repr_list(b, l)
+    print_buf(b, False)
+
+@export("rt_str_from_tuple")
+def rt_str_from_tuple(t: ptr) -> ptr:
+    b = rt_buf_new(64)
+    repr_tuple(b, t)
+    return rt_buf_finish(b)
+
+@export("rt_print_tuple")
+def rt_print_tuple(t: ptr):
+    b = rt_buf_new(64)
+    repr_tuple(b, t)
+    print_buf(b, True)
+
+@export("rt_str_from_obj")
+def rt_str_from_obj(o: ptr) -> ptr:
+    b = rt_buf_new(64)
+    str_obj(b, o)
+    return rt_buf_finish(b)
+
+@export("rt_print_obj")
+def rt_print_obj(o: ptr):
+    b = rt_buf_new(64)
+    str_obj(b, o)
+    print_buf(b, True)
+
+@export("rt_write_obj")
+def rt_write_obj(o: ptr):
+    b = rt_buf_new(64)
+    str_obj(b, o)
+    print_buf(b, False)
+
+# ---- print() pieces, for print(a, b, sep=..., end=...) ---------------------------------------------------
+
+@export("rt_write_int")
+def rt_write_int(v: i64):
+    b = rt_buf_new(32)
+    rt_buf_append_int(b, v)
+    print_buf(b, False)
+
+@export("rt_write_uint")
+def rt_write_uint(v: i64):
+    b = rt_buf_new(32)
+    rt_buf_append_uint(b, v)
+    print_buf(b, False)
+
+@export("rt_write_bool")
+def rt_write_bool(v: i64):
+    if v != 0:
+        rt_write(1, lit("true") + 24, 4)
+    else:
+        rt_write(1, lit("false") + 24, 5)
+
+@export("rt_write_str")
+def rt_write_str(s: ptr):
+    rt_write(1, s + 24, load64(s + 16))

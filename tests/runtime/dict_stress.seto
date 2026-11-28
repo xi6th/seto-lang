@@ -1,0 +1,257 @@
+# The dict of the Seto runtime under stress: growth and rebuilds, overwrites, removals and reinsertion,
+# insertion order, string keys that are different objects with the same text, heap values (lists),
+# literals with a repeated key, clone, equality and clear. Debug mode checks that nothing leaks.
+from lib.rtest import check, num
+
+@extern("rt_dict_from_rev")
+def dict_from_rev(n: i64, ktag: i64, vtag: i64, rev: ptr) -> ptr:
+    pass
+
+@extern("rt_dict_len")
+def dict_len(d: ptr) -> i64:
+    pass
+
+@extern("rt_dict_has")
+def dict_has(d: ptr, key: i64) -> i64:
+    pass
+
+@extern("rt_dict_get")
+def dict_get(d: ptr, key: i64, line: i64) -> i64:
+    pass
+
+@extern("rt_dict_set")
+def dict_set(d: ptr, key: i64, val: i64, line: i64):
+    pass
+
+@extern("rt_dict_take")
+def dict_take(d: ptr, key: i64, line: i64) -> i64:
+    pass
+
+@extern("rt_dict_keys")
+def dict_keys(d: ptr) -> ptr:
+    pass
+
+@extern("rt_dict_values")
+def dict_values(d: ptr) -> ptr:
+    pass
+
+@extern("rt_dict_clear")
+def dict_clear(d: ptr):
+    pass
+
+@extern("rt_dict_clone")
+def dict_clone(d: ptr) -> ptr:
+    pass
+
+@extern("rt_dict_eq")
+def dict_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_list_new")
+def list_new(cap: i64, tag: i64) -> ptr:
+    pass
+
+@extern("rt_list_append")
+def list_append(l: ptr, v: i64):
+    pass
+
+@extern("rt_list_get")
+def list_get(l: ptr, i: i64, line: i64) -> i64:
+    pass
+
+@extern("rt_list_len")
+def list_len(l: ptr) -> i64:
+    pass
+
+@extern("rt_str_from_int")
+def str_from_int(v: i64) -> ptr:
+    pass
+
+@extern("rt_str_eq")
+def str_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+RBUF: ptr = zeros(256)
+
+def new_dict(ktag: i64, vtag: i64) -> ptr:
+    return dict_from_rev(0, ktag, vtag, RBUF)
+
+def int_growth() -> bool:
+    d = new_dict(0, 0)
+    ok = True
+    i = 0
+    while i < 20000:
+        dict_set(d, i * 7, i * 3, 0)
+        i += 1
+    ok = ok and dict_len(d) == 20000
+    i = 0
+    while i < 20000:
+        if dict_get(d, i * 7, 0) != i * 3 or dict_has(d, i * 7) != 1:
+            ok = False
+        if dict_has(d, i * 7 + 1) != 0:
+            ok = False
+        i += 1
+    # overwrite every value: the length stays
+    i = 0
+    while i < 20000:
+        dict_set(d, i * 7, i * 5, 0)
+        i += 1
+    ok = ok and dict_len(d) == 20000 and dict_get(d, 7 * 19999, 0) == 19999 * 5
+    drop(d)
+    return ok
+
+def removals() -> bool:
+    d = new_dict(0, 0)
+    ok = True
+    i = 0
+    while i < 10000:
+        dict_set(d, i, i + 100000, 0)
+        i += 1
+    # take the odd keys
+    i = 1
+    while i < 10000:
+        if dict_take(d, i, 0) != i + 100000:
+            ok = False
+        i += 2
+    ok = ok and dict_len(d) == 5000
+    i = 0
+    while i < 10000:
+        want = 1
+        if i % 2 == 1:
+            want = 0
+        if dict_has(d, i) != want:
+            ok = False
+        i += 1
+    # insertion order is kept for the survivors
+    ks = dict_keys(d)
+    ok = ok and list_len(ks) == 5000 and list_get(ks, 0, 0) == 0 and list_get(ks, 1, 0) == 2 and list_get(ks, 4999, 0) == 9998
+    drop(ks)
+    # reinsert the odd keys: they come after the old ones, in the order they were added
+    i = 9999
+    while i > 0:
+        dict_set(d, i, i, 0)
+        i -= 2
+    ok = ok and dict_len(d) == 10000
+    ks = dict_keys(d)
+    ok = ok and list_get(ks, 5000, 0) == 9999 and list_get(ks, 9999, 0) == 1
+    drop(ks)
+    vs = dict_values(d)
+    ok = ok and list_len(vs) == 10000 and list_get(vs, 0, 0) == 100000 and list_get(vs, 5000, 0) == 9999
+    drop(vs)
+    # empty it completely through take, then use it again
+    i = 0
+    while i < 10000:
+        dict_take(d, i, 0)
+        i += 1
+    ok = ok and dict_len(d) == 0 and dict_has(d, 5) == 0
+    dict_set(d, 42, 1, 0)
+    ok = ok and dict_len(d) == 1 and dict_get(d, 42, 0) == 1
+    drop(d)
+    return ok
+
+def string_keys() -> bool:
+    d = new_dict(4, 0)
+    ok = True
+    i = 0
+    while i < 3000:
+        k = str_from_int(i)             # the key is copied into the dict: we keep owning k
+        dict_set(d, k, i, 0)
+        drop(k)
+        i += 1
+    ok = ok and dict_len(d) == 3000
+    i = 0
+    while i < 3000:
+        k = str_from_int(i)             # a different object with the same text
+        if dict_has(d, k) != 1 or dict_get(d, k, 0) != i:
+            ok = False
+        drop(k)
+        i += 1
+    k = str_from_int(999999)
+    ok = ok and dict_has(d, k) == 0
+    drop(k)
+    i = 0
+    while i < 3000:
+        k = str_from_int(i)
+        if dict_take(d, k, 0) != i:
+            ok = False
+        drop(k)
+        i += 2
+    ok = ok and dict_len(d) == 1500
+    ks = dict_keys(d)
+    one = str_from_int(1)
+    ok = ok and list_len(ks) == 1500 and str_eq(list_get(ks, 0, 0), one) == 1
+    drop(one)
+    drop(ks)
+    drop(d)
+    return ok
+
+# Values that are lists: replacing, taking and dropping must release them exactly once.
+def list_values() -> bool:
+    d = new_dict(0, 5)
+    ok = True
+    i = 0
+    while i < 200:
+        l = list_new(4, 0)
+        list_append(l, i)
+        list_append(l, i * 2)
+        dict_set(d, i, l, 0)
+        i += 1
+    i = 0
+    while i < 200:
+        l = list_new(4, 0)
+        list_append(l, -i)
+        dict_set(d, i, l, 0)                 # the old list is dropped
+        i += 1
+    ok = ok and dict_len(d) == 200 and list_len(dict_get(d, 5, 0)) == 1 and list_get(dict_get(d, 5, 0), 0, 0) == -5
+    l = dict_take(d, 7, 0)                   # the value moves to us
+    ok = ok and list_get(l, 0, 0) == -7
+    drop(l)
+    c = dict_clone(d)                        # a deep copy
+    ok = ok and dict_eq(c, d) == 1 and dict_len(c) == 199
+    l = list_new(4, 0)
+    list_append(l, 123)
+    dict_set(c, 5, l, 0)
+    ok = ok and dict_eq(c, d) == 0
+    drop(c)
+    dict_clear(d)
+    ok = ok and dict_len(d) == 0
+    drop(d)
+    return ok
+
+def literals() -> bool:
+    ok = True
+    # {1: 10, 2: 20, 1: 30}: a repeated key, the later value wins
+    store64(RBUF, 30)
+    store64(RBUF + 8, 1)
+    store64(RBUF + 16, 20)
+    store64(RBUF + 24, 2)
+    store64(RBUF + 32, 10)
+    store64(RBUF + 40, 1)
+    d = dict_from_rev(3, 0, 0, RBUF)
+    ok = ok and dict_len(d) == 2 and dict_get(d, 1, 0) == 30 and dict_get(d, 2, 0) == 20
+    ks = dict_keys(d)
+    ok = ok and list_get(ks, 0, 0) == 1 and list_get(ks, 1, 0) == 2
+    drop(ks)
+    e = dict_clone(d)
+    ok = ok and dict_eq(d, e) == 1
+    dict_set(e, 2, 21, 0)
+    ok = ok and dict_eq(d, e) == 0
+    dict_set(e, 2, 20, 0)
+    dict_set(e, 3, 1, 0)
+    ok = ok and dict_eq(d, e) == 0 and dict_eq(e, d) == 0
+    drop(d)
+    drop(e)
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("dict: 20000 int keys, lookups, overwrites"), int_growth())
+    check(lit("dict: removals, order, reinsertion, emptying"), removals())
+    check(lit("dict: string keys that are different objects"), string_keys())
+    check(lit("dict: list values, clone, equality, clear"), list_values())
+    check(lit("dict: literal with a repeated key"), literals())
+    return 0

@@ -11,7 +11,6 @@ use std::process::{exit, Command};
 const RT_CPP: &str = include_str!("../../runtime/rt.cpp");
 const RT_CONC: &str = include_str!("../../runtime/conc.cpp");
 const RT_STD: &str = include_str!("../../runtime/stdlib_rt.cpp");
-const RT_DICT: &str = include_str!("../../runtime/dict_rt.cpp");
 const RT_FMT: &str = include_str!("../../runtime/fmt.cpp");
 /// The runtime's own sources, written in Seto and compiled in runtime mode (see docs/RUNTIME.md).
 /// They are one compilation unit: names are global, so a file may call any function of the others.
@@ -19,6 +18,11 @@ const RT_SETO: &[(&str, &str)] = &[
     ("runtime/core/mem.seto", include_str!("../../runtime/core/mem.seto")),
     ("runtime/core/sys.seto", include_str!("../../runtime/core/sys.seto")),
     ("runtime/core/print.seto", include_str!("../../runtime/core/print.seto")),
+    ("runtime/core/buf.seto", include_str!("../../runtime/core/buf.seto")),
+    ("runtime/core/objects.seto", include_str!("../../runtime/core/objects.seto")),
+    ("runtime/core/dict.seto", include_str!("../../runtime/core/dict.seto")),
+    ("runtime/core/strings.seto", include_str!("../../runtime/core/strings.seto")),
+    ("runtime/core/lists.seto", include_str!("../../runtime/core/lists.seto")),
 ];
 /// `_start` for programs linked without libc (the only hand-written assembly of the runtime).
 const RT_START: &str = include_str!("../../runtime/start.s");
@@ -166,7 +170,7 @@ fn report(input: &str, f: &Fail) {
 fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (RT_CPP, RT_STD, RT_DICT, RT_CONC, RT_FMT, RT_START, RT_THREAD).hash(&mut h);
+    (RT_CPP, RT_STD, RT_CONC, RT_FMT, RT_START, RT_THREAD).hash(&mut h);
     RT_SETO.hash(&mut h);
     // The Seto part is the output of this compiler: a different compiler build may make different code.
     if let Ok(meta) = std::env::current_exe().and_then(std::fs::metadata) {
@@ -200,7 +204,7 @@ fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, St
         built.push(obj);
     }
     if libc {
-        for (name, text) in [("rt.cpp", RT_CPP), ("stdlib_rt.cpp", RT_STD), ("dict_rt.cpp", RT_DICT), ("conc.cpp", RT_CONC), ("fmt.cpp", RT_FMT)] {
+        for (name, text) in [("rt.cpp", RT_CPP), ("stdlib_rt.cpp", RT_STD), ("conc.cpp", RT_CONC), ("fmt.cpp", RT_FMT)] {
             std::fs::write(tmp.join(name), text).map_err(|e| e.to_string())?;
         }
         for (name, flags) in cpp_parts {
@@ -250,8 +254,11 @@ fn link(asm: &str, out: &Path, libc: bool, opt: bool) -> Result<(), String> {
             let objs: Vec<&PathBuf> = objects.iter().filter(|o| o.file_name().is_some_and(|n| n != "start.o")).collect();
             run(Command::new("g++").arg(t("prog.o")).args(objs).arg("-pthread").arg("-o").arg(out), "linking")
         } else {
+            // SETO_LD_FLAGS: extra flags for ld. The runtime tests pass --unresolved-symbols=ignore-all while a
+            // few functions of the Seto runtime still call C++ (they resolve to 0 and would crash if called).
+            let extra: Vec<String> = std::env::var("SETO_LD_FLAGS").map(|v| v.split_whitespace().map(String::from).collect()).unwrap_or_default();
             run(
-                Command::new("ld").arg("-static").arg("-nostdlib").arg("-z").arg("noexecstack").arg("-o").arg(out).arg(t("prog.o")).args(&objects),
+                Command::new("ld").arg("-static").arg("-nostdlib").arg("-z").arg("noexecstack").args(extra).arg("-o").arg(out).arg(t("prog.o")).args(&objects),
                 "linking without libc (some of the runtime is still C++: see docs/RUNTIME.md)",
             )
         }

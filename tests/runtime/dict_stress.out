@@ -1,0 +1,5 @@
+ok    dict: 20000 int keys, lookups, overwrites
+ok    dict: removals, order, reinsertion, emptying
+ok    dict: string keys that are different objects
+ok    dict: list values, clone, equality, clear
+ok    dict: literal with a repeated key

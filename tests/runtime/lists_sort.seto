@@ -1,0 +1,378 @@
+# Lists and sorting in the Seto runtime: the merge sort (every size around the run boundaries, random,
+# sorted, reversed and all-equal input, signed and unsigned integers, floats, strings, stability),
+# and the list methods that move items (insert, remove, pop_at, slice, concat, clone, reverse, ...).
+from lib.rtest import check, num
+
+@extern("rt_list_new")
+def list_new(cap: i64, tag: i64) -> ptr:
+    pass
+
+@extern("rt_list_append")
+def list_append(l: ptr, v: i64):
+    pass
+
+@extern("rt_list_len")
+def list_len(l: ptr) -> i64:
+    pass
+
+@extern("rt_list_get")
+def list_get(l: ptr, i: i64, line: i64) -> i64:
+    pass
+
+@extern("rt_list_set")
+def list_set(l: ptr, i: i64, v: i64, line: i64):
+    pass
+
+@extern("rt_list_pop")
+def list_pop(l: ptr, line: i64) -> i64:
+    pass
+
+@extern("rt_list_sort")
+def list_sort(l: ptr):
+    pass
+
+@extern("rt_list_sorted")
+def list_sorted(l: ptr) -> ptr:
+    pass
+
+@extern("rt_list_reverse")
+def list_reverse(l: ptr):
+    pass
+
+@extern("rt_list_reversed")
+def list_reversed(l: ptr) -> ptr:
+    pass
+
+@extern("rt_list_insert")
+def list_insert(l: ptr, i: i64, v: i64):
+    pass
+
+@extern("rt_list_remove")
+def list_remove(l: ptr, x: i64) -> i64:
+    pass
+
+@extern("rt_list_pop_at")
+def list_pop_at(l: ptr, i: i64) -> i64:
+    pass
+
+@extern("rt_list_index")
+def list_index(l: ptr, x: i64) -> i64:
+    pass
+
+@extern("rt_list_count")
+def list_count(l: ptr, x: i64) -> i64:
+    pass
+
+@extern("rt_list_extend")
+def list_extend(l: ptr, other: ptr):
+    pass
+
+@extern("rt_list_slice")
+def list_slice(l: ptr, lo: i64, hi: i64) -> ptr:
+    pass
+
+@extern("rt_list_concat")
+def list_concat(a: ptr, b: ptr) -> ptr:
+    pass
+
+@extern("rt_list_clone")
+def list_clone(l: ptr) -> ptr:
+    pass
+
+@extern("rt_list_eq")
+def list_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_list_contains")
+def list_contains(l: ptr, x: i64) -> i64:
+    pass
+
+@extern("rt_list_repeat")
+def list_repeat(l: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_list_clear")
+def list_clear(l: ptr):
+    pass
+
+@extern("rt_list_min")
+def list_min(l: ptr) -> i64:
+    pass
+
+@extern("rt_list_max")
+def list_max(l: ptr) -> i64:
+    pass
+
+@extern("rt_list_sum_int")
+def list_sum_int(l: ptr, bits: i64, is_signed: i64) -> i64:
+    pass
+
+@extern("rt_list_sum_float")
+def list_sum_float(l: ptr) -> i64:
+    pass
+
+@extern("rt_str_alloc")
+def str_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+SEED: u64 = 88172645463325252
+
+def rnd() -> u64:
+    global SEED
+    x = SEED
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    SEED = x
+    return x
+
+# A list of n ints, drawn from `span` values starting at `base`.
+def random_ints(n: i64, base: i64, span: i64, tag: i64) -> ptr:
+    l = list_new(n, tag)
+    i = 0
+    while i < n:
+        list_append(l, base + i64(rnd() % span))
+        i += 1
+    return l
+
+def sorted_ok(l: ptr) -> bool:
+    n = list_len(l)
+    i = 1
+    while i < n:
+        if list_get(l, i - 1, 0) > list_get(l, i, 0):
+            return False
+        i += 1
+    return True
+
+def sorted_ok_unsigned(l: ptr) -> bool:
+    n = list_len(l)
+    i = 1
+    while i < n:
+        if u64(list_get(l, i - 1, 0)) > u64(list_get(l, i, 0)):
+            return False
+        i += 1
+    return True
+
+# The sum and the xor of all items, to see that the sort neither lost nor invented any.
+def checksum(l: ptr) -> i64:
+    s = 0
+    n = list_len(l)
+    i = 0
+    while i < n:
+        v = list_get(l, i, 0)
+        s = s + v * 31 + (v ^ 12345)
+        i += 1
+    return s
+
+def sort_sizes() -> bool:
+    ok = True
+    n = 0
+    while n < 70:
+        l = random_ints(n, -50, 40, 0)
+        before = checksum(l)
+        list_sort(l)
+        if not sorted_ok(l) or list_len(l) != n or checksum(l) != before:
+            ok = False
+        drop(l)
+        n += 1
+    return ok
+
+def sort_shapes() -> bool:
+    ok = True
+    # random, many duplicates
+    l = random_ints(20000, 0, 100, 0)
+    before = checksum(l)
+    list_sort(l)
+    ok = ok and sorted_ok(l) and checksum(l) == before
+    # sorting a sorted list, and a reversed one
+    list_sort(l)
+    ok = ok and sorted_ok(l)
+    list_reverse(l)
+    ok = ok and not sorted_ok(l)
+    list_sort(l)
+    ok = ok and sorted_ok(l) and checksum(l) == before
+    drop(l)
+    # all equal, one item, none
+    l = list_new(4, 0)
+    i = 0
+    while i < 500:
+        list_append(l, 7)
+        i += 1
+    list_sort(l)
+    ok = ok and list_len(l) == 500 and list_min(l) == 7 and list_max(l) == 7
+    drop(l)
+    # wide range, 100000 items
+    l = random_ints(100000, -1000000000, 2000000000, 0)
+    before = checksum(l)
+    list_sort(l)
+    ok = ok and sorted_ok(l) and checksum(l) == before
+    drop(l)
+    return ok
+
+def sort_unsigned() -> bool:
+    l = list_new(4, 1)
+    i = 0
+    while i < 3000:
+        list_append(l, i64(rnd()))
+        i += 1
+    list_sort(l)
+    ok = sorted_ok_unsigned(l)
+    ok = ok and u64(list_get(l, 0, 0)) < 9223372036854775808 and u64(list_get(l, 2999, 0)) > 9223372036854775808
+    drop(l)
+    return ok
+
+def sort_floats() -> bool:
+    l = list_new(4, 2)
+    i = 0
+    while i < 2000:
+        x = i64_to_f64(i64(rnd() % 20001) - 10000) / 8.0
+        list_append(l, f64_bits(x))
+        i += 1
+    list_sort(l)
+    ok = True
+    i = 1
+    while i < 2000:
+        if f64_from_bits(list_get(l, i - 1, 0)) > f64_from_bits(list_get(l, i, 0)):
+            ok = False
+        i += 1
+    drop(l)
+    return ok
+
+# Strings: sorted lexicographically, and equal strings keep the order they were in (stability).
+def make_str(a: i64, b: i64) -> ptr:
+    s = str_alloc(2)
+    store8(s + 24, 97 + a)
+    store8(s + 25, 97 + b)
+    return s
+
+ORIG: ptr = zeros(8000)
+
+def pos_in_orig(p: ptr, n: i64) -> i64:
+    i = 0
+    while i < n:
+        if load64(ORIG + i * 8) == p:
+            return i
+        i += 1
+    return -1
+
+def sort_strings() -> bool:
+    n = 400
+    l = list_new(4, 4)
+    i = 0
+    while i < n:
+        s = make_str(i64(rnd() % 4), i64(rnd() % 3))
+        store64(ORIG + i * 8, s)
+        list_append(l, s)
+        i += 1
+    list_sort(l)
+    ok = True
+    i = 1
+    while i < n:
+        a = list_get(l, i - 1, 0)
+        b = list_get(l, i, 0)
+        # lexicographic: compare the two bytes
+        ka = load8(a + 24) * 256 + load8(a + 25)
+        kb = load8(b + 24) * 256 + load8(b + 25)
+        if ka > kb:
+            ok = False
+        if ka == kb and pos_in_orig(a, n) > pos_in_orig(b, n):
+            ok = False
+        i += 1
+    drop(l)                           # drops every string once
+    return ok
+
+def list_methods() -> bool:
+    ok = True
+    l = list_new(4, 0)
+    i = 0
+    while i < 10:
+        list_append(l, i * 10)
+        i += 1
+    list_insert(l, 0, -5)                   # front
+    list_insert(l, 100, 999)                # past the end: appends
+    list_insert(l, -1, 555)                 # before the last
+    list_insert(l, -100, -6)                # far negative: front
+    ok = ok and list_len(l) == 14 and list_get(l, 0, 0) == -6 and list_get(l, 1, 0) == -5
+    ok = ok and list_get(l, 12, 0) == 555 and list_get(l, 13, 0) == 999
+    ok = ok and list_remove(l, 555) == 1 and list_remove(l, 555) == 0 and list_len(l) == 13
+    ok = ok and list_pop_at(l, 0) == -6 and list_pop_at(l, -1) == 999 and list_len(l) == 11
+    ok = ok and list_index(l, 50) == 6 and list_index(l, 12345) == -1 and list_count(l, 50) == 1
+    ok = ok and list_contains(l, 90) == 1 and list_contains(l, 91) == 0
+    ok = ok and list_pop(l, 0) == 90 and list_len(l) == 10
+    list_set(l, 0, 1, 0)
+    list_set(l, -1, 2, 0)
+    ok = ok and list_get(l, 0, 0) == 1 and list_get(l, 9, 0) == 2 and list_get(l, -1, 0) == 2
+
+    c = list_clone(l)
+    ok = ok and list_eq(l, c) == 1
+    list_set(c, 3, 77, 0)
+    ok = ok and list_eq(l, c) == 0 and list_get(l, 3, 0) != 77
+
+    s = list_slice(l, 2, 5)
+    ok = ok and list_len(s) == 3 and list_get(s, 0, 0) == 10
+    t = list_slice(l, -3, 100)
+    ok = ok and list_len(t) == 3
+    u = list_slice(l, 5, 2)
+    ok = ok and list_len(u) == 0
+    v = list_concat(s, t)
+    ok = ok and list_len(v) == 6 and list_get(v, 3, 0) == list_get(l, 7, 0)
+    list_extend(v, s)
+    ok = ok and list_len(v) == 9
+    w = list_reversed(s)
+    ok = ok and list_get(w, 0, 0) == 30 and list_get(w, 2, 0) == 10
+    r = list_repeat(s, 3)
+    ok = ok and list_len(r) == 9 and list_get(r, 4, 0) == 20
+    z = list_repeat(s, 0)
+    ok = ok and list_len(z) == 0
+    st = list_sorted(c)
+    ok = ok and sorted_ok(st) and list_len(st) == 10
+    ok = ok and list_min(l) == 0 and list_max(l) == 70 and list_sum_int(l, 64, 1) == 283
+    list_clear(l)
+    ok = ok and list_len(l) == 0
+    list_append(l, 5)
+    ok = ok and list_len(l) == 1 and list_get(l, 0, 0) == 5
+    drop(l)
+    drop(c)
+    drop(s)
+    drop(t)
+    drop(u)
+    drop(v)
+    drop(w)
+    drop(r)
+    drop(z)
+    drop(st)
+    return ok
+
+def sums() -> bool:
+    ok = True
+    l = list_new(4, 0)
+    list_append(l, 100)
+    list_append(l, 27)
+    list_append(l, -3)
+    ok = ok and list_sum_int(l, 8, 1) == 124 and list_sum_int(l, 64, 1) == 124
+    drop(l)
+    f = list_new(4, 2)
+    list_append(f, f64_bits(1.5))
+    list_append(f, f64_bits(2.25))
+    list_append(f, f64_bits(-0.5))
+    ok = ok and f64_from_bits(list_sum_float(f)) == 3.25
+    drop(f)
+    e = list_new(4, 2)
+    ok = ok and f64_from_bits(list_sum_float(e)) == 0.0
+    drop(e)
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("sort: every size from 0 to 69"), sort_sizes())
+    check(lit("sort: random, sorted, reversed, all equal, 100000 items"), sort_shapes())
+    check(lit("sort: unsigned integers above 2^63"), sort_unsigned())
+    check(lit("sort: floats"), sort_floats())
+    check(lit("sort: strings, stable"), sort_strings())
+    check(lit("list methods"), list_methods())
+    check(lit("sums"), sums())
+    return 0

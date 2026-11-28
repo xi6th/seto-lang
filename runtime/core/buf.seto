@@ -1,0 +1,142 @@
+# Seto runtime: a growable byte buffer. Everything that builds text one piece at a time (the repr of
+# lists, tuples, objects and dicts, join, replace, formatting) uses this instead of std::string.
+#
+# A buffer is a 24-byte header from rt_alloc: {data: +0, len: +8, cap: +16}. The bytes are a separate
+# rt_alloc block that grows by doubling (rt_realloc), so a buffer can be appended to without limit.
+# Nothing here is a Seto object: a buffer is never counted as a live object and is never dropped
+# by rt_drop. It must be finished (rt_buf_finish, which makes a string) or freed (rt_buf_free).
+#
+#     b = rt_buf_new(64)
+#     rt_buf_append_cstr(b, lit("x = ") + 24)
+#     rt_buf_append_int(b, 42)
+#     s = rt_buf_finish(b)         # an owned string "x = 42"; b is gone
+
+# A buffer with room for `cap` bytes (at least 16).
+@export("rt_buf_new")
+def rt_buf_new(cap: i64) -> ptr:
+    if cap < 16:
+        cap = 16
+    b = rt_alloc(24)
+    store64(b, rt_alloc(cap))
+    store64(b + 8, 0)
+    store64(b + 16, cap)
+    return b
+
+# Make room for n more bytes.
+@export("rt_buf_reserve")
+def rt_buf_reserve(b: ptr, n: i64):
+    need = load64(b + 8) + n
+    cap = load64(b + 16)
+    if need > cap:
+        while cap < need:
+            cap = cap * 2
+        store64(b, rt_realloc(load64(b), cap))
+        store64(b + 16, cap)
+
+@export("rt_buf_len")
+def rt_buf_len(b: ptr) -> i64:
+    return load64(b + 8)
+
+# The current address of the bytes (it changes when the buffer grows).
+@export("rt_buf_data")
+def rt_buf_data(b: ptr) -> ptr:
+    return load64(b)
+
+@export("rt_buf_push8")
+def rt_buf_push8(b: ptr, c: i64):
+    n = load64(b + 8)
+    if n == load64(b + 16):
+        rt_buf_reserve(b, 1)
+    store8(load64(b) + n, c)
+    store64(b + 8, n + 1)
+
+# n bytes from p.
+@export("rt_buf_append")
+def rt_buf_append(b: ptr, p: ptr, n: i64):
+    rt_buf_reserve(b, n)
+    n0 = load64(b + 8)
+    memcpy(load64(b) + n0, p, n)
+    store64(b + 8, n0 + n)
+
+# The bytes of a string object.
+@export("rt_buf_append_str")
+def rt_buf_append_str(b: ptr, s: ptr):
+    rt_buf_append(b, s + 24, load64(s + 16))
+
+# A NUL-terminated C string.
+@export("rt_buf_append_cstr")
+def rt_buf_append_cstr(b: ptr, s: ptr):
+    rt_buf_append(b, s, rt_strlen(s))
+
+# n copies of one byte.
+@export("rt_buf_append_fill")
+def rt_buf_append_fill(b: ptr, c: i64, n: i64):
+    if n <= 0:
+        return
+    rt_buf_reserve(b, n)
+    n0 = load64(b + 8)
+    memset(load64(b) + n0, c, n)
+    store64(b + 8, n0 + n)
+
+# Signed decimal.
+@export("rt_buf_append_int")
+def rt_buf_append_int(b: ptr, v: i64):
+    rt_buf_reserve(b, 24)
+    n0 = load64(b + 8)
+    start = load64(b) + n0
+    end = start + 24
+    mag = u64(v)
+    if v < 0:
+        mag = 0 - mag
+    p = u64_to_buf(end, mag)
+    if v < 0:
+        p -= 1
+        store8(p, 45)
+    memmove(start, p, end - p)
+    store64(b + 8, n0 + (end - p))
+
+# Unsigned decimal.
+@export("rt_buf_append_uint")
+def rt_buf_append_uint(b: ptr, v: i64):
+    rt_buf_reserve(b, 24)
+    n0 = load64(b + 8)
+    start = load64(b) + n0
+    end = start + 24
+    p = u64_to_buf(end, u64(v))
+    memmove(start, p, end - p)
+    store64(b + 8, n0 + (end - p))
+
+# Two lowercase hex digits of the low byte of v ("\x1f" style escapes).
+@export("rt_buf_append_hex2")
+def rt_buf_append_hex2(b: ptr, v: i64):
+    digits = HEX_DIGITS
+    rt_buf_push8(b, load8(digits + ((v >> 4) & 15)))
+    rt_buf_push8(b, load8(digits + (v & 15)))
+
+HEX_DIGITS: ptr = cstr("0123456789abcdef")
+
+# The text so far as a fresh string object; the buffer is consumed.
+@export("rt_buf_finish")
+def rt_buf_finish(b: ptr) -> ptr:
+    n = load64(b + 8)
+    s = rt_str_alloc(n)
+    memcpy(s + 24, load64(b), n)
+    rt_free(load64(b))
+    rt_free(b)
+    return s
+
+# Throw the buffer away.
+@export("rt_buf_free")
+def rt_buf_free(b: ptr):
+    rt_free(load64(b))
+    rt_free(b)
+
+# Add a NUL after the text without counting it (so the bytes can be used as a C string), and return
+# the address of the bytes. Used to hand a message to rt_fatal.
+@export("rt_buf_cstr")
+def rt_buf_cstr(b: ptr) -> ptr:
+    n = load64(b + 8)
+    if n == load64(b + 16):
+        rt_buf_reserve(b, 1)
+    store8(load64(b) + n, 0)
+    return load64(b)

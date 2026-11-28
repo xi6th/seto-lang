@@ -1,0 +1,189 @@
+# The growable byte buffer of runtime/core/buf.seto: appending text, numbers and fill bytes, growing
+# far beyond the first allocation, finishing into a string object, and the C string view.
+from lib.rtest import check, num
+
+@extern("rt_buf_new")
+def buf_new(cap: i64) -> ptr:
+    pass
+
+@extern("rt_buf_reserve")
+def buf_reserve(b: ptr, n: i64):
+    pass
+
+@extern("rt_buf_len")
+def buf_len(b: ptr) -> i64:
+    pass
+
+@extern("rt_buf_data")
+def buf_data(b: ptr) -> ptr:
+    pass
+
+@extern("rt_buf_push8")
+def buf_push8(b: ptr, c: i64):
+    pass
+
+@extern("rt_buf_append")
+def buf_append(b: ptr, p: ptr, n: i64):
+    pass
+
+@extern("rt_buf_append_str")
+def buf_append_str(b: ptr, s: ptr):
+    pass
+
+@extern("rt_buf_append_cstr")
+def buf_append_cstr(b: ptr, s: ptr):
+    pass
+
+@extern("rt_buf_append_fill")
+def buf_append_fill(b: ptr, c: i64, n: i64):
+    pass
+
+@extern("rt_buf_append_int")
+def buf_append_int(b: ptr, v: i64):
+    pass
+
+@extern("rt_buf_append_uint")
+def buf_append_uint(b: ptr, v: i64):
+    pass
+
+@extern("rt_buf_append_hex2")
+def buf_append_hex2(b: ptr, v: i64):
+    pass
+
+@extern("rt_buf_finish")
+def buf_finish(b: ptr) -> ptr:
+    pass
+
+@extern("rt_buf_free")
+def buf_free(b: ptr):
+    pass
+
+@extern("rt_buf_cstr")
+def buf_cstr(b: ptr) -> ptr:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+@extern("rt_alloc_live_blocks")
+def live_blocks() -> i64:
+    pass
+
+# Is the string object s exactly the literal want?
+def is_text(s: ptr, want: ptr) -> bool:
+    n = load64(want + 16)
+    if load64(s + 16) != n:
+        return False
+    if load8(s + 24 + n) != 0:
+        return False
+    return memcmp(s + 24, want + 24, n) == 0
+
+def text_of(b: ptr) -> ptr:
+    return buf_finish(b)
+
+@export("main")
+def main() -> i64:
+    before = live_blocks()
+
+    # plain text, in pieces
+    b = buf_new(4)
+    buf_append_cstr(b, lit("x = ") + 24)
+    buf_append_int(b, 42)
+    buf_push8(b, 33)
+    s = text_of(b)
+    check(lit("text and an integer"), is_text(s, lit("x = 42!")))
+    drop(s)
+
+    # integers: zero, negative, the extremes
+    b = buf_new(16)
+    buf_append_int(b, 0)
+    buf_push8(b, 32)
+    buf_append_int(b, -1)
+    buf_push8(b, 32)
+    buf_append_int(b, 9223372036854775807)
+    buf_push8(b, 32)
+    buf_append_int(b, -9223372036854775807 - 1)
+    buf_push8(b, 32)
+    buf_append_uint(b, 0)
+    buf_push8(b, 32)
+    buf_append_uint(b, 18446744073709551615)
+    s = text_of(b)
+    check(lit("integers"), is_text(s, lit("0 -1 9223372036854775807 -9223372036854775808 0 18446744073709551615")))
+    drop(s)
+
+    # a string object appended, binary safe (a NUL byte inside)
+    src = buf_new(16)
+    buf_append(src, lit("ab") + 24, 2)
+    buf_push8(src, 0)
+    buf_append(src, lit("cd") + 24, 2)
+    inner = buf_finish(src)
+    b = buf_new(16)
+    buf_append_str(b, inner)
+    buf_append_str(b, inner)
+    s = buf_finish(b)
+    check(lit("string objects, with a NUL inside"), load64(s + 16) == 10 and load8(s + 24 + 2) == 0 and load8(s + 24 + 7) == 0 and load8(s + 24 + 8) == 99)
+    drop(s)
+    drop(inner)
+
+    # fill bytes and hex escapes
+    b = buf_new(16)
+    buf_append_fill(b, 45, 5)
+    buf_append_fill(b, 99, 0)
+    buf_append_fill(b, 99, -3)
+    buf_append_hex2(b, 0x1f)
+    buf_append_hex2(b, 0xAB)
+    buf_append_hex2(b, 7)
+    s = text_of(b)
+    check(lit("fill and hex"), is_text(s, lit("-----1fab07")))
+    drop(s)
+
+    # growth: 100000 bytes in several kinds of appends, content checked afterwards
+    b = buf_new(16)
+    i = 0
+    while i < 25000:
+        buf_push8(b, 97 + i % 26)
+        buf_append(b, lit("xyz") + 24, 3)
+        i += 1
+    check(lit("length after growth"), buf_len(b) == 100000)
+    data = buf_data(b)
+    ok = True
+    i = 0
+    while i < 25000:
+        if load8(data + i * 4) != 97 + i % 26 or load8(data + i * 4 + 1) != 120 or load8(data + i * 4 + 3) != 122:
+            ok = False
+        i += 1
+    check(lit("bytes after growth"), ok)
+    s = text_of(b)
+    check(lit("finished length"), load64(s + 16) == 100000 and load8(s + 24 + 100000) == 0)
+    drop(s)
+
+    # reserve does not change the length; a big single append
+    b = buf_new(16)
+    buf_reserve(b, 1000000)
+    check(lit("reserve keeps length"), buf_len(b) == 0)
+    buf_append_fill(b, 55, 3000000)
+    check(lit("one big append"), buf_len(b) == 3000000 and load8(buf_data(b) + 2999999) == 55)
+    buf_free(b)
+
+    # the C string view: a NUL after the text that is not counted
+    b = buf_new(16)
+    buf_append_cstr(b, lit("key not found: ") + 24)
+    buf_append_int(b, 7)
+    c = buf_cstr(b)
+    check(lit("cstr view"), load8(c + 16) == 0 and buf_len(b) == 16 and load8(c + 15) == 55)
+    buf_free(b)
+
+    # a full buffer still gets its NUL
+    b = buf_new(16)
+    buf_append_fill(b, 65, 16)
+    c = buf_cstr(b)
+    check(lit("cstr view of a full buffer"), load8(c + 16) == 0 and buf_len(b) == 16)
+    buf_free(b)
+
+    # nothing leaks: every block comes back (blocks are counted in debug mode only)
+    if live_blocks() != 0:
+        check(lit("no blocks left"), live_blocks() == before)
+    else:
+        check(lit("no blocks left"), True)
+    return 0
