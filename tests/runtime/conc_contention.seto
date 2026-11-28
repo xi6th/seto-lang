@@ -1,0 +1,133 @@
+# Contention and futex stress, linked without libc. A mutex is a channel of capacity one holding a
+# token (that is how the library builds Mutex[T]); many threads fight over it. The counters below are
+# plain memory words changed with ordinary loads and stores: they are exact only if the lock really
+# excludes.
+from lib.rtest import check, alloc, free
+from lib.conc import spawn1, spawn2, spawn3, join, wait_all, chan_open, chan_release, send, recv, word, chan_len, chan_close, atomic_open, atomic_release, atomic_add_to, atomic_get, sleep_ms
+
+COUNTER: ptr = zeros(64)
+
+# lock, read-modify-write a plain word (with a window in the middle), unlock
+def hammer(m: i64, rounds: i64):
+    i = 0
+    while i < rounds:
+        recv(m)
+        v = load64(COUNTER)
+        if (i & 7) == 0:
+            cpu_pause()
+        store64(COUNTER, v + 1)
+        send(m, 1)
+        i += 1
+
+# the same, with the value itself travelling as the token
+def pass_value(m: i64, rounds: i64):
+    i = 0
+    while i < rounds:
+        recv(m)
+        v = word()
+        send(m, v + 1)
+        i += 1
+
+# One node of a ring: take the token from `inp`, add one, hand it to `out`, `laps` times.
+def node(inp: i64, out: i64, laps: i64):
+    i = 0
+    while i < laps:
+        if recv(inp) == 0:
+            return
+        send(out, word() + 1)
+        i += 1
+
+# many waiters on one condition: every one of them blocks on `gate` until it is closed
+def waiter(gate: i64, woken: i64):
+    recv(gate)
+    atomic_add_to(woken, 1)
+
+def run_hammer(threads: i64, rounds: i64) -> bool:
+    m = chan_open(1, 0, 0)
+    send(m, 1)
+    store64(COUNTER, 0)
+    hs = alloc(8 * threads)
+    i = 0
+    while i < threads:
+        store64(hs + i * 8, spawn2(addr_of(hammer), m, rounds))
+        i += 1
+    i = 0
+    while i < threads:
+        join(load64(hs + i * 8))
+        i += 1
+    ok = load64(COUNTER) == threads * rounds and chan_len(m) == 1
+    free(hs)
+    chan_release(m)
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("2 threads x 20000 locked increments"), run_hammer(2, 20000))
+    check(lit("16 threads x 3000 locked increments"), run_hammer(16, 3000))
+    check(lit("64 threads x 500 locked increments"), run_hammer(64, 500))
+
+    # the value travels inside the token
+    m = chan_open(1, 0, 0)
+    send(m, 0)
+    i = 0
+    while i < 12:
+        spawn2(addr_of(pass_value), m, 2000)
+        i += 1
+    wait_all()
+    check(lit("12 threads x 2000 increments of a value held by the mutex"), recv(m) == 1 and word() == 24000)
+    chan_release(m)
+
+    # a ring of 24 threads, 24 channels of capacity one, one token that goes around 400 times
+    n = 24
+    laps = 400
+    chans = alloc(8 * n)
+    i = 0
+    while i < n:
+        store64(chans + i * 8, chan_open(1, 0, 0))
+        i += 1
+    i = 0
+    while i < n:
+        spawn3(addr_of(node), load64(chans + i * 8), load64(chans + ((i + 1) % n) * 8), laps)
+        i += 1
+    send(load64(chans), 0)
+    wait_all()
+    # every node added one on each of its laps; the last send leaves the final value in channel 0
+    check(lit("a token went 400 times around a ring of 24 threads"), recv(load64(chans)) == 1 and word() == n * laps)
+    i = 0
+    while i < n:
+        chan_release(load64(chans + i * 8))
+        i += 1
+    free(chans)
+
+    # one close wakes a crowd
+    gate = chan_open(0, 0, 0)
+    woken = atomic_open(0, 0)
+    i = 0
+    while i < 80:
+        spawn2(addr_of(waiter), gate, woken)
+        i += 1
+    sleep_ms(100)
+    check(lit("80 waiters are asleep"), atomic_get(woken) == 0)
+    chan_close(gate)
+    wait_all()
+    check(lit("one close woke all 80"), atomic_get(woken) == 80)
+    chan_release(gate)
+    atomic_release(woken)
+
+    # the same crowd, woken one send at a time
+    gate = chan_open(0, 0, 0)
+    woken = atomic_open(0, 0)
+    i = 0
+    while i < 40:
+        spawn2(addr_of(waiter), gate, woken)
+        i += 1
+    sleep_ms(100)
+    i = 0
+    while i < 40:
+        send(gate, i)
+        i += 1
+    wait_all()
+    check(lit("40 sends woke 40 waiters, one each"), atomic_get(woken) == 40)
+    chan_release(gate)
+    atomic_release(woken)
+    return 0

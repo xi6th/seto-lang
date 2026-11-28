@@ -1,0 +1,139 @@
+# Name resolution, without libc: /etc/hosts-style files and a DNS resolver over UDP (and TCP). The runner
+# starts tests/net/server.py first and passes its files in SETO_HOSTS and SETO_RESOLV_CONF; the fake
+# nameservers answer from the zone listed there. Prints every address a name resolves to, in order.
+from lib.rtest import say, line, write
+
+@extern("rt_net_resolve")
+def net_resolve(host: ptr, out: ptr, max: i64) -> i64:
+    pass
+
+@extern("rt_strlen")
+def strlen(s: ptr) -> i64:
+    pass
+
+OUT: ptr = zeros(512)            # up to 16 address entries of 32 bytes
+HEX: ptr = cstr("0123456789abcdef")
+NUM: ptr = zeros(16)
+
+H0: ptr = cstr("web.test")
+H1: ptr = cstr("alias.test")
+H2: ptr = cstr("chain.test")
+H3: ptr = cstr("cnameonly.test")
+H4: ptr = cstr("both.test")
+H5: ptr = cstr("two.test")
+H6: ptr = cstr("v6.test")
+H7: ptr = cstr("nope.test")
+H8: ptr = cstr("empty.test")
+H9: ptr = cstr("svc")
+H10: ptr = cstr("a.b")
+H11: ptr = cstr("seto-a.test")
+H12: ptr = cstr("seto-dual.test")
+H13: ptr = cstr("SETO-A.TEST")
+H14: ptr = cstr("Mixed-Case.TEST")
+H15: ptr = cstr("seto-v6.test")
+H16: ptr = cstr("*")
+H17: ptr = cstr("127.1")
+H18: ptr = cstr("trunc.test")
+H19: ptr = cstr("junk.test")
+H20: ptr = cstr("servfail.test")
+H21: ptr = cstr("web.test.")
+H22: ptr = cstr("nope.test.")
+H23: ptr = cstr("a..b")
+H24: ptr = cstr("")
+H25: ptr = cstr("seto-blackhole.test")
+H26: ptr = cstr("web.test.hosts-shadow")
+H27: ptr = cstr("1.")
+H28: ptr = cstr("fe80::1%lo")
+H29: ptr = cstr("slowaaaa.test")
+H30: ptr = cstr("svc.lab.test")
+H31: ptr = cstr("bad-line-without-names")
+
+def num(v: i64):
+    n = 0
+    if v == 0:
+        store8(NUM, 48)
+        n = 1
+    else:
+        t = v
+        while t != 0:
+            n += 1
+            t = t // 10
+        k = n
+        while v != 0:
+            k -= 1
+            store8(NUM + k, 48 + v % 10)
+            v = v // 10
+    write(1, NUM, n)
+
+def hex4(v: i64):
+    write(1, HEX + ((v >> 12) & 15), 1)
+    write(1, HEX + ((v >> 8) & 15), 1)
+    write(1, HEX + ((v >> 4) & 15), 1)
+    write(1, HEX + (v & 15), 1)
+
+def show(h: ptr):
+    write(1, h, strlen(h))
+    say(lit(" ->"))
+    n = net_resolve(h, OUT, 16)
+    if n == 0:
+        say(lit(" (none)"))
+    i = 0
+    while i < n:
+        e = OUT + i * 32
+        say(lit(" "))
+        if load64(e) == 2:
+            num(load8(e + 8))
+            say(lit("."))
+            num(load8(e + 9))
+            say(lit("."))
+            num(load8(e + 10))
+            say(lit("."))
+            num(load8(e + 11))
+        else:
+            j = 0
+            while j < 8:
+                if j > 0:
+                    say(lit(":"))
+                hex4((load8(e + 8 + j * 2) << 8) | load8(e + 9 + j * 2))
+                j += 1
+            if load32(e + 24) != 0:
+                say(lit("%"))
+                num(load32(e + 24))
+        i += 1
+    say(lit("\n"))
+
+@export("main")
+def main() -> i64:
+    show(H0)
+    show(H1)
+    show(H2)
+    show(H3)
+    show(H4)
+    show(H5)
+    show(H6)
+    show(H7)
+    show(H8)
+    show(H9)
+    show(H10)
+    show(H11)
+    show(H12)
+    show(H13)
+    show(H14)
+    show(H15)
+    show(H16)
+    show(H17)
+    show(H18)
+    show(H19)
+    show(H20)
+    show(H21)
+    show(H22)
+    show(H23)
+    show(H24)
+    show(H25)
+    show(H26)
+    show(H27)
+    show(H28)
+    show(H29)
+    show(H30)
+    show(H31)
+    return 0

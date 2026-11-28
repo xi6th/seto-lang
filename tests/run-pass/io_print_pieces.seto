@@ -1,0 +1,24 @@
+# print(a, b, sep=..., end=...) writes its pieces one at a time (rt_write_int, _uint, _bool, _str, ...):
+# every integer type, the extremes of 64 bits, booleans, empty strings and the separators.
+big: u64 = 18446744073709551615
+half: u64 = 9223372036854775808
+small: i8 = -128
+mid: u16 = 65535
+lowest: i64 = -9223372036854775807 - 1
+highest: i64 = 9223372036854775807
+
+print(0, 1, -1)
+print(lowest, highest)
+print(big, half, 0, sep=" | ")
+print(small, mid, sep=",", end=";\n")
+print(True, False, True and False, sep="/")
+print("", "x", "", "y", sep="-")
+print("a", "b", "c", sep="", end="")
+print()
+print("no", "separator", end=" then\n")
+print(1, "two", 3.5, True, [1, 2], sep="; ")
+print(-0, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000)
+print(7, sep=", ", end="")
+print(" <- one piece, no end")
+for i in range(3):
+    print(i, i * i, i * i * i, sep="\t")

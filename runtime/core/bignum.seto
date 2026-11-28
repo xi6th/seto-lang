@@ -1,0 +1,154 @@
+# Seto runtime: bignums, for printing and parsing floats exactly (dtoa.seto, strtod.seto).
+#
+# A bignum is a block of 8-byte words: word 0 holds n, the number of limbs in use (no leading zero
+# limbs, so zero has n == 0); word 1 + i holds limb i, a 32-bit digit of base 2^32, least significant
+# first. Keeping a 32-bit limb in a 64-bit word makes every step a plain 64-bit multiply or add with
+# room for the carry. A block holds BG_LIMBS = 160 limbs (5120 bits), enough for 800 decimal digits
+# times 10^308, which is the worst case of strtod; float printing needs about a quarter of that.
+#
+# All bignum functions are internal (bg_ prefix; the runtime is one compilation unit, so names are
+# global). The caller owns the blocks: take one with bg_block(count) and free it with rt_free.
+
+# A block of `count` zeroed bignums (each BG_BYTES = 1288 bytes apart: bg_at(block, i)).
+def bg_block(count: i64) -> ptr:
+    b = rt_alloc(1288 * count)
+    i = 0
+    while i < count:
+        store64(b + 1288 * i, 0)
+        i += 1
+    return b
+
+def bg_at(block: ptr, i: i64) -> ptr:
+    return block + 1288 * i
+
+def bg_n(a: ptr) -> i64:
+    return i64(load64(a))
+
+# a = v
+def bg_set(a: ptr, v: u64):
+    n = 0
+    while v != 0:
+        store64(a + 8 + 8 * n, v & 0xFFFFFFFF)
+        v = v >> 32
+        n += 1
+    store64(a, n)
+
+def bg_copy(dst: ptr, src: ptr):
+    memcpy(dst, src, 8 + 8 * bg_n(src))
+
+# a = a * m + c      (m < 2^32, c < 2^32)
+def bg_muladd(a: ptr, m: u64, c: u64):
+    n = bg_n(a)
+    carry: u64 = c
+    i = 0
+    while i < n:
+        t: u64 = load64(a + 8 + 8 * i) * m + carry
+        store64(a + 8 + 8 * i, t & 0xFFFFFFFF)
+        carry = t >> 32
+        i += 1
+    if carry != 0:
+        store64(a + 8 + 8 * n, carry)
+        store64(a, n + 1)
+
+# a = a << bits
+def bg_shl(a: ptr, bits: i64):
+    if bg_n(a) == 0:
+        return
+    w = bits >> 5
+    r = bits & 31
+    if r != 0:
+        bg_muladd(a, 1 << r, 0)
+    if w != 0:
+        n = bg_n(a)
+        memmove(a + 8 + 8 * w, a + 8, 8 * n)
+        memset(a + 8, 0, 8 * w)
+        store64(a, n + w)
+
+# -1, 0 or 1 as a < b, a == b, a > b
+def bg_cmp(a: ptr, b: ptr) -> i64:
+    na = bg_n(a)
+    nb = bg_n(b)
+    if na != nb:
+        if na > nb:
+            return 1
+        return -1
+    i = na - 1
+    while i >= 0:
+        x: u64 = load64(a + 8 + 8 * i)
+        y: u64 = load64(b + 8 + 8 * i)
+        if x != y:
+            if x > y:
+                return 1
+            return -1
+        i -= 1
+    return 0
+
+# a = a + b
+def bg_add(a: ptr, b: ptr):
+    na = bg_n(a)
+    nb = bg_n(b)
+    n = na
+    if nb > n:
+        n = nb
+    carry: u64 = 0
+    i = 0
+    while i < n:
+        x: u64 = 0
+        y: u64 = 0
+        if i < na:
+            x = load64(a + 8 + 8 * i)
+        if i < nb:
+            y = load64(b + 8 + 8 * i)
+        t: u64 = x + y + carry
+        store64(a + 8 + 8 * i, t & 0xFFFFFFFF)
+        carry = t >> 32
+        i += 1
+    if carry != 0:
+        store64(a + 8 + 8 * n, carry)
+        n += 1
+    store64(a, n)
+
+# a = a - b      (a >= b)
+def bg_sub(a: ptr, b: ptr):
+    na = bg_n(a)
+    nb = bg_n(b)
+    borrow: u64 = 0
+    i = 0
+    while i < na:
+        y: u64 = 0
+        if i < nb:
+            y = load64(b + 8 + 8 * i)
+        t: u64 = load64(a + 8 + 8 * i) + 0x100000000 - y - borrow
+        store64(a + 8 + 8 * i, t & 0xFFFFFFFF)
+        borrow = 1 - (t >> 32)
+        i += 1
+    while na > 0 and load64(a + 8 + 8 * (na - 1)) == 0:
+        na -= 1
+    store64(a, na)
+
+# The number of significant bits (0 for zero).
+def bg_bits(a: ptr) -> i64:
+    n = bg_n(a)
+    if n == 0:
+        return 0
+    return (n - 1) * 32 + i64(bsr(load64(a + 8 + 8 * (n - 1)))) + 1
+
+# a = a * 10^k
+def bg_mul_pow10(a: ptr, k: i64):
+    while k >= 9:
+        bg_muladd(a, 1000000000, 0)
+        k -= 9
+    if k > 0:
+        p: u64 = 1
+        while k > 0:
+            p = p * 10
+            k -= 1
+        bg_muladd(a, p, 0)
+
+# The quotient of r / s, which must be 0..9, leaving the remainder in r.
+def bg_divrem_digit(r: ptr, s: ptr) -> i64:
+    d = 0
+    while bg_cmp(r, s) >= 0:
+        bg_sub(r, s)
+        d += 1
+    return d

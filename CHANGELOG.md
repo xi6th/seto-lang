@@ -15,6 +15,22 @@
   and a first set of services written in Seto and compiled by `setoc` itself: allocator, process, fatal
   errors, leak report, string allocation, printing. `setoc --no-libc` links with `ld` alone (so far only
   runtime-mode programs); `rt_clone` starts threads without pthreads.
+- Concurrency runtime (`runtime/core/conc.seto`) written in Seto on `clone`, futexes and `mmap`: tasks with
+  guarded 8 MiB stacks, channels, atomics, `sleep_ms`; the C++ `conc.cpp` is gone. New concurrency stress
+  tests and `./x stress`.
+- Input and output in Seto too (`runtime/core/io.seto`, `net.seto`): standard input by lines, whole files with
+  glibc's error texts, the environment, `args()`, the print pieces, and `tcp_open` with a resolver of our own
+  (address literals, `/etc/hosts`, DNS over UDP with a TCP fallback, CNAME chains, search domains) on raw
+  sockets. The C++ versions are gone. Tests start a local fake DNS and TCP server (`tests/net/server.py`);
+  programs can have a `NAME.in` (stdin) and `NAME.args` next to them. `SETO_HOSTS` and `SETO_RESOLV_CONF`
+  are test hooks for the resolver.
+- Numbers moved from C++ to Seto (docs/RUNTIME.md, *Numbers*): float printing (exact shortest digits,
+  Rust's `{:?}` layout), correctly rounded float and integer parsing, the f-string formatter, `{:.Nf}`
+  and `{:e}` with exact rounding, the float remainder, integer power, gcd, random numbers and the clock,
+  and a libm (sin cos tan asin acos atan atan2 exp log log2 log10 pow hypot) in double-double arithmetic
+  that returns the correctly rounded result. `runtime/fmt.cpp` is gone. Float printing is 3x faster,
+  parsing as fast as before, math calls about 90x slower than glibc. `int("   ")` and `float("   ")` now
+  stop with an error instead of returning 0. Powers of two now print with Rust's (shorter) digits.
 - Repository layout reorganized into `compiler/`, `library/`, `runtime/`, `tools/` and `tests/`, with
   a `./x` entry script.
 

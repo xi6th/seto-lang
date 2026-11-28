@@ -1,0 +1,8 @@
+evil-ptrloop.test -> 0
+evil-short.test -> 0
+evil-badlen.test -> 0
+evil-longcname.test -> 0
+evil-manya.test -> 32
+evil-cnameloop.test -> 0
+evil-ancount.test -> 0
+web.test -> 1

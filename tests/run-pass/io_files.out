@@ -1,0 +1,28 @@
+== round trips
+write: Ok 12
+true
+['hello', 'world']
+write empty: Ok 0
+empty file reads as [], 0
+write long: Ok 32
+write short (truncates): Ok 5
+short
+write binary-ish: Ok 15
+15
+true
+write big: Ok 327680
+327680 true
+dev/null: Ok, 0 bytes
+procfs file (reported size 0): true
+== failures
+missing file: cannot open /tmp/seto_no_such_dir/none.txt: No such file or directory
+missing directory: cannot write /tmp/seto_no_such_dir/none.txt: No such file or directory
+through a file: cannot open /dev/null/x: Not a directory
+through a file (write): cannot write /dev/null/x: Not a directory
+empty path: cannot open : No such file or directory
+empty path (write): cannot write : No such file or directory
+name too long: 5037 chars, ends with [File name too long]
+a directory: cannot write /tmp: Is a directory
+a directory (reads as empty): Ok, 0 bytes
+permission denied: cannot write /proc/version: Permission denied
+permission denied (read): cannot open /proc/1/mem: Permission denied

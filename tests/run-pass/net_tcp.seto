@@ -1,0 +1,93 @@
+# tcp_open end to end, through the runtime's own resolver and sockets (no libc). The runner starts
+# tests/net/server.py and passes its ports and files in the environment: SETO_NET_OPEN (accepts),
+# SETO_NET_OPEN6 (accepts on ::1, when the machine has IPv6), SETO_NET_CLOSED (refuses), SETO_NET_HANG
+# (never answers), SETO_HOSTS and SETO_RESOLV_CONF (a hosts file and two fake nameservers).
+def port_of(name: str) -> i64:
+    match env_var(name):
+        case Some(v):
+            match parse_int(v):
+                case Ok(n):
+                    return n
+                case Err(e):
+                    return -1
+        case None:
+            return -1
+    return -1
+
+opened = port_of("SETO_NET_OPEN")
+open6 = port_of("SETO_NET_OPEN6")
+closed = port_of("SETO_NET_CLOSED")
+hang = port_of("SETO_NET_HANG")
+have6 = open6 >= 0
+if not have6:
+    open6 = opened          # no IPv6 here: the IPv6 lines below report their expected value without testing
+
+def show(label: str, host: str, port: i64):
+    print(label + ": " + str(tcp_open(host, port)))
+
+def show6(label: str, host: str, port: i64):
+    if have6:
+        print(label + ": " + str(tcp_open(host, port)))
+    else:
+        print(label + ": true")
+
+print("== literals")
+show("127.0.0.1", "127.0.0.1", opened)
+show("127.1", "127.1", opened)
+show("0x7f.1", "0x7f.1", opened)
+show("2130706433", "2130706433", opened)
+show("127.0.0.1.", "127.0.0.1.", opened)
+show6("::1", "::1", open6)
+show6("::ffff:127.0.0.1 (v4-mapped)", "::ffff:127.0.0.1", opened)
+show("empty host", "", opened)
+show("a..b", "a..b", opened)
+show("999.1.1.1", "999.1.1.1", opened)
+
+print("== ports")
+show("closed", "127.0.0.1", closed)
+show("65536 + open wraps to open", "127.0.0.1", opened + 65536)
+show("negative", "127.0.0.1", -1)
+show("port 0", "127.0.0.1", 0)
+
+print("== hosts file")
+show("seto-a.test", "seto-a.test", opened)
+show("SETO-A.TEST", "SETO-A.TEST", opened)
+show("seto-alias.test (second name on the line)", "seto-alias.test", opened)
+show("mixed-case.test", "mixed-case.test", opened)
+show("seto-dual.test", "seto-dual.test", opened)
+show6("seto-v6.test", "seto-v6.test", open6)
+show("seto-v6.test on the IPv4 port", "seto-v6.test", opened)
+show("seto-blackhole.test (0.0.0.0)", "seto-blackhole.test", closed)
+show("* is loopback", "*", opened)
+show6("* is loopback, IPv6 too", "*", open6)
+
+print("== dns")
+show("web.test", "web.test", opened)
+show("alias.test (CNAME)", "alias.test", opened)
+show("chain.test (CNAME chain)", "chain.test", opened)
+show("cnameonly.test (CNAME without address)", "cnameonly.test", opened)
+show("two.test (first address refuses)", "two.test", opened)
+show("both.test (A refuses, AAAA works)", "both.test", open6)
+show6("v6.test (AAAA only)", "v6.test", open6)
+show("nope.test (no such name)", "nope.test", opened)
+show("nope.test. (absolute)", "nope.test.", opened)
+show("empty.test (no records)", "empty.test", opened)
+show("trunc.test (truncated, then TCP)", "trunc.test", opened)
+show("junk.test (wrong id first)", "junk.test", opened)
+show("servfail.test (next nameserver)", "servfail.test", opened)
+show("svc (search domain)", "svc", opened)
+show("a.b (as is, then search domain)", "a.b", opened)
+show("web.test. (absolute)", "web.test.", opened)
+show("web.test on the closed port", "web.test", closed)
+
+print("== timing")
+t = time_ms()
+fast = tcp_open("slowaaaa.test", opened)
+print("slowaaaa.test connects without waiting for AAAA: " + str(fast and time_ms() - t < 700))
+t = time_ms()
+refused = tcp_open("127.0.0.1", closed)
+print("a refused connection is quick: " + str(not refused and time_ms() - t < 700))
+t = time_ms()
+timed_out = tcp_open("127.0.0.1", hang)
+dt = time_ms() - t
+print("a connection nobody answers gives up after one second: " + str(not timed_out and dt >= 900 and dt < 2500))

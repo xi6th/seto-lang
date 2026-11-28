@@ -1,0 +1,49 @@
+== literals
+127.0.0.1: true
+127.1: true
+0x7f.1: true
+2130706433: true
+127.0.0.1.: true
+::1: true
+::ffff:127.0.0.1 (v4-mapped): true
+empty host: false
+a..b: false
+999.1.1.1: false
+== ports
+closed: false
+65536 + open wraps to open: true
+negative: false
+port 0: false
+== hosts file
+seto-a.test: true
+SETO-A.TEST: true
+seto-alias.test (second name on the line): true
+mixed-case.test: true
+seto-dual.test: true
+seto-v6.test: true
+seto-v6.test on the IPv4 port: false
+seto-blackhole.test (0.0.0.0): false
+* is loopback: true
+* is loopback, IPv6 too: true
+== dns
+web.test: true
+alias.test (CNAME): true
+chain.test (CNAME chain): true
+cnameonly.test (CNAME without address): true
+two.test (first address refuses): true
+both.test (A refuses, AAAA works): true
+v6.test (AAAA only): true
+nope.test (no such name): false
+nope.test. (absolute): false
+empty.test (no records): false
+trunc.test (truncated, then TCP): true
+junk.test (wrong id first): true
+servfail.test (next nameserver): true
+svc (search domain): true
+a.b (as is, then search domain): true
+web.test. (absolute): true
+web.test on the closed port: false
+== timing
+slowaaaa.test connects without waiting for AAAA: true
+a refused connection is quick: true
+a connection nobody answers gives up after one second: true

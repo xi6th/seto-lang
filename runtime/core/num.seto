@@ -1,0 +1,276 @@
+# Seto runtime: numbers. Integer text, integer and float conversions, the exact float remainder, and
+# the small numeric helpers of the standard library (gcd, integer power, random numbers, the clock).
+#
+# Floats travel as raw 64-bit patterns in integer registers; f64_from_bits / f64_bits move between the
+# two views. The shortest-text printer, the formatter and the parser are in dtoa.seto, fmt.seto and
+# strtod.seto; the transcendental functions are in math.seto.
+
+RNG: u64 = 0x9E3779B97F4A7C15
+
+# ---- integer text -------------------------------------------------------------------------------------
+
+# A new string holding the n bytes at buf.
+def nm_str(buf: ptr, n: i64) -> ptr:
+    s = rt_str_alloc(n)
+    memcpy(s + 24, buf, n)
+    return s
+
+@export("rt_str_from_int")
+def rt_str_from_int(v: i64) -> ptr:
+    buf = rt_alloc(32)
+    end = buf + 31
+    mag: u64 = u64(v)
+    if v < 0:
+        mag = 0 - mag
+    p = u64_to_buf(end, mag)
+    if v < 0:
+        p -= 1
+        store8(p, 45)
+    s = nm_str(p, end - p)
+    rt_free(buf)
+    return s
+
+@export("rt_str_from_uint")
+def rt_str_from_uint(v: i64) -> ptr:
+    buf = rt_alloc(32)
+    end = buf + 31
+    p = u64_to_buf(end, u64(v))
+    s = nm_str(p, end - p)
+    rt_free(buf)
+    return s
+
+# Free a string made by the conversion and formatting functions and count it as dropped. The compiler
+# and the C++ use rt_drop; this is for code that has none (the runtime-mode tests in tests/runtime).
+@export("rt_num_release")
+def rt_num_release(s: ptr):
+    atomic_add(global_addr(LIVE), -1)
+    rt_free(s)
+
+# (rt_write_int and rt_write_uint, the print() pieces, live in core/io.seto.)
+# The decimal digits of v for the C++ that remains (repr of lists and objects): into buf (32 bytes),
+# returns the length.
+@export("rt_int_text")
+def rt_int_text(v: i64, buf: ptr) -> i64:
+    end = buf + 31
+    mag: u64 = u64(v)
+    if v < 0:
+        mag = 0 - mag
+    p = u64_to_buf(end, mag)
+    if v < 0:
+        p -= 1
+        store8(p, 45)
+    n = end - p
+    memmove(buf, p, n)
+    return n
+
+@export("rt_uint_text")
+def rt_uint_text(v: i64, buf: ptr) -> i64:
+    end = buf + 31
+    p = u64_to_buf(end, u64(v))
+    n = end - p
+    memmove(buf, p, n)
+    return n
+
+# ---- float <-> integer ----------------------------------------------------------------------------------
+
+def nm_pow2(k: i64) -> f64:
+    return f64_from_bits((1023 + k) << 52)
+
+# float -> integer cast with saturation (NaN gives 0), like Rust's `as`.
+@export("rt_f2i")
+def rt_f2i(bits: i64, nbits: i64, is_signed: i64) -> i64:
+    d = f64_from_bits(bits)
+    if d != d:
+        return 0
+    if is_signed != 0:
+        lo = 0.0 - nm_pow2(nbits - 1)
+        hi = nm_pow2(nbits - 1)
+        if d <= lo:
+            if nbits == 64:
+                return -9223372036854775807 - 1
+            return f64_to_i64(lo)
+        if d >= hi:
+            if nbits == 64:
+                return 9223372036854775807
+            return f64_to_i64(hi) - 1
+        return f64_to_i64(d)
+    top = nm_pow2(nbits)
+    if d <= 0.0:
+        return 0
+    if d >= top:
+        if nbits == 64:
+            return -1
+        return f64_to_i64(top) - 1
+    if d >= 9223372036854775808.0:
+        return f64_to_i64(d - 9223372036854775808.0) + (-9223372036854775807 - 1)
+    return f64_to_i64(d)
+
+@export("rt_u64_to_f64")
+def rt_u64_to_f64(v: i64) -> i64:
+    if v >= 0:
+        return f64_bits(i64_to_f64(v))
+    u: u64 = u64(v)
+    h: u64 = (u >> 1) | (u & 1)           # halve, keeping the lowest bit so the rounding stays right
+    return f64_bits(i64_to_f64(i64(h)) * 2.0)
+
+# ---- fmod -------------------------------------------------------------------------------------------
+
+# Remainder with the sign of the dividend, like C's fmod and Rust's % on floats: exact, by shifting and
+# subtracting the mantissas.
+@export("rt_float_rem")
+def rt_float_rem(a: i64, b: i64) -> i64:
+    xb: u64 = u64(a)
+    yb: u64 = u64(b)
+    sign: u64 = xb & 0x8000000000000000
+    ax: u64 = xb & 0x7FFFFFFFFFFFFFFF
+    ay: u64 = yb & 0x7FFFFFFFFFFFFFFF
+    if ax > 0x7FF0000000000000:                  # x is NaN: it propagates
+        return i64(xb | 0x0008000000000000)
+    if ay > 0x7FF0000000000000:                  # y is NaN
+        return i64(yb | 0x0008000000000000)
+    if ay == 0 or ax >= 0x7FF0000000000000:      # x % 0 and inf % y are invalid: the default NaN
+        return i64(0xFFF8000000000000)
+    if ax < ay:
+        return a
+    if ax == ay:
+        return i64(sign)
+    ex = i64(ax >> 52)
+    ey = i64(ay >> 52)
+    mx: u64 = ax & 0xFFFFFFFFFFFFF
+    my: u64 = ay & 0xFFFFFFFFFFFFF
+    if ex == 0:
+        ex = 1
+        while mx < 0x10000000000000:
+            mx = mx << 1
+            ex -= 1
+    else:
+        mx = mx | 0x10000000000000
+    if ey == 0:
+        ey = 1
+        while my < 0x10000000000000:
+            my = my << 1
+            ey -= 1
+    else:
+        my = my | 0x10000000000000
+    while ex > ey:
+        if mx >= my:
+            mx = mx - my
+            if mx == 0:
+                return i64(sign)
+        mx = mx << 1
+        ex -= 1
+    if mx >= my:
+        mx = mx - my
+    if mx == 0:
+        return i64(sign)
+    while mx < 0x10000000000000:
+        mx = mx << 1
+        ex -= 1
+    if ex >= 1:
+        return i64(sign | (u64(ex) << 52) | (mx & 0xFFFFFFFFFFFFF))
+    return i64(sign | (mx >> (1 - ex)))
+
+# ---- integer helpers ----------------------------------------------------------------------------------
+
+@export("rt_gcd")
+def rt_gcd(a: i64, b: i64) -> i64:
+    x: u64 = u64(a)
+    if a < 0:
+        x = 0 - x
+    y: u64 = u64(b)
+    if b < 0:
+        y = 0 - y
+    while y != 0:
+        t: u64 = x % y
+        x = y
+        y = t
+    return i64(x)
+
+# base ** exp for integers of the given width: stops on overflow when `checked`, wraps otherwise.
+@export("rt_ipow")
+def rt_ipow(base: i64, exp: i64, bits: i64, is_signed: i64, checked: i64) -> i64:
+    if exp < 0:
+        rt_fatal(lit("integer ** a negative exponent") + 24)
+    if checked == 0:
+        # wrapping arithmetic mod 2^64 gives the right bits mod 2^bits
+        r: u64 = 1
+        b: u64 = u64(base)
+        e: u64 = u64(exp)
+        while e != 0:
+            if (e & 1) == 1:
+                r = r * b
+            b = b * b
+            e = e >> 1
+        if bits == 64:
+            return i64(r)
+        if is_signed != 0:
+            sh = 64 - bits
+            return i64(r << sh) >> sh
+        return i64(r & ((1 << bits) - 1))
+    # checked: the magnitude by square-and-multiply, stopping as soon as it leaves the range
+    neg = False
+    mag: u64 = u64(base)
+    limit: u64 = 0
+    if is_signed != 0:
+        if base < 0:
+            mag = 0 - mag
+            neg = (exp & 1) == 1
+        limit = 1 << (bits - 1)                 # 2^(bits-1): the largest magnitude of a negative result
+    else:
+        limit = 0xFFFFFFFFFFFFFFFF
+        if bits < 64:
+            limit = (1 << bits) - 1
+    r2: u64 = 1
+    e2: u64 = u64(exp)
+    while e2 != 0:
+        if (e2 & 1) == 1:
+            if mulhi(r2, mag) != 0 or r2 * mag > limit:
+                rt_fatal(lit("integer overflow") + 24)
+            r2 = r2 * mag
+        e2 = e2 >> 1
+        if e2 != 0:
+            if mulhi(mag, mag) != 0 or mag * mag > limit:
+                rt_fatal(lit("integer overflow") + 24)
+            mag = mag * mag
+    if is_signed != 0:
+        if neg:
+            return i64(0 - r2)
+        if r2 > limit - 1:
+            rt_fatal(lit("integer overflow") + 24)
+        return i64(r2)
+    return i64(r2)
+
+# ---- random numbers and the clock -----------------------------------------------------------------
+
+@export("rt_rand_seed")
+def rt_rand_seed(s: i64):
+    global RNG
+    RNG = u64(s) * 0x9E3779B97F4A7C15 + 1
+
+def nm_next_rand() -> u64:
+    global RNG
+    x: u64 = RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    RNG = x
+    return x
+
+# inclusive on both ends, like Python's randint
+@export("rt_rand_int")
+def rt_rand_int(lo: i64, hi: i64) -> i64:
+    if lo > hi:
+        rt_fatal(lit("rand_int: lo is greater than hi") + 24)
+    span: u64 = u64(hi) - u64(lo) + 1
+    if span == 0:
+        return i64(nm_next_rand())
+    return lo + i64(nm_next_rand() % span)
+
+# milliseconds since the epoch (clock_gettime(CLOCK_REALTIME))
+@export("rt_time_ms")
+def rt_time_ms() -> i64:
+    ts = rt_alloc(16)
+    syscall(228, 0, ts)
+    ms = i64(load64(ts)) * 1000 + i64(load64(ts + 8)) // 1000000
+    rt_free(ts)
+    return ms

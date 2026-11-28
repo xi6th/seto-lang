@@ -1,0 +1,59 @@
+# tcp_open from many tasks at once, as a scanner would: every call keeps its state in its own block, so
+# resolutions (hosts file, literals, DNS with CNAMEs, truncation, search domains) and connects running at
+# the same time must not disturb each other. The ports come from the test servers (see tests/net/server.py).
+def port_of(name: str) -> i64:
+    match env_var(name):
+        case Some(v):
+            match parse_int(v):
+                case Ok(n):
+                    return n
+                case Err(e):
+                    return -1
+        case None:
+            return -1
+    return -1
+
+def probe(host: str, port: i64, out: Channel[i64]):
+    for round in range(5):
+        if tcp_open(host, port):
+            out.send(1)
+        else:
+            out.send(0)
+
+opened = port_of("SETO_NET_OPEN")
+closed = port_of("SETO_NET_CLOSED")
+
+hosts: list[str] = ["web.test", "alias.test", "chain.test", "trunc.test", "junk.test", "svc", "a.b", "nope.test",
+                    "127.0.0.1", "seto-a.test", "two.test", "cnameonly.test", "web.test.", "empty.test", "", "*"]
+ports: list[i64] = []
+channels: list[Channel[i64]] = []
+tasks: list[Task] = []
+for i in range(len(hosts)):
+    ch = Channel[i64]()
+    p = opened
+    if i == 7 or i == 13 or i == 14:
+        p = opened             # nothing resolves, so these stay false whatever the port
+    tasks.append(spawn(probe, hosts[i].clone(), p, ch.share()))
+    channels.append(ch)
+for t in tasks:
+    t.join()
+for i in range(len(hosts)):
+    total = 0
+    for round in range(5):
+        total += channels[i].recv().unwrap()
+    print(hosts[i] + ": " + str(total) + " of 5")
+
+# the same names on the closed port: none of them connects
+more: list[Task] = []
+outs: list[Channel[i64]] = []
+for i in range(6):
+    ch = Channel[i64]()
+    more.append(spawn(probe, hosts[i].clone(), closed, ch.share()))
+    outs.append(ch)
+for t in more:
+    t.join()
+refused = 0
+for i in range(6):
+    for round in range(5):
+        refused += outs[i].recv().unwrap()
+print("connections to the closed port: " + str(refused))

@@ -1,0 +1,12 @@
+# expect: a spawned function takes at most 6 arguments
+from lib.rtest import alloc
+from lib.conc import rt_spawn
+
+def noop7(a: i64):
+    pass
+
+@export("main")
+def main() -> i64:
+    rev = alloc(8 * 7)
+    rt_spawn(addr_of(noop7), 7, rev)
+    return 0

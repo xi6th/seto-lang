@@ -1,0 +1,24 @@
+# The program's arguments (io_env_args.args, one per line) and its environment. The runner exports
+# SETO_TEST_VAR=from_env, SETO_TEST_VAR2=other, SETO_TEST_EMPTY= (empty) and SETO_TEST_EQ=a=b=c.
+a = args()
+print(len(a))
+for x in a:
+    print("[" + x + "] " + str(len(x)))
+
+def show(name: ref[str]):
+    print("env " + name + ": " + str(env_var(name)))
+
+show("SETO_TEST_VAR")
+show("SETO_TEST_VAR2")
+show("SETO_TEST_EMPTY")
+show("SETO_TEST_EQ")
+show("SETO_TEST_MISSING")
+show("SETO_TEST")                  # a prefix of a name is not the name
+show("SETO_TEST_VAR=from_env")     # neither is name=value
+show("")
+show("seto_test_var")              # names are case sensitive
+match env_var("SETO_TEST_VAR"):
+    case Some(v):
+        print(len(v))
+    case None:
+        print("unset")

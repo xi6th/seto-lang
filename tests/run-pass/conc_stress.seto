@@ -1,0 +1,157 @@
+# Concurrency under load, through the library classes: many tasks, bounded pipelines, a contended
+# Mutex, heap values that are never received (the leak counter checks they are dropped), channels
+# inside channels, and shared atomics. Every figure is deterministic whatever the thread schedule.
+def square(n: i64, out: Channel[i64]):
+    out.send(n * n)
+
+def stage(inp: Channel[i64], out: Channel[i64], add: i64):
+    while True:
+        match inp.recv():
+            case Some(v):
+                out.send(v + add)
+            case None:
+                break
+    out.close()
+
+def feed(n: i64, out: Channel[i64]):
+    for i in range(n):
+        out.send(i)
+    out.close()
+
+def total(inp: Channel[i64], result: Channel[i64]):
+    t = 0
+    while True:
+        match inp.recv():
+            case Some(v):
+                t += v
+            case None:
+                break
+    result.send(t)
+
+def bump(m: Mutex[i64], n: i64):
+    for i in range(n):
+        v = m.lock()
+        m.unlock(v + 1)
+
+def count_up(a: Atomic, n: i64):
+    for i in range(n):
+        a.add(1)
+
+def words(out: Channel[str], n: i64):
+    for i in range(n):
+        out.send("word " + str(i))
+
+class Parcel:
+    def __init__(self, id: i64, items: list[i64]):
+        self.id = id
+        self.items = items
+
+def open_parcel(p: Parcel, out: Channel[i64]):
+    t = 0
+    for x in p.items:
+        t += x
+    out.send(p.id * 1000 + t)
+
+def report(a: ref[Atomic]):
+    print(a.get())
+
+def serve(requests: Channel[Channel[i64]], n: i64):
+    for i in range(n):
+        match requests.recv():
+            case Some(reply):
+                reply.send(i * 10)
+            case None:
+                return
+
+# 1. a hundred tasks, one channel
+results = Channel[i64]()
+tasks: list[Task] = []
+for i in range(100):
+    tasks.append(spawn(square, i, results.share()))
+for t in tasks:
+    t.join()
+s = 0
+for i in range(100):
+    s += results.recv().unwrap()
+print(s)
+
+# 2. a pipeline of bounded stages, at capacities 1, 2 and 5
+for cap in [1, 2, 5]:
+    a = Channel[i64](cap)
+    b = Channel[i64](cap)
+    c = Channel[i64](cap)
+    d = Channel[i64](cap)
+    e = Channel[i64](cap)
+    answer = Channel[i64]()
+    ts: list[Task] = []
+    ts.append(spawn(feed, 2000, a.share()))
+    ts.append(spawn(stage, a.share(), b.share(), 1))
+    ts.append(spawn(stage, b.share(), c.share(), 2))
+    ts.append(spawn(stage, c.share(), d.share(), 3))
+    ts.append(spawn(stage, d.share(), e.share(), 4))
+    ts.append(spawn(total, e.share(), answer.share()))
+    for t in ts:
+        t.join()
+    print(answer.recv().unwrap())
+
+# 3. a contended mutex
+counter = mutex(0)
+workers: list[Task] = []
+for i in range(10):
+    workers.append(spawn(bump, counter.share(), 500))
+for w in workers:
+    w.join()
+print(counter.lock())
+
+# 4. shared atomics
+hits = Atomic()
+adders: list[Task] = []
+for i in range(20):
+    adders.append(spawn(count_up, hits.share(), 1000))
+for a in adders:
+    a.join()
+print(hits.get())
+
+# 5. strings that nobody receives are dropped with the channel
+ch = Channel[str](2)
+p = spawn(words, ch.share(), 6)
+print(ch.recv().unwrap())
+print(ch.recv().unwrap())
+print(ch.recv().unwrap())
+ch.close()                      # the sender may be blocked on a full queue: close wakes it
+p.join()
+print(ch.is_closed())
+
+# 6. strings left in a channel nobody closes
+left = Channel[str]()
+left.send("never")
+left.send("received")
+print(len(left))
+
+# 7. objects travel into tasks and come back as numbers
+res = Channel[i64]()
+parcels: list[Task] = []
+for i in range(30):
+    parcels.append(spawn(open_parcel, Parcel(i, [i, i + 1, i + 2]), res.share()))
+for t in parcels:
+    t.join()
+acc = 0
+for i in range(30):
+    acc += res.recv().unwrap()
+print(acc)
+
+# 8. channels inside channels
+requests = Channel[Channel[i64]]()
+srv = spawn(serve, requests.share(), 4)
+for i in range(4):
+    reply = Channel[i64](1)
+    requests.send(reply.share())
+    print(reply.recv().unwrap())
+srv.join()
+
+# 9. tasks that are never joined finish before main ends
+late = Atomic()
+for i in range(25):
+    spawn(count_up, late.share(), 100)
+defer(report(late))        # runs after main waited for the tasks
+print("main done")
