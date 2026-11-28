@@ -46,29 +46,7 @@ def rt_num_release(s: ptr):
     atomic_add(global_addr(LIVE), -1)
     rt_free(s)
 
-# print() pieces, for print(a, b, sep=..., end=...): no newline.
-@export("rt_write_int")
-def rt_write_int(v: i64):
-    buf = rt_alloc(32)
-    end = buf + 31
-    mag: u64 = u64(v)
-    if v < 0:
-        mag = 0 - mag
-    p = u64_to_buf(end, mag)
-    if v < 0:
-        p -= 1
-        store8(p, 45)
-    rt_sys_write(1, p, end - p)
-    rt_free(buf)
-
-@export("rt_write_uint")
-def rt_write_uint(v: i64):
-    buf = rt_alloc(32)
-    end = buf + 31
-    p = u64_to_buf(end, u64(v))
-    rt_sys_write(1, p, end - p)
-    rt_free(buf)
-
+# (rt_write_int and rt_write_uint, the print() pieces, live in core/io.seto.)
 # The decimal digits of v for the C++ that remains (repr of lists and objects): into buf (32 bytes),
 # returns the length.
 @export("rt_int_text")
