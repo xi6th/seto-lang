@@ -357,4 +357,40 @@ mod tests {
         sorted.dedup();
         assert_eq!(sorted.len(), regs.len());
     }
+
+    #[test]
+    fn an_f64_gets_an_sse_register_unless_it_lives_across_a_call() {
+        // p0: f64 read after a call (memory), v2: f64 computed and returned at once (a register)
+        let mut f = func(
+            1,
+            4,
+            vec![
+                Inst::Call(Some(1), "g".into(), vec![Val::Imm(1)]),
+                Inst::FBin(2, FOp::Add, Val::V(0), Val::V(0)),
+                Inst::FBin(3, FOp::Mul, Val::V(2), Val::V(2)),
+            ],
+            Term::Ret(Val::V(3)),
+        );
+        f.vt = vec![T::F64, T::I64, T::F64, T::F64];
+        let a = allocate(&f);
+        assert!(matches!(a.loc[0], Loc::Spill(_)), "{:?}", a.loc);
+        match a.loc[3] {
+            Loc::Reg(r) => assert!(r.starts_with("xmm"), "{r}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_integer_never_gets_an_sse_register() {
+        let mut insts = Vec::new();
+        for v in 1..=12 {
+            insts.push(Inst::Mov(v, Val::Imm(v as i64)));
+        }
+        for v in 1..=12 {
+            insts.push(Inst::Bin(13, BinOp::Add, Val::V(13), Val::V(v)));
+        }
+        let f = func(0, 14, insts, Term::Ret(Val::V(13)));
+        let a = allocate(&f);
+        assert!(a.loc.iter().all(|l| !matches!(l, Loc::Reg(r) if r.starts_with("xmm"))), "{:?}", a.loc);
+    }
 }

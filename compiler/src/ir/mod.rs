@@ -1,17 +1,19 @@
-//! A typed three-address IR and its own back end, for functions made only of integer code.
+//! A typed three-address IR and its own back end, for numeric code.
 //!
 //! The code generator (`codegen.rs`) checks every function and emits stack-machine assembly. For a
-//! function that only uses `i64` and `bool` values, calls to other such functions, and the usual
+//! function that only uses `i64`, `bool` and `f64` values, calls to other such functions, and the usual
 //! control flow, this module builds a control-flow graph of three-address instructions from the
-//! checked AST, optimizes it, allocates registers with a linear scan and emits x86-64 directly. The
-//! result replaces the stack-machine text of that function. Anything outside the subset (heap
-//! values, floats, other integer widths, `print`, classes, ...) makes `compile` return `None` and the
-//! function keeps the code generator's output; the checker has already accepted it either way, so
-//! every diagnostic is unchanged.
+//! checked AST (inlining small callees), optimizes it, allocates registers with a linear scan and emits
+//! x86-64 directly. The result replaces the stack-machine text of that function. A top-level `for` or
+//! `while` loop of `main` over such variables gets the same treatment as a function of its own
+//! (`compile_loop`). Anything outside the subset (heap values, other integer widths, `print`, classes,
+//! ...) makes `compile` return `None` and the function keeps the code generator's output; the checker
+//! has already accepted it either way, so every diagnostic is unchanged.
 //!
-//! * `lower.rs`: AST to IR, the eligibility test, and the semantics of each operator.
-//! * `opt.rs`: constant and copy propagation, folding, dead code, jump threading, block merging.
-//! * `alloc.rs`: liveness, live intervals and the linear-scan register allocator.
+//! * `lower.rs`: AST to IR, inlining, the eligibility test, and the semantics of each operator.
+//! * `opt.rs`: propagation, folding, CSE, dead code, CFG simplification, loop rotation, loop-invariant
+//!   code motion, block layout and the shrink-wrap plan.
+//! * `alloc.rs`: liveness, live intervals and the linear-scan register allocator (general and SSE registers).
 //! * `emit.rs`: x86-64 text with the same traps and messages as the stack-machine code.
 //!
 //! `SETOC_IR=0` turns the whole path off (to compare outputs); `--emit-ir` shows which functions

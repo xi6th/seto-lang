@@ -12,6 +12,11 @@
   branches and calls goes through a typed three-address IR, IR optimizations, a linear-scan register
   allocator and its own x86-64 emitter instead of the stack machine. Same traps and messages; everything
   else is unchanged. `SETOC_IR=0` turns it off, `tools/fuzz/fuzz_ir.py` compares the two.
+- The IR back end grew: `f64` values (SSE registers, NaN-correct comparisons and branches, conversions),
+  top-level `for`/`while` loops of `main` compiled as functions of their own with their variables in
+  registers, inlining of small functions and a twice-unrolled self call, local CSE, loop rotation, loop-invariant
+  code motion, block layout and shrink-wrapping of the callee-saved registers. `float_math` 2x and `fib` 1.9x
+  faster (bench/RESULTS.md); `fuzz_ir.py` now covers all of it.
 - Register promotion (`compiler/src/regalloc.rs`, on the new low-level IR `compiler/src/lir.rs`): the hottest
   locals and the top-level variables only `main` uses live in callee-saved registers instead of memory;
   write-only locals lose their stores; `--emit-ir` shows the decisions. `cvtsi2sd` is preceded by `pxor`
