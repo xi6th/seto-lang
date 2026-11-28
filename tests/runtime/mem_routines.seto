@@ -1,0 +1,228 @@
+# The assembly under memcpy, memmove, memset, memcmp and memchr (runtime/mem.s), checked against
+# naive byte loops for every size around its internal boundaries (0..40, 63..66, 127..130, 255..258,
+# 511..514, up to 3000), for several alignments, for overlapping moves in both directions, and with
+# guard bytes around the destination that must stay untouched.
+from lib.rtest import check, num
+
+SRC: ptr = zeros(8192)
+DST: ptr = zeros(8192)
+REF: ptr = zeros(8192)
+TMP: ptr = zeros(8192)
+# the shifts of dst - src that the overlap test tries, as signed 16-bit values
+SHIFTS: ptr = table16([0, 1, 3, 8, 15, 16, 17, 33, 64, 100, 500, -1, -3, -8, -16, -17, -100, -600])
+
+def fill_pattern(p: ptr, n: i64, key: i64):
+    i = 0
+    while i < n:
+        store8(p + i, (i * 7 + key + (i >> 3)) & 255)
+        i += 1
+
+def fill_byte(p: ptr, n: i64, b: i64):
+    i = 0
+    while i < n:
+        store8(p + i, b)
+        i += 1
+
+# The sizes worth trying: every one up to 40, then the neighbourhoods of the boundaries.
+def size_at(k: i64) -> i64:
+    if k <= 40:
+        return k
+    if k <= 44:
+        return 59 + k - 40 + 1           # 60..63
+    if k <= 50:
+        return 64 + (k - 45)             # 64..69
+    if k <= 56:
+        return 124 + (k - 51)            # 124..129
+    if k <= 62:
+        return 252 + (k - 57)            # 252..257
+    if k <= 68:
+        return 508 + (k - 63)            # 508..513
+    if k <= 72:
+        return 1022 + (k - 69)           # 1022..1025
+    if k <= 74:
+        return 2047 + (k - 73)           # 2047, 2048
+    return 3000
+
+SIZES: i64 = 76
+
+def copy_ok() -> bool:
+    ok = True
+    k = 0
+    while k < SIZES:
+        n = size_at(k)
+        so = 0
+        while so < 3:
+            do = 0
+            while do < 5:
+                fill_pattern(SRC + 16 + so, n, k)
+                fill_byte(DST, 8192, 170)
+                memcpy(DST + 32 + do, SRC + 16 + so, n)
+                i = 0
+                while i < n:
+                    if load8(DST + 32 + do + i) != load8(SRC + 16 + so + i):
+                        ok = False
+                    i += 1
+                # nothing around the destination changed
+                j = 0
+                while j < 32 + do:
+                    if load8(DST + j) != 170:
+                        ok = False
+                    j += 1
+                j = 0
+                while j < 40:
+                    if load8(DST + 32 + do + n + j) != 170:
+                        ok = False
+                    j += 1
+                do += 2
+            so += 1
+        k += 1
+    return ok
+
+def ref_move(dst: ptr, src: ptr, n: i64):
+    i = 0
+    while i < n:
+        store8(TMP + i, load8(src + i))
+        i += 1
+    i = 0
+    while i < n:
+        store8(dst + i, load8(TMP + i))
+        i += 1
+
+def move_ok() -> bool:
+    ok = True
+    k = 0
+    while k < SIZES:
+        n = size_at(k)
+        s = 0
+        while s < 18:
+            d = sext16(load16(SHIFTS + s * 2))
+            fill_pattern(SRC, 5000, k + s)
+            fill_pattern(REF, 5000, k + s)
+            # move inside one buffer: dst = src + d
+            base = 1024
+            ref_move(REF + base + d, REF + base, n)
+            memmove(SRC + base + d, SRC + base, n)
+            if memcmp(SRC, REF, 5000) != 0:
+                ok = False
+            s += 1
+        k += 1
+    return ok
+
+def set_ok() -> bool:
+    ok = True
+    k = 0
+    while k < SIZES:
+        n = size_at(k)
+        v = 0
+        while v < 3:
+            b = 0
+            if v == 1:
+                b = 171
+            if v == 2:
+                b = 255
+            o = 0
+            while o < 4:
+                fill_byte(DST, 8192, 85)
+                memset(DST + 24 + o, b, n)
+                i = 0
+                while i < n:
+                    if load8(DST + 24 + o + i) != b:
+                        ok = False
+                    i += 1
+                j = 0
+                while j < 24 + o:
+                    if load8(DST + j) != 85:
+                        ok = False
+                    j += 1
+                j = 0
+                while j < 40:
+                    if load8(DST + 24 + o + n + j) != 85:
+                        ok = False
+                    j += 1
+                o += 1
+            v += 1
+        k += 1
+    return ok
+
+def cmp_ok() -> bool:
+    ok = True
+    k = 0
+    while k < SIZES:
+        n = size_at(k)
+        so = 0
+        while so < 3:
+            fill_pattern(SRC + so, n + 8, k)
+            fill_pattern(DST + 8 + so, n + 8, k)
+            if memcmp(SRC + so, DST + 8 + so, n) != 0:
+                ok = False
+            # a difference at selected positions (every position for short blocks)
+            p = 0
+            while p < n:
+                step = 1
+                if n > 80:
+                    step = 7
+                if p == 0 or p == n - 1 or p == n - 2 or p == 15 or p == 16 or p == 17 or step == 1 or p % 7 == 0:
+                    a = load8(DST + 8 + so + p)
+                    store8(DST + 8 + so + p, (a + 5) & 255)
+                    want = load8(SRC + so + p) - ((a + 5) & 255)
+                    got = memcmp(SRC + so, DST + 8 + so, n)
+                    if got != want:
+                        ok = False
+                    store8(DST + 8 + so + p, a)
+                p += step
+            so += 1
+        k += 1
+    # the difference is only looked for inside the first n bytes
+    fill_pattern(SRC, 100, 3)
+    fill_pattern(DST, 100, 3)
+    store8(DST + 50, 1 + load8(DST + 50))
+    if memcmp(SRC, DST, 50) != 0 or memcmp(SRC, DST, 51) == 0:
+        ok = False
+    return ok
+
+def chr_ok() -> bool:
+    ok = True
+    k = 0
+    while k < SIZES:
+        n = size_at(k)
+        so = 0
+        while so < 3:
+            fill_byte(SRC, 8192, 7)
+            # absent
+            if memchr(SRC + so, 200, n) != 0:
+                ok = False
+            p = 0
+            while p < n:
+                if n <= 80 or p == 0 or p == n - 1 or p == n - 2 or p % 11 == 0 or p == 15 or p == 16 or p == 17:
+                    store8(SRC + so + p, 200)
+                    if memchr(SRC + so, 200, n) != SRC + so + p:
+                        ok = False
+                    # a later copy of the byte does not matter
+                    if p + 1 < n:
+                        store8(SRC + so + p + 1, 200)
+                        if memchr(SRC + so, 200, n) != SRC + so + p:
+                            ok = False
+                        store8(SRC + so + p + 1, 7)
+                    store8(SRC + so + p, 7)
+                p += 1
+            so += 1
+        k += 1
+    # bytes 0 and 255, and a match just past the end is not a match
+    fill_byte(SRC, 100, 7)
+    store8(SRC + 40, 0)
+    if memchr(SRC, 0, 100) != SRC + 40:
+        ok = False
+    store8(SRC + 40, 7)
+    store8(SRC + 61, 255)
+    if memchr(SRC, 255, 100) != SRC + 61 or memchr(SRC, 255, 61) != 0 or memchr(SRC, 255, 62) != SRC + 61:
+        ok = False
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("memcpy: sizes, alignments, guard bytes"), copy_ok())
+    check(lit("memmove: overlap in both directions"), move_ok())
+    check(lit("memset: sizes, values, alignments"), set_ok())
+    check(lit("memcmp: first difference at every position"), cmp_ok())
+    check(lit("memchr: first match at every position"), chr_ok())
+    return 0

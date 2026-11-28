@@ -16,6 +16,12 @@
   (stable merge sort), and a growable byte buffer (`core/buf.seto`) that replaces `std::string`.
   `dict_rt.cpp` is gone and `rt.cpp` / `stdlib_rt.cpp` shrank to float formatting, parsing, math, I/O
   and TCP. `SETO_LD_FLAGS` passes extra flags to `ld` for `--no-libc` links.
+- The memory intrinsics (`memcpy`, `memmove`, `memset`, `memcmp`, `memchr`) call SSE2 routines in
+  `runtime/mem.s` instead of `rep movsb` / `repe cmpsb` / `repne scasb`; `loadN` / `storeN` fold
+  `base + const + index * scale` into the addressing mode; `runtime/fast.s` has the fast paths of
+  `rt_list_get`, `rt_list_append` and the length functions.
+- Dropping a deeply nested structure no longer overflows the stack: below 512 levels `rt_drop` recurses,
+  beyond that it parks subtrees on a heap worklist (a chain of millions of objects now drops fine).
 - Repository layout reorganized into `compiler/`, `library/`, `runtime/`, `tools/` and `tests/`, with
   a `./x` entry script.
 

@@ -24,6 +24,8 @@ runtime/
   core/dict.seto       dict[K, V]
   start.s              _start (only for programs linked without libc)
   thread.s             rt_clone, the way to start a thread
+  mem.s                rt_mem_copy/move/set/cmp/chr: the SSE2 routines under the memory intrinsics
+  fast.s               the fast paths of rt_list_get, rt_list_append and the length functions
   rt.cpp, stdlib_rt.cpp, conc.cpp, fmt.cpp     the C++ that is left
 tests/runtime/         tests of the low-level layer and of the runtime, linked without libc
 ```
@@ -107,11 +109,11 @@ All arguments are integers or pointers unless noted; floats are `f64`. Results a
 | `store8(p, v)` `store16` `store32` `store64` | write the low 1, 2, 4, 8 bytes of `v` |
 | `storef64(p, x)` | write an `f64` |
 | `sext8(v)` `sext16(v)` `sext32(v)` -> `i64` | sign-extend the low 8, 16, 32 bits |
-| `memcpy(dst, src, n)` | `rep movsb` (regions must not overlap) |
-| `memmove(dst, src, n)` | copy that handles overlap in either direction |
-| `memset(p, byte, n)` | fill |
-| `memcmp(a, b, n)` -> `i64` | `0`, or the difference of the first two bytes that differ |
-| `memchr(p, byte, n)` | the address of the first `byte`, or `0` |
+| `memcpy(dst, src, n)` | copy (regions must not overlap): `call rt_mem_copy` |
+| `memmove(dst, src, n)` | copy that handles overlap in either direction: `call rt_mem_move` |
+| `memset(p, byte, n)` | fill: `call rt_mem_set` |
+| `memcmp(a, b, n)` -> `i64` | `0`, or the difference of the first two bytes that differ: `call rt_mem_cmp` |
+| `memchr(p, byte, n)` | the address of the first `byte`, or `0`: `call rt_mem_chr` |
 | `syscall(nr, a1 ... a6)` -> `i64` | a raw Linux x86-64 system call (1 to 7 arguments); a negative result is `-errno` |
 | `atomic_load(p)` `atomic_load32(p)` | load (x86 loads are acquire) |
 | `atomic_store(p, v)` `atomic_store32` | sequentially consistent store (`xchg`) |
@@ -133,9 +135,15 @@ All arguments are integers or pointers unless noted; floats are `f64`. Results a
 | `stack_ptr()` | `rsp` |
 | `trap()` | `ud2` |
 
-`rep movsb`, `std`/`cld` and the `rep` family clobber `rcx`, `rsi`, `rdi` (all caller-saved); no
-generated code touches `rbx`, `rbp` (other than as the frame pointer), `r12`-`r15`, so System V's
-callee-saved registers are always preserved and C++ may call into Seto and back freely.
+The memory functions call the SSE2 routines of `runtime/mem.s`, which clobber `rax`, `rcx`, `rdx`, `rsi`,
+`rdi` and `xmm0`-`xmm2` (all caller-saved) and use no stack; no generated code touches `rbx`, `rbp` (other
+than as the frame pointer), `r12`-`r15`, so System V's callee-saved registers are always preserved and C++
+may call into Seto and back freely.
+
+`loadN(p + 16)` and `storeN(p + i * 8, v)` fold the constant and the scaled index into the instruction's
+addressing mode (`[rax + 16]`, `[rax + rcx*8]`; scales 1, 2, 4, 8), and a store whose address is made of
+plain variables and loads of them evaluates the value first and needs no push and pop. Write the address
+as `base + index * scale + constant` to get that.
 
 ## The ABI between generated code, Seto runtime and C++
 
@@ -234,6 +242,27 @@ blocks above 32 KiB it was 13x slower.
 `rt_print_str`, `rt_print_int`, `rt_print_uint`, `rt_print_bool`, each as a single `write` so lines from
 different threads never mix.
 
+### Hand-written assembly (`mem.s`, `fast.s`, `thread.s`, `start.s`)
+
+`mem.s` and `fast.s` are appended to the assembly of the Seto runtime (`compile_runtime_sources`), so they
+are always linked and `--emit-runtime` shows them.
+
+* **`mem.s`** is what the memory intrinsics call. Small sizes use two overlapping loads and stores (every
+  load comes before the first store, which is what makes the small cases of `memmove` safe), sizes up to 511
+  bytes copy 16 bytes at a time, and from 512 bytes `rep movsb` takes over, after copying a head so that the
+  destination is 64-byte aligned (measured at 40 KB: as fast as glibc's `memcpy`; a bare `rep movsb` was
+  10% slower and a 64-byte SSE loop 40% slower). `memcmp` and `memchr` compare 16 bytes at a time.
+  `rep movsb` costs about 25 cycles to start, `repe cmpsb` and `repne scasb` look at one byte at a time,
+  which is why the intrinsics no longer use them. `tests/runtime/mem_routines.seto` checks every routine
+  against byte loops for every size around each boundary, several alignments, both overlap directions and
+  guard bytes around the destination.
+* **`fast.s`** has the common path of `rt_list_get` (0 <= i < len), `rt_list_append` (not full) and the
+  length of a list, string or dict; everything else jumps to the Seto function of the same job
+  (`rt_list_get_slow`, `rt_list_grow`). The code generator has no inlining and gives every function a stack
+  frame with all its parameters spilled, which about doubled the cost of these three-line functions in
+  `bench/list_ops` and `bench/match_heavy`; the assembly versions are as fast as the C++ they replaced.
+  When the generator can inline small functions or keep parameters in registers, delete this file.
+
 ### The byte buffer (`core/buf.seto`)
 
 Everything that builds text a piece at a time uses a buffer instead of `std::string`. A buffer is a
@@ -263,6 +292,13 @@ string and dict operations the compiler calls. `rt_list_new(cap, tag)` and `rt_l
 a function of the runtime uses to build a list (the C++ that is left reaches them through
 `list_alloc` / `list_push` in `rt.cpp`).
 
+* **Drop is depth-bounded.** `rt_drop` recurses for the first 512 levels of a structure and parks anything
+  deeper on a heap worklist (`drop_park`, emptied by `drop_drain` after the recursion has unwound), so a
+  chain of millions of nested objects drops with constant stack (`tests/run-pass/deep_drop.seto`). A compiled
+  frame is two to three times the size of the C++ one, and the old recursive drop overflowed the stack at
+  50,000 levels where the C++ one survived 100,000. `__del__` runs in depth-first order up to the bound.
+  `clone`, `eq` and `repr` are still plainly recursive: they fail on structures a few tens of thousands of
+  levels deep, as the C++ ones did (somewhat earlier).
 * **Printing:** `rt_print_*` writes the whole line with one `write`, so lines from threads do not mix;
   `rt_write_*` is the same without the newline (for `print(a, b, sep=..., end=...)`).
 * **Sorting:** `rt_list_sort` is a stable bottom-up merge sort over the list's words; the comparison is a
@@ -278,6 +314,9 @@ a function of the runtime uses to build a list (the C++ that is left reaches the
 * `load64(p)` is `u64`, so `i = load64(p) - 1` makes `i` unsigned and `while i >= 0` never ends. A variable
   takes the type of its first assignment: write `n = i64(load64(p))` when `n` takes part in signed
   arithmetic or counts down. Function parameters declared `i64` are signed.
+* Do not rely on the peephole optimizer for correctness. The test suite runs with it on and off (`./x modes`):
+  generated code that works only optimized is a bug (an early version of the address folding used `rcx`,
+  which the unoptimized `x + 24` also uses, and broke every tuple).
 * `while True:` is not understood as "never falls through": a function that ends in one needs a result
   variable and a `return` after the loop.
 * Top-level names are global symbols (`seto_g_NAME`), also in test programs: do not reuse a name from

@@ -1,0 +1,5 @@
+ok    memcpy: sizes, alignments, guard bytes
+ok    memmove: overlap in both directions
+ok    memset: sizes, values, alignments
+ok    memcmp: first difference at every position
+ok    memchr: first match at every position

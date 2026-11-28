@@ -1,0 +1,66 @@
+# Dropping a structure much deeper than the call stack: a chain of a million objects, and a chain that goes
+# through dicts. The runtime parks the deep part on a worklist instead of recursing, so this neither
+# overflows the stack nor leaks (the test runner checks the leak counter).
+class Node:
+    def __init__(self, v: i64, nxt: list[Node]):
+        self.v = v
+        self.nxt = nxt
+
+class Cell:
+    def __init__(self, links: dict[i64, list[Cell]]):
+        self.links = links
+
+def chain(n: i64) -> list[Node]:
+    head: list[Node] = []
+    for i in range(n):
+        head = [Node(i, head)]
+    return head
+
+def dict_chain(n: i64) -> list[Cell]:
+    head: list[Cell] = []
+    for i in range(n):
+        d: dict[i64, list[Cell]] = {}
+        d[i] = head
+        head = [Cell(d)]
+    return head
+
+def measure() -> i64:
+    xs = chain(1000000)
+    return xs[0].v
+
+def measure_dict() -> i64:
+    cs = dict_chain(300000)
+    return len(cs[0].links)
+
+print(measure())            # the chain is dropped when the function returns
+print(measure())
+print(measure_dict())
+print(measure_dict())
+
+# a long chain that is thrown away by assignment, and by clear()
+keep = chain(500000)
+print(keep[0].v)
+keep = chain(10)
+print(keep[0].v)
+big = chain(400000)
+big.clear()
+print(len(big))
+
+# shallow structures still drop in the usual depth-first order
+class Noisy:
+    def __init__(self, name: str):
+        self.name = name
+    def __del__(self):
+        print("drop " + self.name)
+
+class Pair:
+    def __init__(self, a: Noisy, b: Noisy):
+        self.a = a
+        self.b = b
+
+def scope():
+    p = Pair(Noisy("first"), Noisy("second"))
+    print("in scope " + p.a.name)
+
+scope()
+print("done")

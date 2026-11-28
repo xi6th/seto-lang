@@ -1,0 +1,957 @@
+['1,BAZ', '1,baz', '1,baz', '1,bAz', '1,bAz', '1,bAz']
+false false false false false false 5
+['1,bAz'] ['1,bAz']
+[',b', 'Az', '1,', '', '1,bAz', '1,bAz1,bAz1,bAz', '']
+['1,bAz    |', '    1,bAz|', '00001,bAz|', '1,bAz']
+false false -1 -1 0 false
+['1,bAz'] ['1,bAz']
+['1,bAzx\r\ny\n', '1,bAzx\r\ny\n1,bAz'] false true -1 0
+false false -1 -1 0 false
+['1,bAz'] ['1,bAz']
+['1,bAz', "1,bAz'A'A1,bAz"] false true 0 6
+false false -1 -1 0 false
+['1,bAz'] ['1,bAz']
+['1,bAzaaaa', '1,bAzaaaa1,bAz'] false true -1 0
+['-', '-', '-', '-', '-', '-']
+false false false false false false 1
+['-'] ['-']
+['', '-', '-', '', '-', '---', '']
+['-        |', '        -|', '-00000000|', '- ']
+false false -1 -1 0 false
+['-'] ['-']
+['-a', '-\t9a\t9-'] false true -1 0
+false false -1 -1 0 false
+['-'] ['-']
+['-', '--'] false true 0 2
+false false -1 -1 0 false
+['-'] ['-']
+['-aaaa', '-aaaa-'] false true -1 0
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['ABZ.', 'ABABZ.AB'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['-,\t1A ', '"A-,\t1A "A'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['Hello World', 'Hello World'] false true -1 0
+['BA.', 'ba.', 'Ba.', 'bA.', 'bA.', 'bA.']
+false false false false false false 3
+['bA.'] ['bA.']
+['A.', 'A.', 'bA', '', 'bA.', 'bA.bA.bA.', '']
+['bA.      |', '      bA.|', '000000bA.|', 'bA.']
+false false -1 -1 0 false
+['bA.'] ['bA.']
+['bA.-', 'bA.-1--1bA.'] false true -1 0
+false false -1 -1 0 false
+['bA.'] ['bA.']
+['bA.zB', 'bA.BZzBBZbA.'] false true -1 0
+false true 2 2 1 true
+['bA', ''] ['bA9']
+['bA.x\r\ny\n', 'bA.x\r\ny\nbA.'] false true -1 0
+['A\tAZ.B', 'a\taz.b', 'A\taz.b', 'A\tAz.b', 'A\tAz.b', 'A\tAz.b']
+false false false false false false 6
+['A', 'Az.b'] ['A\tAz.b']
+['\tA', '.b', 'A\t', '', 'A\tAz.b', 'A\tAz.bA\tAz.bA\tAz.b', '']
+['A\tAz.b   |', '   A\tAz.b|', '000A\tAz.b|', 'A\tAz.b']
+false false -1 -1 0 false
+['A\tAz.b'] ['A\tAz.b']
+['A\tAz.b.bAz""-', 'A\tAz.bz.bAz""-zA\tAz.b'] false true -1 0
+false true 5 5 1 true
+['A\tAz.', ''] ['A\tAz.xZ']
+['A\tAz.b', 'A\tAz.bZZA\tAz.b'] false true 0 7
+false false -1 -1 0 false
+['A\tAz.b'] ['A\tAz.b']
+["A\tAz.b1zB'z ", "A\tAz.b 1zB'z  A\tAz.b"] false true -1 0
+['\t', '\t', '\t', '', '', '']
+false false false true false false 1
+[] ['\t']
+['', '\t', '\t', '', '\t', '\t\t\t', '']
+['\t        |', '        \t|', '00000000\t|', '\t ']
+true true 0 1 2 true
+['\t_', '\t_\t'] false true -1 0
+false false -1 -1 0 false
+['\t'] ['\t']
+['\tz."xx-\'', '\tb"z."xx-\'b"\t'] false true -1 0
+false false -1 -1 0 false
+['\t'] ['\t']
+['\tabab', '\tbababb\t'] false true -1 0
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['', ''] true false 0 1
+false false -1 -1 0 false
+[''] ['']
+['aaaa', 'zaaaaz'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+[' \tA', '\t. \tA\t.'] false true -1 0
+["B\tBZ1'", "b\tbz1'", "B\tbz1'", "b\tbz1'", "b\tbz1'", "b\tbz1'"]
+false false false false false true 6
+['b', "bz1'"] ["b\tbz1'"]
+['\tb', "1'", 'b\t', '', "b\tbz1'", "b\tbz1'b\tbz1'b\tbz1'", '']
+["b\tbz1'   |", "   b\tbz1'|", "000b\tbz1'|", "b\tbz1'"]
+false true 5 5 1 true
+['b\tbz1', ''] ['b\tbz1']
+["b\tbz1'A\tAz.b", "b\tbz1'A\tAz.bb\tbz1'"] false true -1 0
+false false -1 -1 0 false
+["b\tbz1'"] ["b\tbz1'"]
+["b\tbz1'a,b,,c", "b\tbz1'a,b,,cb\tbz1'"] false true -1 0
+true true 0 6 7 true
+["b\tbz1'x\r\ny\n", "b\tbz1'_x\r\ny\n_b\tbz1'"] false true -1 0
+["1ZB'Z ", "1zb'z ", "1zb'z ", "1zB'z", "1zB'z ", "1zB'z"]
+false false false false false false 6
+["1zB'z"] ["1zB'z "]
+['zB', 'z ', '1z', '', "1zB'z ", "1zB'z 1zB'z 1zB'z ", '']
+["1zB'z    |", "   1zB'z |", "0001zB'z |", "1zB'z "]
+false true 5 5 1 true
+["1zB'z", ''] ['1zB\'zZ,"']
+["1zB'z BzAb9", "1zB'z 9BzAb991zB'z "] false true -1 0
+false false -1 -1 0 false
+["1zB'z "] ["1zB'z "]
+["1zB'z _A x,z", "1zB'z z_A x,zz1zB'z "] false true -1 0
+false false -1 -1 0 false
+["1zB'z "] ["1zB'z "]
+["1zB'z ,,,B_,", "1zB'z ,,,B_,1zB'z "] false true -1 0
+['9', '9', '9', '9', '9', '9']
+true false true false false false 1
+['9'] ['9']
+['', '9', '9', '', '9', '999', '']
+['9        |', '        9|', '000000009|', '9 ']
+true true 0 1 2 true
+['9ABZ.', '9ABZ.9'] false true -1 0
+false false -1 -1 0 false
+['9'] ['9']
+['9.bAz""-', '9\n,.bAz""-\n,9'] false true -1 0
+false false -1 -1 0 false
+['9'] ['9']
+['99', '9 .9 .9'] true false 0 1
+['BZAB9', 'bzab9', 'Bzab9', 'BzAb9', 'BzAb9', 'BzAb9']
+false false true false false false 5
+['BzAb9'] ['BzAb9']
+['zA', 'b9', 'Bz', '', 'BzAb9', 'BzAb9BzAb9BzAb9', '']
+['BzAb9    |', '    BzAb9|', '0000BzAb9|', 'BzAb9']
+false false -1 -1 0 false
+['BzAb9'] ['BzAb9']
+['BzAb9A\tAz.b', 'BzAb9A\tAz.bBzAb9'] false true -1 0
+true true 0 5 6 true
+['BzAb9.bAz""-', 'BzAb9a.bAz""-aBzAb9'] false true -1 0
+false false -1 -1 0 false
+['BzAb9'] ['BzAb9']
+['BzAb9\t,', 'BzAb9\t,BzAb9'] false true -1 0
+['Z."XX-\'', 'z."xx-\'', 'Z."xx-\'', 'z."xx-\'', 'z."xx-\'', 'z."xx-\'']
+false false false false false true 7
+['z."xx-\''] ['z."xx-\'']
+['."', "-'", 'z.', '', 'z."xx-\'', 'z."xx-\'z."xx-\'z."xx-\'', '']
+['z."xx-\'  |', '  z."xx-\'|', '00z."xx-\'|', 'z."xx-\'']
+true true 0 7 8 true
+['z."xx-\'.bAz""-', 'z."xx-\'.bAz""-z."xx-\''] false true -1 0
+false false -1 -1 0 false
+['z."xx-\''] ['z."xx-\'']
+['z."xx-\' \tA', 'z."xx-\'Z \tAZz."xx-\''] false true -1 0
+false false -1 -1 0 false
+['z."xx-\''] ['z."xx-\'']
+['z."xx-\'abab', 'z."xx-\'ababz."xx-\''] false true -1 0
+[' \tA', ' \ta', ' \ta', 'A', 'A', ' \tA']
+false false false false true false 3
+['A'] [' \tA']
+['\tA', '\tA', ' \t', '', ' \tA', ' \tA \tA \tA', '']
+[' \tA      |', '       \tA|', '000000 \tA|', ' \tA']
+true true 0 3 4 true
+[' \tA1,bAz', ' \tAZz1,bAzZz \tA'] false true -1 0
+false false -1 -1 0 false
+[' \tA'] [' \tA']
+[' \tA \tA', " \tA'9 \tA'9 \tA"] true false 0 1
+false false -1 -1 0 false
+[' \tA'] [' \tA']
+[' \tAABZ.', ' \tAABZ. \tA'] false true -1 0
+['Z_"X', 'z_"x', 'Z_"x', 'Z_"x', 'Z_"x', 'Z_"x']
+false false false false false false 4
+['Z_"x'] ['Z_"x']
+['_"', '"x', 'Z_', '', 'Z_"x', 'Z_"xZ_"xZ_"x', '']
+['Z_"x     |', '     Z_"x|', '00000Z_"x|', 'Z_"x']
+false false -1 -1 0 false
+['Z_"x'] ['Z_"x']
+['Z_"xA\tAz.b', 'Z_"xA\tAz.bZ_"x'] false true -1 0
+false false -1 -1 0 false
+['Z_"x'] ['Z_"x']
+['Z_"x  a  ', 'Z_"x  a  Z_"x'] false true -1 0
+false false -1 -1 0 false
+['Z_"x'] ['Z_"x']
+['Z_"xBzAb9', 'Z_"x"\tBzAb9"\tZ_"x'] false true -1 0
+['ABZ.', 'abz.', 'Abz.', 'ABZ.', 'ABZ.', 'ABZ.']
+false false false false true false 4
+['ABZ.'] ['ABZ.']
+['BZ', 'Z.', 'AB', '', 'ABZ.', 'ABZ.ABZ.ABZ.', '']
+['ABZ.     |', '     ABZ.|', '00000ABZ.|', 'ABZ.']
+false false -1 -1 0 false
+['ABZ.'] ['ABZ.']
+['ABZ.', 'ABZ.,,ABZ.'] false true 0 5
+false false -1 -1 0 false
+['ABZ.'] ['ABZ.']
+['ABZ.\t', 'ABZ.\tABZ.'] false true -1 0
+false false -1 -1 0 false
+['ABZ.'] ['ABZ.']
+['ABZ.\t', "ABZ.'\t'ABZ."] false true -1 0
+['"1', '"1', '"1', '"1', '"1', '"1']
+false false false false false false 2
+['"1'] ['"1']
+['1', '"1', '"1', '', '"1', '"1"1"1', '']
+['"1       |', '       "1|', '0000000"1|', '"1']
+false false -1 -1 0 false
+['"1'] ['"1']
+['"1', '"1__"1'] false true 0 3
+false false -1 -1 0 false
+['"1'] ['"1']
+['"19', '"1a\t9a\t"1'] false true -1 0
+true true 0 2 3 true
+['"1\t', '"1\t"1'] false true -1 0
+['.BAZ""-', '.baz""-', '.baz""-', '.bAz""-', '.bAz""-', '.bAz""-']
+false false false false false false 7
+['.bAz""-'] ['.bAz""-']
+['bA', '"-', '.b', '', '.bAz""-', '.bAz""-.bAz""-.bAz""-', '']
+['.bAz""-  |', '  .bAz""-|', '00.bAz""-|', '.bAz""-']
+false false -1 -1 0 false
+['.bAz""-'] ['.bAz""-']
+['.bAz""-1zB\'z ', '.bAz""-z\t1zB\'z z\t.bAz""-'] false true -1 0
+false false -1 -1 0 false
+['.bAz""-'] ['.bAz""-']
+['.bAz""-A9x', '.bAz""-ZzA9xZz.bAz""-'] false true -1 0
+true true 0 7 8 true
+['.bAz""-\t', '.bAz""-_\n\t_\n.bAz""-'] false true -1 0
+['XAA\n_AB', 'xaa\n_ab', 'Xaa\n_ab', 'xAA\n_Ab', 'xAA\n_Ab', 'xAA\n_Ab']
+false false false false false false 7
+['xAA', '_Ab'] ['xAA', '_Ab']
+['AA', 'Ab', 'xA', '', 'xAA\n_Ab', 'xAA\n_AbxAA\n_AbxAA\n_Ab', '']
+['xAA\n_Ab  |', '  xAA\n_Ab|', '00xAA\n_Ab|', 'xAA\n_Ab']
+false false -1 -1 0 false
+['xAA\n_Ab'] ['xAA\n_Ab']
+['xAA\n_AbA\tAz.b', 'xAA\n_Ab,A\tAz.b,xAA\n_Ab'] false true -1 0
+false false -1 -1 0 false
+['xAA\n_Ab'] ['xAA\n_Ab']
+['xAA\n_AbA\tAz.b', 'xAA\n_Ab1"A\tAz.b1"xAA\n_Ab'] false true -1 0
+false false -1 -1 0 false
+['xAA\n_Ab'] ['xAA\n_Ab']
+['xAA\n_Ab.bAz""-', 'xAA\n_AbB9.bAz""-B9xAA\n_Ab'] false true -1 0
+["X',-", "x',-", "X',-", "x',-", "x',-", "x',-"]
+false false false false false true 4
+["x',-"] ["x',-"]
+["',", ',-', "x'", '', "x',-", "x',-x',-x',-", '']
+["x',-     |", "     x',-|", "00000x',-|", "x',-"]
+false false -1 -1 0 false
+["x',-"] ["x',-"]
+["x',-abab", "x',-9'abab9'x',-"] false true -1 0
+false false -1 -1 0 false
+["x',-"] ["x',-"]
+["x',-\t", "x',-x\n\tx\nx',-"] false true -1 0
+false false -1 -1 0 false
+["x',-"] ["x',-"]
+["x',--,\t1A ", "x',-A1-,\t1A A1x',-"] false true -1 0
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['x\r\ny\n', 'x\r\ny\n'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['A9x', 'xA9xx'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['\t\t', '\t\t'] false true -1 0
+["- B_B9'", "- b_b9'", "- b_b9'", "- B_b9'", "- B_b9'", "- B_b9'"]
+false false false false false false 7
+['-', "B_b9'"] ["- B_b9'"]
+[' B', "9'", '- ', '', "- B_b9'", "- B_b9'- B_b9'- B_b9'", '']
+["- B_b9'  |", "  - B_b9'|", "-00 B_b9'|", "- B_b9'"]
+true true 0 7 8 true
+["- B_b9'\t,", '- B_b9\'"\t,"- B_b9\''] false true -1 0
+true true 0 7 8 true
+["- B_b9'\t\t", "- B_b9'\t\t- B_b9'"] false true -1 0
+true true 0 7 8 true
+["- B_b9'a,b,,c", "- B_b9''\na,b,,c'\n- B_b9'"] false true -1 0
+['\t,', '\t,', '\t,', ',', ',', '\t,']
+false false false false false false 2
+[','] ['\t,']
+[',', '\t,', '\t,', '', '\t,', '\t,\t,\t,', '']
+['\t,       |', '       \t,|', '0000000\t,|', '\t,']
+true true 0 2 3 true
+['\t,1.z\n', '\t,,1.z\n,\t,'] false true -1 0
+true true 0 2 3 true
+['\t,--_B', '\t,.--_B.\t,'] false true -1 0
+true true 0 2 3 true
+['\t,xAA\n_Ab', '\t,BxAA\n_AbB\t,'] false true -1 0
+['_A X,Z', '_a x,z', '_a x,z', '_A x,z', '_A x,z', '_A x,z']
+false false false false false false 6
+['_A', 'x,z'] ['_A x,z']
+['A ', ',z', '_A', '', '_A x,z', '_A x,z_A x,z_A x,z', '']
+['_A x,z   |', '   _A x,z|', '000_A x,z|', '_A x,z']
+false false -1 -1 0 false
+['_A x,z'] ['_A x,z']
+['_A x,zbA.', '_A x,z9bA.9_A x,z'] false true -1 0
+false false -1 -1 0 false
+['_A x,z'] ['_A x,z']
+['_A x,z1.z\n', '_A x,z1.z\n_A x,z'] false true -1 0
+false false -1 -1 0 false
+['_A x,z'] ['_A x,z']
+['_A x,zHello World', '_A x,zHello World_A x,z'] false true -1 0
+['1.Z\n', '1.z\n', '1.z\n', '1.z', '1.z\n', '1.z']
+false false false false false true 4
+['1.z'] ['1.z']
+['.z', 'z\n', '1.', '', '1.z\n', '1.z\n1.z\n1.z\n', '']
+['1.z\n     |', '     1.z\n|', '000001.z\n|', '1.z\n']
+false false -1 -1 0 false
+['1.z\n'] ['1.z\n']
+['1.z\n', "1.z\n\t'\t'1.z\n"] false true 0 5
+false false -1 -1 0 false
+['1.z\n'] ['1.z\n']
+['1.z\n', '1.z\n1.z\n'] false true 0 5
+false false -1 -1 0 false
+['1.z\n'] ['1.z\n']
+['1.z\nB"', '1.z\nB"1.z\n'] false true -1 0
+['-,\t1A ', '-,\t1a ', '-,\t1a ', '-,\t1A', '-,\t1A ', '-,\t1A']
+false false false false true false 6
+['-,', '1A'] ['-,\t1A ']
+[',\t', 'A ', '-,', '', '-,\t1A ', '-,\t1A -,\t1A -,\t1A ', '']
+['-,\t1A    |', '   -,\t1A |', '-000,\t1A |', '-,\t1A ']
+false false 2 2 1 true
+['-,', '1A '] ['-,1A ']
+['-,\t1A zB', '-,\t1A zB-,\t1A '] false true -1 0
+true true 0 6 7 true
+['-,\t1A \t,', '-,\t1A \t\t,\t-,\t1A '] false true -1 0
+false false -1 -1 0 false
+['-,\t1A '] ['-,\t1A ']
+['-,\t1A 1.z\n', '-,\t1A 1.z\n-,\t1A '] false true -1 0
+['\t\t', '\t\t', '\t\t', '', '', '']
+false false false true false false 2
+[] ['\t\t']
+['\t', '\t\t', '\t\t', '', '\t\t', '\t\t\t\t\t\t', '']
+['\t\t       |', '       \t\t|', '0000000\t\t|', '\t\t']
+false false -1 -1 0 false
+['\t\t'] ['\t\t']
+['\t\t-,\t1A ', '\t\tZZ-,\t1A ZZ\t\t'] false true -1 0
+false false -1 -1 0 false
+['\t\t'] ['\t\t']
+['\t\t', '\t\txx\t\t'] false true 0 3
+false false -1 -1 0 false
+['\t\t'] ['\t\t']
+["\t\t \n'a1.z", "\t\t_ \n'a1.z_\t\t"] false true -1 0
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['--_B', '--_B'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['9', 'xA9xA'] false true -1 0
+true true 0 0 1 true
+['zB', 'zB'] false true -1 0
+[" \n'A1.Z", " \n'a1.z", " \n'a1.z", "'a1.z", "'a1.z", " \n'a1.z"]
+false false false false false true 7
+["'a1.z"] [' ', "'a1.z"]
+["\n'", '.z', ' \n', '', " \n'a1.z", " \n'a1.z \n'a1.z \n'a1.z", '']
+[" \n'a1.z  |", "   \n'a1.z|", "00 \n'a1.z|", " \n'a1.z"]
+false false -1 -1 0 false
+[" \n'a1.z"] [" \n'a1.z"]
+[" \n'a1.z1zB'z ", " \n'a1.z.B1zB'z .B \n'a1.z"] false true -1 0
+true true 0 7 8 true
+[" \n'a1.z", " \n'a1.zZZ \n'a1.z"] false true 0 8
+false false -1 -1 0 false
+[" \n'a1.z"] [" \n'a1.z"]
+[" \n'a1.z--_B", " \n'a1.z--_B \n'a1.z"] false true -1 0
+['"1ZBX', '"1zbx', '"1zbx', '"1Zbx', '"1Zbx', '"1Zbx']
+false false false false false false 5
+['"1Zbx'] ['"1Zbx']
+['1Z', 'bx', '"1', '', '"1Zbx', '"1Zbx"1Zbx"1Zbx', '']
+['"1Zbx    |', '    "1Zbx|', '0000"1Zbx|', '"1Zbx']
+false false -1 -1 0 false
+['"1Zbx'] ['"1Zbx']
+['"1Zbxa', '"1Zbx\tza\tz"1Zbx'] false true -1 0
+true true 0 5 6 true
+['"1Zbx"1', '"1Zbx\'"1\'"1Zbx'] false true 0 1
+true true 0 5 6 true
+['"1ZbxbA.', '"1ZbxbA."1Zbx'] false true -1 0
+[',,,B_,', ',,,b_,', ',,,b_,', ',,,B_,', ',,,B_,', ',,,B_,']
+false false false false true false 6
+[',,,B_,'] [',,,B_,']
+[',,', '_,', ',,', '', ',,,B_,', ',,,B_,,,,B_,,,,B_,', '']
+[',,,B_,   |', '   ,,,B_,|', '000,,,B_,|', ',,,B_,']
+false false -1 -1 0 false
+[',,,B_,'] [',,,B_,']
+[',,,B_,A9x', ',,,B_,A9x,,,B_,'] false true -1 0
+false false -1 -1 0 false
+[',,,B_,'] [',,,B_,']
+[',,,B_,aaaa', ',,,B_,ZAaaaaZA,,,B_,'] false true -1 0
+false false -1 -1 0 false
+[',,,B_,'] [',,,B_,']
+[',,,B_,Z_"x', ',,,B_,Z_"x,,,B_,'] false true -1 0
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['.bAz""-', '..bAz""-.'] false true -1 0
+true true 0 0 1 true
+['  a  ', '1,  a  1,'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['bA.', 'bA.'] false true -1 0
+['A9X', 'a9x', 'A9x', 'A9x', 'A9x', 'A9x']
+false false true false false false 3
+['A9x'] ['A9x']
+['9x', '9x', 'A9', '', 'A9x', 'A9xA9xA9x', '']
+['A9x      |', '      A9x|', '000000A9x|', 'A9x']
+true true 0 3 4 true
+['A9xa,b,,c', 'A9xa,b,,cA9x'] false true -1 0
+false false -1 -1 0 false
+['A9x'] ['A9x']
+['A9x\t\t', 'A9x\t\tA9x'] false true -1 0
+false false -1 -1 0 false
+['A9x'] ['A9x']
+['A9xz."xx-\'', 'A9xz."xx-\'A9x'] false true -1 0
+['B"', 'b"', 'B"', 'B"', 'B"', 'B"']
+false false false false true false 2
+['B"'] ['B"']
+['"', 'B"', 'B"', '', 'B"', 'B"B"B"', '']
+['B"       |', '       B"|', '0000000B"|', 'B"']
+true true 0 2 3 true
+['B"', 'B"B"'] false true 0 3
+true true 0 2 3 true
+['B"xAA\n_Ab', 'B".xAA\n_Ab.B"'] false true -1 0
+false false -1 -1 0 false
+['B"'] ['B"']
+['B"b\tbz1\'', 'B"b\tbz1\'B"'] false true -1 0
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['bA.', '_abA._a'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['', ''] true false 0 1
+false false -1 -1 0 false
+[''] ['']
+['.bAz""-', 'b.bAz""-b'] false true -1 0
+['A', 'a', 'A', 'a', 'a', 'a']
+false true true false false true 1
+['a'] ['a']
+['', 'a', 'a', '', 'a', 'aaa', '']
+['a        |', '        a|', '00000000a|', 'a ']
+false false -1 -1 0 false
+['a'] ['a']
+['a.bAz""-', 'aAa.bAz""-Aaa'] false true -1 0
+true true 0 1 2 true
+['aABZ.', 'axABZ.xa'] false true -1 0
+false false -1 -1 0 false
+['a'] ['a']
+['a-,\t1A ', 'a-,\t1A a'] false true -1 0
+['ZB', 'zb', 'Zb', 'zB', 'zB', 'zB']
+false true true false false false 2
+['zB'] ['zB']
+['B', 'zB', 'zB', '', 'zB', 'zBzBzB', '']
+['zB       |', '       zB|', '0000000zB|', 'zB']
+false false -1 -1 0 false
+['zB'] ['zB']
+['zB1,bAz', 'zBA1,bAzAzB'] false true -1 0
+false false -1 -1 0 false
+['zB'] ['zB']
+['zBB"', 'zBAB"AzB'] false true -1 0
+true true 0 2 3 true
+['zB ', 'zBz zzB'] false true -1 0
+['AA9,1', 'aa9,1', 'Aa9,1', 'aA9,1', 'aA9,1', 'aA9,1']
+false false false false false false 5
+['aA9,1'] ['aA9,1']
+['A9', ',1', 'aA', '', 'aA9,1', 'aA9,1aA9,1aA9,1', '']
+['aA9,1    |', '    aA9,1|', '0000aA9,1|', 'aA9,1']
+false false -1 -1 0 false
+['aA9,1'] ['aA9,1']
+['aA9,1a', 'aA9,1aaA9,1'] false true 0 1
+true true 0 5 6 true
+['aA9,1.bAz""-', 'aA9,1.bAz""-aA9,1'] false true -1 0
+false false -1 -1 0 false
+['aA9,1'] ['aA9,1']
+['aA9,1', 'aA9,1xxaA9,1'] false true 0 6
+['--_B', '--_b', '--_b', '--_B', '--_B', '--_B']
+false false false false true false 4
+['--_B'] ['--_B']
+['-_', '_B', '--', '', '--_B', '--_B--_B--_B', '']
+['--_B     |', '     --_B|', '-00000-_B|', '--_B']
+false false -1 -1 0 false
+['--_B'] ['--_B']
+['--_B__\'A1B"', '--_B\'__\'A1B"\'--_B'] false true -1 0
+false false -1 -1 0 false
+['--_B'] ['--_B']
+['--_BxAA\n_Ab', '--_BxAA\n_Ab--_B'] false true -1 0
+false false -1 -1 0 false
+['--_B'] ['--_B']
+['--_Bz."xx-\'', '--_B9"z."xx-\'9"--_B'] false true -1 0
+['_', '_', '_', '_', '_', '_']
+false false false false false false 1
+['_'] ['_']
+['', '_', '_', '', '_', '___', '']
+['_        |', '        _|', '00000000_|', '_ ']
+false false -1 -1 0 false
+['_'] ['_']
+['_A\tAz.b', '_xbA\tAz.bxb_'] false true -1 0
+true true 0 1 2 true
+['_', '_\t\t_'] false true 0 2
+false false -1 -1 0 false
+['_'] ['_']
+['_"1Zbx', '_"1Zbx_'] false true -1 0
+['__\'A1B"', '__\'a1b"', '__\'a1b"', '__\'A1B"', '__\'A1B"', '__\'A1B"']
+false false false false true false 7
+['__\'A1B"'] ['__\'A1B"']
+["_'", 'B"', '__', '', '__\'A1B"', '__\'A1B"__\'A1B"__\'A1B"', '']
+['__\'A1B"  |', '  __\'A1B"|', '00__\'A1B"|', '__\'A1B"']
+false false 3 3 1 true
+["__'", '1B"'] ['__\'Z 1B"']
+['__\'A1B" \tA', '__\'A1B"\n \tA\n__\'A1B"'] false true -1 0
+true true 0 7 8 true
+['__\'A1B"  a  ', '__\'A1B"  a  __\'A1B"'] false true -1 0
+false false -1 -1 0 false
+['__\'A1B"'] ['__\'A1B"']
+['__\'A1B"', '__\'A1B"__\'A1B"'] false true 0 8
+['', '', '', '', '', '']
+false false false false false false 0
+[] []
+['', '', '', '', '', '', '']
+['         |', '         |', '000000000|', '  ']
+false false -1 -1 0 false
+[''] ['']
+['Z_"x', '.Z_"x.'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['abab', 'abab'] false true -1 0
+false false -1 -1 0 false
+[''] ['']
+['', ''] true false 0 1
+[' ', ' ', ' ', '', '', '']
+false false false true false false 1
+[] [' ']
+['', ' ', ' ', '', ' ', '   ', '']
+['         |', '         |', '00000000 |', '  ']
+true true 0 1 2 true
+[' ', '  , , '] false true 0 2
+false false -1 -1 0 false
+[' '] [' ']
+[' aaaa', ' -aaaa- '] false true -1 0
+false false -1 -1 0 false
+[' '] [' ']
+[' ', '    '] false true 0 2
+['  A  ', '  a  ', '  a  ', 'a', 'a  ', '  a']
+false false false false false true 5
+['a'] ['  a  ']
+[' a', '  ', '  ', '', '  a  ', '  a    a    a  ', '']
+['  a      |', '      a  |', '0000  a  |', '  a  ']
+true true 0 5 6 true
+["  a   \n'a1.z", "  a   \n'a1.z  a  "] false true -1 0
+false false -1 -1 0 false
+['  a  '] ['  a  ']
+['  a  \t\t', '  a  \t\t  a  '] false true -1 0
+false false -1 -1 0 false
+['  a  '] ['  a  ']
+['  a  zB', '  a  -ZzB-Z  a  '] false true -1 0
+['ABAB', 'abab', 'Abab', 'abab', 'abab', 'abab']
+false true true false false true 4
+['abab'] ['abab']
+['ba', 'ab', 'ab', '', 'abab', 'abababababab', '']
+['abab     |', '     abab|', '00000abab|', 'abab']
+false false -1 -1 0 false
+['abab'] ['abab']
+['ababBzAb9', 'ababBzAb9abab'] false true -1 0
+true true 0 4 5 true
+['ababA\tAz.b', 'abab_A\tAz.b_abab'] false true -1 0
+false false -1 -1 0 false
+['abab'] ['abab']
+['abab \tA', 'abab \tAabab'] false true -1 0
+['AAAA', 'aaaa', 'Aaaa', 'aaaa', 'aaaa', 'aaaa']
+false true true false false true 4
+['aaaa'] ['aaaa']
+['aa', 'aa', 'aa', '', 'aaaa', 'aaaaaaaaaaaa', '']
+['aaaa     |', '     aaaa|', '00000aaaa|', 'aaaa']
+false false -1 -1 0 false
+['aaaa'] ['aaaa']
+['aaaaa,b,,c', 'aaaa9ba,b,,c9baaaa'] false true -1 0
+false false -1 -1 0 false
+['aaaa'] ['aaaa']
+['aaaa\t\t', 'aaaa\t\taaaa'] false true -1 0
+false false -1 -1 0 false
+['aaaa'] ['aaaa']
+['aaaaHello World', 'aaaa"BHello World"Baaaa'] false true -1 0
+['A,B,,C', 'a,b,,c', 'A,b,,c', 'a,b,,c', 'a,b,,c', 'a,b,,c']
+false false false false false true 6
+['a,b,,c'] ['a,b,,c']
+[',b', ',c', 'a,', '', 'a,b,,c', 'a,b,,ca,b,,ca,b,,c', '']
+['a,b,,c   |', '   a,b,,c|', '000a,b,,c|', 'a,b,,c']
+false false -1 -1 0 false
+['a,b,,c'] ['a,b,,c']
+['a,b,,c-,\t1A ', 'a,b,,c--,\t1A -a,b,,c'] false true -1 0
+false false -1 -1 0 false
+['a,b,,c'] ['a,b,,c']
+['a,b,,c"1Zbx', 'a,b,,cx "1Zbxx a,b,,c'] false true -1 0
+false false -1 -1 0 false
+['a,b,,c'] ['a,b,,c']
+['a,b,,c', 'a,b,,ca,b,,c'] false true 0 7
+['HELLO WORLD', 'hello world', 'Hello world', 'Hello World', 'Hello World', 'Hello World']
+false false false false false false 11
+['Hello', 'World'] ['Hello World']
+['el', 'ld', 'He', '', 'Hello World', 'Hello WorldHello WorldHello World', '']
+['Hello World|', 'Hello World|', 'Hello World|', 'Hello World']
+true true 0 11 12 true
+['Hello World"1Zbx', 'Hello World"1ZbxHello World'] false true -1 0
+false false -1 -1 0 false
+['Hello World'] ['Hello World']
+['Hello World', 'Hello WorldHello World'] false true 0 12
+false false -1 -1 0 false
+['Hello World'] ['Hello World']
+['Hello WorldB"', 'Hello WorldB"Hello World'] false true -1 0
+['X\r\nY\n', 'x\r\ny\n', 'X\r\ny\n', 'x\r\ny', 'x\r\ny\n', 'x\r\ny']
+false false false false false true 5
+['x', 'y'] ['x', 'y']
+['\r\n', 'y\n', 'x\r', '', 'x\r\ny\n', 'x\r\ny\nx\r\ny\nx\r\ny\n', '']
+['x\r\ny\n    |', '    x\r\ny\n|', '0000x\r\ny\n|', 'x\r\ny\n']
+false false -1 -1 0 false
+['x\r\ny\n'] ['x\r\ny\n']
+["x\r\ny\n1zB'z ", "x\r\ny\n\n1zB'z \nx\r\ny\n"] false true -1 0
+false false -1 -1 0 false
+['x\r\ny\n'] ['x\r\ny\n']
+['x\r\ny\nBzAb9', 'x\r\ny\n_9BzAb9_9x\r\ny\n'] false true -1 0
+false false -1 -1 0 false
+['x\r\ny\n'] ['x\r\ny\n']
+['x\r\ny\n--_B', 'x\r\ny\n--_Bx\r\ny\n'] false true -1 0
+[' \n"b- \nB']
+['Az,A\n,A1-']
+[' b\tb\tZ\nb\t"a']
+['..\tb1']
+["-z-z-z-z'B"]
+["'19_ "]
+['1']
+['\n']
+['']
+['Z_\t a   ']
+[-8, -6, -4] [-6, -8, -4] [-8, -6] [-4, -8, -6] [-4, -8] [] [-4, -8, -6, -4, -8, -6] [-4, -8, -6, -4, -8, -6] []
+-8 -4 -18 0 -1 1 true false
+[-8, -6, -4]
+[-4, -6, -8]
+[-4, -6, -8, 77]
+true [-4, -8, 77]
+3 [-4, -8, 77, 1, 2]
+77 [-4, -8, 1, 2]
+[] 0
+[-4, -3, 4, 7, 7, 7] [7, -4, 4, 7, 7, -3] [7, 7, 4] [4, -4, 7] [-3, 7] [] [-3, 7, 7, 4, -4, 7, -3, 7, 7, 4, -4, 7] [-3, 7, 7, 4, -4, 7, -3, 7, 7, 4, -4, 7] []
+-4 7 18 1 -1 1 true false
+[-4, -3, 4, 7, 7, 7]
+[7, 7, 7, 4, -3, -4]
+[7, 7, 7, 77, 4, -3, -4]
+true [7, 7, 77, 4, -3, -4]
+3 [7, 7, 77, 4, -3, -4, 1, 2]
+2 [7, 7, 77, 4, -3, -4, 1]
+[] 0
+[-9, -7, -4, -2, 3, 4, 5, 5] [-2, -4, 5, -7, 5, 4, 3, -9] [3, 4, 5] [5, -4, -2] [-9, 3] [] [-9, 3, 4, 5, -7, 5, -4, -2, -9, 3, 4, 5, -7, 5, -4, -2] [-9, 3, 4, 5, -7, 5, -4, -2, -9, 3, 4, 5, -7, 5, -4, -2] []
+-9 5 -5 1 -1 1 true false
+[-9, -7, -4, -2, 3, 4, 5, 5]
+[5, 5, 4, 3, -2, -4, -7, -9]
+[5, 5, 4, 77, 3, -2, -4, -7, -9]
+true [5, 4, 77, 3, -2, -4, -7, -9]
+3 [5, 4, 77, 3, -2, -4, -7, -9, 1, 2]
+3 [5, 4, 77, -2, -4, -7, -9, 1, 2]
+[] 0
+[-8, -1, -1, 4, 8] [4, 8, -1, -8, -1] [-8, -1, 8] [-1, 8, 4] [-1, -8] [] [-1, -8, -1, 8, 4, -1, -8, -1, 8, 4] [-1, -8, -1, 8, 4, -1, -8, -1, 8, 4] []
+-8 8 2 4 -1 2 true false
+[-8, -1, -1, 4, 8]
+[8, 4, -1, -1, -8]
+[8, 4, 77, -1, -1, -8]
+true [8, 4, 77, -1, -1]
+3 [8, 4, 77, -1, -1, 1, 2]
+-1 [8, 4, 77, -1, 1, 2]
+[] 0
+[7] [7] [] [7] [7] [] [7, 7] [7, 7] []
+7 7 7 0 -1 1 true false
+[7]
+[7]
+[77, 7]
+true [7]
+3 [7, 1, 2]
+2 [7, 1]
+[] 0
+[-4, -3, 1] [-3, 1, -4] [1, -3] [-4, 1, -3] [-4, 1] [] [-4, 1, -3, -4, 1, -3] [-4, 1, -3, -4, 1, -3] []
+-4 1 -6 1 -1 1 true false
+[-4, -3, 1]
+[1, -3, -4]
+[1, -3, -4, 77]
+true [1, -4, 77]
+3 [1, -4, 77, 1, 2]
+-4 [1, 77, 1, 2]
+[] 0
+[-9, -9, -2, 4, 6, 6, 7, 9] [9, -2, 4, -9, -9, 7, 6, 6] [6, 7, -9] [4, -2, 9] [6, 6] [] [6, 6, 7, -9, -9, 4, -2, 9, 6, 6, 7, -9, -9, 4, -2, 9] [6, 6, 7, -9, -9, 4, -2, 9, 6, 6, 7, -9, -9, 4, -2, 9] []
+-9 9 12 3 -1 2 true false
+[-9, -9, -2, 4, 6, 6, 7, 9]
+[9, 7, 6, 6, 4, -2, -9, -9]
+[77, 9, 7, 6, 6, 4, -2, -9, -9]
+false [77, 9, 7, 6, 6, 4, -2, -9, -9]
+3 [77, 9, 7, 6, 6, 4, -2, -9, -9, 1, 2]
+-9 [77, 9, 7, 6, 6, 4, -2, -9, 1, 2]
+[] 0
+[9] [9] [] [9] [9] [] [9, 9] [9, 9] []
+9 9 9 0 -1 1 true false
+[9]
+[9]
+[77, 9]
+true [9]
+3 [9, 1, 2]
+9 [1, 2]
+[] 0
+[-4] [-4] [] [-4] [-4] [] [-4, -4] [-4, -4] []
+-4 -4 -4 0 -1 1 true false
+[-4]
+[-4]
+[-4, 77]
+true [77]
+3 [77, 1, 2]
+77 [1, 2]
+[] 0
+[] [] [] [] [] [] [] [] []
+0 -1 0 false
+[]
+[]
+[77]
+true []
+3 [1, 2]
+1 [2]
+[] 0
+[] [] [] [] [] [] [] [] []
+0 -1 0 false
+[]
+[]
+[77]
+false [77]
+3 [77, 1, 2]
+1 [77, 2]
+[] 0
+[-8, -7, -6, -6, -3, -3, -2, 3] [-8, -6, -3, -3, -2, -6, 3, -7] [3, -6, -2] [-3, -6, -8] [-7, 3] [] [-7, 3, -6, -2, -3, -3, -6, -8, -7, 3, -6, -2, -3, -3, -6, -8] [-7, 3, -6, -2, -3, -3, -6, -8, -7, 3, -6, -2, -3, -3, -6, -8] []
+-8 3 -32 0 -1 1 true false
+[-8, -7, -6, -6, -3, -3, -2, 3]
+[3, -2, -3, -3, -6, -6, -7, -8]
+[3, -2, -3, -3, -6, -6, -7, -8, 77]
+true [3, -2, -3, -3, -6, -7, -8, 77]
+3 [3, -2, -3, -3, -6, -7, -8, 77, 1, 2]
+-7 [3, -2, -3, -3, -6, -8, 77, 1, 2]
+[] 0
+[-5] [-5] [] [-5] [-5] [] [-5, -5] [-5, -5] []
+-5 -5 -5 0 -1 1 true false
+[-5]
+[-5]
+[77, -5]
+true [77]
+3 [77, 1, 2]
+2 [77, 1]
+[] 0
+[-9, -8, -1, -1, 0, 2] [-8, 0, -1, 2, -9, -1] [-9, 2, -1] [-1, 0, -8] [-1, -9] [] [-1, -9, 2, -1, 0, -8, -1, -9, 2, -1, 0, -8] [-1, -9, 2, -1, 0, -8, -1, -9, 2, -1, 0, -8] []
+-9 2 -17 5 -1 1 true false
+[-9, -8, -1, -1, 0, 2]
+[2, 0, -1, -1, -8, -9]
+[2, 0, -1, -1, 77, -8, -9]
+false [2, 0, -1, -1, 77, -8, -9]
+3 [2, 0, -1, -1, 77, -8, -9, 1, 2]
+2 [0, -1, -1, 77, -8, -9, 1, 2]
+[] 0
+[-9, -9, -8, -6, 2, 4, 4, 6, 7] [-8, 6, 2, -6, 7, 4, -9, 4, -9] [4, -9, 4] [2, 6, -8] [-9, 4] [] [-9, 4, -9, 4, 7, -6, 2, 6, -8, -9, 4, -9, 4, 7, -6, 2, 6, -8] [-9, 4, -9, 4, 7, -6, 2, 6, -8, -9, 4, -9, 4, 7, -6, 2, 6, -8] []
+-9 7 -9 8 -1 2 true false
+[-9, -9, -8, -6, 2, 4, 4, 6, 7]
+[7, 6, 4, 4, 2, -6, -8, -9, -9]
+[7, 6, 4, 4, 2, -6, -8, -9, -9, 77]
+true [7, 4, 4, 2, -6, -8, -9, -9, 77]
+3 [7, 4, 4, 2, -6, -8, -9, -9, 77, 1, 2]
+-9 [7, 4, 4, 2, -6, -8, -9, 77, 1, 2]
+[] 0
+[-9, -4, 4, 7] [7, -9, 4, -4] [4, -9, 7] [4, -9, 7] [-4, 4] [] [-4, 4, -9, 7, -4, 4, -9, 7] [-4, 4, -9, 7, -4, 4, -9, 7] []
+-9 7 -2 1 -1 1 true false
+[-9, -4, 4, 7]
+[7, 4, -4, -9]
+[7, 4, -4, -9, 77]
+true [4, -4, -9, 77]
+3 [4, -4, -9, 77, 1, 2]
+4 [-4, -9, 77, 1, 2]
+[] 0
+[-6, -4, 6, 6, 6] [6, -4, 6, -6, 6] [-6, 6, -4] [6, -4, 6] [6, -6] [] [6, -6, 6, -4, 6, 6, -6, 6, -4, 6] [6, -6, 6, -4, 6, 6, -6, 6, -4, 6] []
+-6 6 8 0 -1 3 true false
+[-6, -4, 6, 6, 6]
+[6, 6, 6, -4, -6]
+[6, 6, 6, -4, 77, -6]
+true [6, 6, -4, 77, -6]
+3 [6, 6, -4, 77, -6, 1, 2]
+-4 [6, 6, 77, -6, 1, 2]
+[] 0
+[-3, 0] [-3, 0] [-3] [0, -3] [0, -3] [] [0, -3, 0, -3] [0, -3, 0, -3] []
+-3 0 -3 0 -1 1 true false
+[-3, 0]
+[0, -3]
+[77, 0, -3]
+true [0, -3]
+3 [0, -3, 1, 2]
+-3 [0, 1, 2]
+[] 0
+[-6, -6, 1, 2, 3, 3, 8] [3, 3, -6, 2, 1, -6, 8] [-6, 1, 2] [-6, 3, 3] [8, -6] [] [8, -6, 1, 2, -6, 3, 3, 8, -6, 1, 2, -6, 3, 3] [8, -6, 1, 2, -6, 3, 3, 8, -6, 1, 2, -6, 3, 3] []
+-6 8 5 5 -1 1 true false
+[-6, -6, 1, 2, 3, 3, 8]
+[8, 3, 3, 2, 1, -6, -6]
+[8, 77, 3, 3, 2, 1, -6, -6]
+true [77, 3, 3, 2, 1, -6, -6]
+3 [77, 3, 3, 2, 1, -6, -6, 1, 2]
+3 [77, 3, 2, 1, -6, -6, 1, 2]
+[] 0
+[-1, 0, 4] [4, -1, 0] [-1, 4] [0, -1, 4] [0, -1] [] [0, -1, 4, 0, -1, 4] [0, -1, 4, 0, -1, 4] []
+-1 4 3 2 -1 1 true false
+[-1, 0, 4]
+[4, 0, -1]
+[77, 4, 0, -1]
+true [77, 4, 0]
+3 [77, 4, 0, 1, 2]
+1 [77, 4, 0, 2]
+[] 0
+[-8, -5, 1, 2, 7, 8, 9] [7, 1, 9, 2, -8, 8, -5] [8, -8, 2] [9, 1, 7] [-5, 8] [] [-5, 8, -8, 2, 9, 1, 7, -5, 8, -8, 2, 9, 1, 7] [-5, 8, -8, 2, 9, 1, 7, -5, 8, -8, 2, 9, 1, 7] []
+-8 9 14 1 -1 1 true false
+[-8, -5, 1, 2, 7, 8, 9]
+[9, 8, 7, 2, 1, -5, -8]
+[9, 8, 77, 7, 2, 1, -5, -8]
+false [9, 8, 77, 7, 2, 1, -5, -8]
+3 [9, 8, 77, 7, 2, 1, -5, -8, 1, 2]
+9 [8, 77, 7, 2, 1, -5, -8, 1, 2]
+[] 0
+[5, 5] [5, 5] [5] [5, 5] [5, 5] [] [5, 5, 5, 5] [5, 5, 5, 5] []
+5 5 10 0 -1 2 true false
+[5, 5]
+[5, 5]
+[77, 5, 5]
+true [77, 5]
+3 [77, 5, 1, 2]
+2 [77, 5, 1]
+[] 0
+[-3, -1, 7] [-1, -3, 7] [-3, -1] [7, -3, -1] [7, -3] [] [7, -3, -1, 7, -3, -1] [7, -3, -1, 7, -3, -1] []
+-3 7 3 1 -1 1 true false
+[-3, -1, 7]
+[7, -1, -3]
+[7, -1, -3, 77]
+true [7, -3, 77]
+3 [7, -3, 77, 1, 2]
+77 [7, -3, 1, 2]
+[] 0
+[1, 2, 7] [2, 7, 1] [7, 2] [1, 7, 2] [1, 7] [] [1, 7, 2, 1, 7, 2] [1, 7, 2, 1, 7, 2] []
+1 7 10 0 -1 1 true false
+[1, 2, 7]
+[7, 2, 1]
+[7, 77, 2, 1]
+true [7, 2, 1]
+3 [7, 2, 1, 1, 2]
+2 [7, 2, 1, 1]
+[] 0
+[-4] [-4] [] [-4] [-4] [] [-4, -4] [-4, -4] []
+-4 -4 -4 0 -1 1 true false
+[-4]
+[-4]
+[77, -4]
+true [-4]
+3 [-4, 1, 2]
+1 [-4, 2]
+[] 0
+[-3, -1, 0, 4] [-3, -1, 4, 0] [4, -1, -3] [4, -1, -3] [0, 4] [] [0, 4, -1, -3, 0, 4, -1, -3] [0, 4, -1, -3, 0, 4, -1, -3] []
+-3 4 0 0 -1 1 true false
+[-3, -1, 0, 4]
+[4, 0, -1, -3]
+[77, 4, 0, -1, -3]
+true [77, 0, -1, -3]
+3 [77, 0, -1, -3, 1, 2]
+77 [0, -1, -3, 1, 2]
+[] 0
+[-9, -8, -2, 0, 3, 4, 7] [0, 7, -2, 4, 3, -9, -8] [-9, 3, 4] [-2, 7, 0] [-8, -9] [] [-8, -9, 3, 4, -2, 7, 0, -8, -9, 3, 4, -2, 7, 0] [-8, -9, 3, 4, -2, 7, 0, -8, -9, 3, 4, -2, 7, 0] []
+-9 7 -5 3 -1 1 true false
+[-9, -8, -2, 0, 3, 4, 7]
+[7, 4, 3, 0, -2, -8, -9]
+[77, 7, 4, 3, 0, -2, -8, -9]
+true [77, 7, 4, 3, -2, -8, -9]
+3 [77, 7, 4, 3, -2, -8, -9, 1, 2]
+3 [77, 7, 4, -2, -8, -9, 1, 2]
+[] 0
+[] [] [] [] [] [] [] [] []
+0 -1 0 false
+[]
+[]
+[77]
+true []
+3 [1, 2]
+2 [1]
+[] 0
+[-6, -4, -2, -2, 4, 4, 5, 9, 9] [4, 5, -6, -4, -2, 9, -2, 4, 9] [4, -2, 9] [-6, 5, 4] [9, 4] [] [9, 4, -2, 9, -2, -4, -6, 5, 4, 9, 4, -2, 9, -2, -4, -6, 5, 4] [9, 4, -2, 9, -2, -4, -6, 5, 4, 9, 4, -2, 9, -2, -4, -6, 5, 4] []
+-6 9 17 5 -1 2 true false
+[-6, -4, -2, -2, 4, 4, 5, 9, 9]
+[9, 9, 5, 4, 4, -2, -2, -4, -6]
+[9, 9, 5, 4, 4, -2, -2, -4, 77, -6]
+true [9, 5, 4, 4, -2, -2, -4, 77, -6]
+3 [9, 5, 4, 4, -2, -2, -4, 77, -6, 1, 2]
+4 [9, 5, 4, -2, -2, -4, 77, -6, 1, 2]
+[] 0
+[-4, -1, 3] [-1, -4, 3] [-4, -1] [3, -4, -1] [3, -4] [] [3, -4, -1, 3, -4, -1] [3, -4, -1, 3, -4, -1] []
+-4 3 -2 1 -1 1 true false
+[-4, -1, 3]
+[3, -1, -4]
+[3, -1, 77, -4]
+true [-1, 77, -4]
+3 [-1, 77, -4, 1, 2]
+2 [-1, 77, -4, 1]
+[] 0
+['', '"', '9', 'Bx', '_Bb', 'z9'] ['Bx', '9', 'z9', '_Bb', '', '"'] ['"', '', '_Bb', 'z9', '9', 'Bx', '"', '', '_Bb', 'z9', '9', 'Bx'] 1 1
+ z9
+['', '"', '9', 'Bx', '_Bb', 'z9'] true ['"', '9']
+['', '', '\n,', 'Z"', 'ZB-', 'baA', 'x9 '] ['baA', '\n,', '', 'ZB-', 'x9 ', 'Z"', ''] ['', 'Z"', 'x9 ', 'ZB-', '', '\n,', 'baA', '', 'Z"', 'x9 ', 'ZB-', '', '\n,', 'baA'] 1 6
+ x9 
+['', '', '\n,', 'Z"', 'ZB-', 'baA', 'x9 '] true ['', '\n,']
+['', ',', ',Z', '9 1', 'B\t'] ['', '9 1', ',', ',Z', 'B\t'] ['B\t', ',Z', ',', '9 1', '', 'B\t', ',Z', ',', '9 1', ''] 0 1
+ B	
+['', ',', ',Z', '9 1', 'B\t'] true [',', ',Z']
+['\n. ', "'", '-\t\n', '.x', '1', 'a\n-', 'z1'] ["'", 'a\n-', '\n. ', '-\t\n', 'z1', '.x', '1'] ['1', '.x', 'z1', '-\t\n', '\n. ', 'a\n-', "'", '1', '.x', 'z1', '-\t\n', '\n. ', 'a\n-', "'"] 1 -1
+
+.  z1
+['\n. ', "'", '-\t\n', '.x', '1', 'a\n-', 'z1'] true ["'", '-\t\n']
+['', '\nB', ',b', '1Z', 'A', 'A-1', 'aa'] ['\nB', 'A', 'aa', '1Z', '', ',b', 'A-1'] ['A-1', ',b', '', '1Z', 'aa', 'A', '\nB', 'A-1', ',b', '', '1Z', 'aa', 'A', '\nB'] 1 3
+ aa
+['', '\nB', ',b', '1Z', 'A', 'A-1', 'aa'] true ['\nB', ',b']
+['-19', 'z A'] ['z A', '-19'] ['-19', 'z A', '-19', 'z A'] 0 -1
+-19 z A
+['-19', 'z A'] true ['z A']
+['', 'BzB', 'Z', '_'] ['BzB', '', 'Z', '_'] ['_', 'Z', '', 'BzB', '_', 'Z', '', 'BzB'] 1 3
+ _
+['', 'BzB', 'Z', '_'] true ['BzB', 'Z']
+['1_\t', '_', 'zb_'] ['1_\t', 'zb_', '_'] ['_', 'zb_', '1_\t', '_', 'zb_', '1_\t'] 0 1
+1_	 zb_
+['1_\t', '_', 'zb_'] true ['_', 'zb_']
+['', '', '', '', '"', '-', '..', "_'x"] ['', '', '-', '', '..', "_'x", '"', ''] ['', '"', "_'x", '..', '', '-', '', '', '', '"', "_'x", '..', '', '-', '', ''] 4 5
+ _'x
+['', '', '', '', '"', '-', '..', "_'x"] true ['', '']
+['_1b'] ['_1b'] ['_1b', '_1b'] 1 -1
+_1b _1b
+['_1b'] true []
+['B-', '_Z'] ['_Z', 'B-'] ['B-', '_Z', 'B-', '_Z'] 0 0
+B- _Z
+['B-', '_Z'] true ['_Z']
+['', '".\n', "'-", ',"Z'] [',"Z', "'-", '', '".\n'] ['".\n', '', "'-", ',"Z', '".\n', '', "'-", ',"Z'] 1 -1
+ ,"Z
+['', '".\n', "'-", ',"Z'] true ['".\n', "'-"]

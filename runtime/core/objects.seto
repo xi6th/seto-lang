@@ -62,17 +62,18 @@ def rt_list_from_rev(n: i64, tag: i64, rev: ptr) -> ptr:
         i -= 1
     return l
 
-# Appends v, which moves into the list.
-@export("rt_list_append")
+# Make room for one more item (the list is full). Called by rt_list_append (runtime/fast.s).
+@export("rt_list_grow")
+def rt_list_grow(l: ptr):
+    cap = load64(l + 24) * 2
+    store64(l + 24, cap)
+    store64(l + 40, rt_realloc(load64(l + 40), cap * 8))
+
+# Appends v, which moves into the list. Hand-written in runtime/fast.s (the common case is five
+# instructions); it calls rt_list_grow when the list is full.
+@extern("rt_list_append")
 def rt_list_append(l: ptr, v: i64):
-    n = load64(l + 16)
-    cap = load64(l + 24)
-    if n == cap:
-        cap = cap * 2
-        store64(l + 24, cap)
-        store64(l + 40, rt_realloc(load64(l + 40), cap * 8))
-    store64(load64(l + 40) + n * 8, v)
-    store64(l + 16, n + 1)
+    pass
 
 # Python indexing: a negative index counts from the end. Returns the real index or stops the program.
 def norm_index(i: i64, n: i64, line: i64, msg: ptr) -> i64:
@@ -144,18 +145,11 @@ def rt_list_eq(a: ptr, b: ptr) -> i64:
         i += 1
     return 1
 
-@export("rt_list_len")
-def rt_list_len(l: ptr) -> i64:
-    return load64(l + 16)
-
-# A borrowed item: the list still owns it.
-@export("rt_list_get")
-def rt_list_get(l: ptr, i: i64, line: i64) -> i64:
-    n = load64(l + 16)
-    if i < 0:
-        i += n
-    if i < 0 or i >= n:
-        rt_fatal_at(line, lit("list index out of range") + 24)
+# A borrowed item: the list still owns it. rt_list_get (runtime/fast.s) answers 0 <= i < len itself and
+# comes here for the rest: a negative index counts from the end, anything else stops the program.
+@export("rt_list_get_slow")
+def rt_list_get_slow(l: ptr, i: i64, line: i64) -> i64:
+    i = norm_index(i, load64(l + 16), line, lit("list index out of range") + 24)
     return load64(load64(l + 40) + i * 8)
 
 # The address of an item, for passing it as a mut[int] / mut[f64] / mut[bool] parameter.
@@ -168,10 +162,8 @@ def rt_list_addr(l: ptr, i: i64, line: i64) -> ptr:
 @export("rt_list_set")
 def rt_list_set(l: ptr, i: i64, v: i64, line: i64):
     n = load64(l + 16)
-    if i < 0:
-        i += n
-    if i < 0 or i >= n:
-        rt_fatal_at(line, lit("list assignment index out of range") + 24)
+    if u64(i) >= n:
+        i = norm_index(i, n, line, lit("list assignment index out of range") + 24)
     slot = load64(l + 40) + i * 8
     if load64(l + 32) >= 4:
         rt_drop(load64(slot))
@@ -267,10 +259,6 @@ def rt_str_clone(s: ptr) -> ptr:
     if i64(load64(s)) < 0:
         return s              # an immortal literal: sharing it is safe
     return mkstr(s + 24, load64(s + 16))
-
-@export("rt_str_len")
-def rt_str_len(s: ptr) -> i64:
-    return load64(s + 16)
 
 @export("rt_str_eq")
 def rt_str_eq(a: ptr, b: ptr) -> i64:
@@ -519,13 +507,47 @@ def rt_tuple_eq(a: ptr, b: ptr) -> i64:
 
 # ---- drop ---------------------------------------------------------------------------------------------
 
-# Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
-@export("rt_drop")
-def rt_drop(p: ptr):
-    if p == 0:
-        return
-    if i64(load64(p)) < 0:
-        return
+# Dropping a value drops what it owns, recursively. A structure can be as deep as a program likes (a
+# list of a million nodes, each owning the next), and our compiled frames are bigger than C++'s, so the
+# recursion is bounded: below DROP_DEPTH levels a child is dropped by a call, beyond that it is parked on
+# a worklist (a heap array, made on first use) that rt_drop empties once the recursion has unwound. So
+# the stack use is constant and the order of the __del__ calls is the usual depth-first one up to
+# DROP_DEPTH levels.
+#
+# A worklist is {words: +0, count: +8, capacity: +16}.
+DROP_DEPTH: u64 = 512
+
+# Park an object that still has to be dropped; returns the worklist (made if there was none).
+def drop_park(wl: ptr, c: ptr) -> ptr:
+    if wl == 0:
+        wl = rt_alloc(24)
+        store64(wl, rt_alloc(64 * 8))
+        store64(wl + 8, 0)
+        store64(wl + 16, 64)
+    n = load64(wl + 8)
+    if n == load64(wl + 16):
+        store64(wl + 16, n * 2)
+        store64(wl, rt_realloc(load64(wl), n * 16))
+    store64(load64(wl) + n * 8, c)
+    store64(wl + 8, n + 1)
+    return wl
+
+# Drop one owned child found at the given depth: skip null and immortal values, recurse or park.
+def drop_child(c: ptr, depth: i64, wl: ptr) -> ptr:
+    if c == 0:
+        return wl
+    if i64(load64(c)) < 0:
+        return wl
+    if load64(c + 8) == 1:                     # a string owns nothing: free it right here
+        live_dec()
+        rt_free(c)
+        return wl
+    if depth >= DROP_DEPTH:
+        return drop_park(wl, c)
+    return drop_node(c, depth, wl)
+
+# Free the object p (not null, not immortal) and everything under it; returns the worklist.
+def drop_node(p: ptr, depth: i64, wl: ptr) -> ptr:
     kind = load64(p + 8)
     if kind == 2:
         data = load64(p + 40)
@@ -533,7 +555,7 @@ def rt_drop(p: ptr):
             n = load64(p + 16)
             i = 0
             while i < n:
-                rt_drop(load64(data + i * 8))
+                wl = drop_child(load64(data + i * 8), depth + 1, wl)
                 i += 1
         rt_free(data)
     elif kind == 3 or kind == 4:
@@ -547,19 +569,44 @@ def rt_drop(p: ptr):
         i = 0
         while i < nf:
             if load64(tags + i * 8) >= 4:
-                rt_drop(load64(p + 32 + i * 8))
+                wl = drop_child(load64(p + 32 + i * 8), depth + 1, wl)
             i += 1
     elif kind == 20:
         n = load64(p + 16)
         i = 0
         while i < n:
             if load64(p + 24 + (n + i) * 8) >= 4:
-                rt_drop(load64(p + 24 + i * 8))      # a moved-out element is null
+                wl = drop_child(load64(p + 24 + i * 8), depth + 1, wl)      # a moved-out element is null
             i += 1
     elif kind == 40:
-        dict_release(p)
+        wl = dict_release(p, depth, wl)
     live_dec()
     rt_free(p)
+    return wl
+
+# Empty the worklist (each entry may park more), then free it.
+def drop_drain(wl: ptr):
+    while load64(wl + 8) > 0:
+        n = load64(wl + 8) - 1
+        store64(wl + 8, n)
+        wl = drop_node(load64(load64(wl) + n * 8), 0, wl)
+    rt_free(load64(wl))
+    rt_free(wl)
+
+# Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
+@export("rt_drop")
+def rt_drop(p: ptr):
+    if p == 0:
+        return
+    if i64(load64(p)) < 0:
+        return
+    if load64(p + 8) == 1:                     # a string: the common case, nothing below it
+        live_dec()
+        rt_free(p)
+        return
+    wl = drop_node(p, 0, 0)
+    if wl != 0:
+        drop_drain(wl)
 
 # ---- text (repr) --------------------------------------------------------------------------------------
 

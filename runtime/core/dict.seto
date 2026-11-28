@@ -189,8 +189,9 @@ def rt_dict_eq(a: ptr, b: ptr) -> i64:
         i += 1
     return 1
 
-# Drop every entry (heap keys and values included) and forget the table.
-def dict_clear_all(d: ptr):
+# Drop every entry (heap keys and values included) and forget the table. The entries are dropped one level
+# deeper than the dict itself (see "drop" in objects.seto); returns the worklist.
+def dict_clear_all(d: ptr, depth: i64, wl: ptr) -> ptr:
     m = load64(d + 40)
     ktag = load64(d + 24)
     vtag = load64(d + 32)
@@ -199,9 +200,9 @@ def dict_clear_all(d: ptr):
     while i < n:
         if load8(load64(m + 16) + i) != 0:
             if ktag >= 4:
-                rt_drop(load64(load64(m) + i * 8))
+                wl = drop_child(load64(load64(m) + i * 8), depth + 1, wl)
             if vtag >= 4:
-                rt_drop(load64(load64(m + 8) + i * 8))
+                wl = drop_child(load64(load64(m + 8) + i * 8), depth + 1, wl)
         i += 1
     store64(m + 32, 0)
     store64(m + 56, 0)
@@ -209,15 +210,17 @@ def dict_clear_all(d: ptr):
     rt_free(load64(m + 24))
     store64(m + 24, 0)
     store64(d + 16, 0)
+    return wl
 
 # rt_drop of a dict: its entries, then the arrays and the implementation block.
-def dict_release(d: ptr):
-    dict_clear_all(d)
+def dict_release(d: ptr, depth: i64, wl: ptr) -> ptr:
+    wl = dict_clear_all(d, depth, wl)
     m = load64(d + 40)
     rt_free(load64(m))
     rt_free(load64(m + 8))
     rt_free(load64(m + 16))
     rt_free(m)
+    return wl
 
 # A literal {k: v, ...}: 2n owned words laid out in REVERSE on the stack (see rt_list_from_rev).
 @export("rt_dict_from_rev")
@@ -239,10 +242,6 @@ def rt_dict_from_rev(n: i64, ktag: i64, vtag: i64, rev: ptr) -> ptr:
             dict_insert_new(d, key, val)
         j += 1
     return d
-
-@export("rt_dict_len")
-def rt_dict_len(d: ptr) -> i64:
-    return load64(d + 16)
 
 @export("rt_dict_has")
 def rt_dict_has(d: ptr, key: i64) -> i64:
@@ -323,7 +322,9 @@ def rt_dict_values(d: ptr) -> ptr:
 
 @export("rt_dict_clear")
 def rt_dict_clear(d: ptr):
-    dict_clear_all(d)
+    wl = dict_clear_all(d, 0, 0)
+    if wl != 0:
+        drop_drain(wl)
 
 @export("rt_write_dict")
 def rt_write_dict(d: ptr):
