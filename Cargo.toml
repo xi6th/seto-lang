@@ -5,3 +5,11 @@ edition = "2021"
 description = "Compiler for Seto Script, a native-compiled language for security scripting"
 
 [dependencies]
+
+[[bin]]
+name = "setoc"
+path = "src/main.rs"
+
+[[bin]]
+name = "seto"
+path = "src/bin/seto/main.rs"

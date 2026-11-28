@@ -21,6 +21,8 @@ jobs:
         run: |
           cargo test
           python3 tests/fuzz_opt.py 0 40
+      - name: Package manager
+        run: tests/pkg/run.sh
       - name: Documentation examples
         run: tests/check_docs.sh
       - name: AddressSanitizer and UBSan

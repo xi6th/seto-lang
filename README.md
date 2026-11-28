@@ -81,6 +81,21 @@ cargo build --release
   (`--package NAME=DIR`, `import NAME.sub` reads `DIR/src/sub.seto`), then in `SETO_PATH`; dotted
   imports (`import a.b`) name nested directories. `assert` and `assert_eq` are built in.
 
+## Packages
+
+`seto` is the package manager and build tool: `seto new`, `seto add`, `seto build`, `seto run`, `seto test`,
+`seto publish`. Packages have a `seto.toml` manifest and a `seto.lock` lock file; dependencies come from a
+registry (a directory, a git repository or a static HTTP server), from git, or from a path, with semantic
+version requirements, backtracking resolution and verified checksums.
+
+```sh
+cargo build --release          # builds setoc and seto; seto finds setoc next to itself
+seto new hello && cd hello && seto run
+seto add mathx                 # a dependency from the registry in $SETO_REGISTRY
+```
+
+See [docs/PACKAGES.md](docs/PACKAGES.md) for the manifest, registry layout, lock file and every command.
+
 ## Layout
 
 ```
@@ -89,6 +104,7 @@ src/modules.rs                  imports: loads, renames and merges modules befor
 src/codegen.rs                  type checking, ownership checking, x86-64 code generation
 src/codegen/                    numbers, classes/enums/match, generics, protocols, closures, tuples,
                                 f-strings, concurrency, standard library, dict
+src/bin/seto/                   the seto package manager (toml, semver, resolver, lock file, registry, commands)
 src/optimize.rs                 peephole optimizer over the generated assembly (--no-opt disables it)
 runtime/rt.cpp, sys.s           the runtime linked into every program (plus conc, fmt, stdlib, dict)
 runtime/*.seto                  the preludes: Option, Result, Task, Channel, ... written in Seto
@@ -102,6 +118,8 @@ bench/                          benchmarks against C and Python (bench/RESULTS.m
 tests/run.sh          # compiles and runs every program in tests/, checking output and leaks
 tests/asan.sh         # the same programs under AddressSanitizer and UBSan
 tests/check_docs.sh   # the examples in the documentation
+tests/pkg/run.sh      # the package manager (fake setoc for most checks, the real one when it supports packages)
+cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
 ```
 
 `tests/gen_numeric.py` and `tests/gen_match.py` generate large test programs whose expected output
