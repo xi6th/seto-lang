@@ -21,10 +21,12 @@ for f in tests/ok/*.seto; do
         echo "FAIL  $f"; head -5 "$tmp/err"; fail=1
     fi
 done
+root=$PWD
 export SETO_PATH="$PWD/tests/modules/_lib"
 for d in tests/modules/*/; do
     [ -f "$d/expected.out" ] || continue
-    if ./target/debug/setoc "$d/main.seto" --emit-asm -o "$tmp/t.s" 2>"$tmp/err" \
+    if { if [ -f "$d/flags" ]; then (cd "$d" && "$root/target/debug/setoc" main.seto $(cat flags) --emit-asm -o "$tmp/t.s"); \
+         else ./target/debug/setoc "$d/main.seto" --emit-asm -o "$tmp/t.s"; fi; } 2>"$tmp/err" \
         && as "$tmp/t.s" -o "$tmp/t.o" \
         && g++ -fsanitize=address,undefined "$tmp/t.o" "$tmp/sys.o" "$tmp/rt.o" "$tmp/conc.o" "$tmp/fmt.o" -pthread -o "$tmp/t" \
         && SETO_DEBUG_LEAKS=1 "$tmp/t" >/dev/null 2>"$tmp/err" && [ ! -s "$tmp/err" ]; then

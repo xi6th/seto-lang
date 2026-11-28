@@ -77,7 +77,9 @@ cargo build --release
 - **Standard library**: string methods, `dict[K, V]`, list methods, math, `parse_int`/`parse_float`,
   file and console I/O, `args()`, `exit()`; errors are `Option`/`Result`, not exceptions.
 - **Modules**: `import m`, `from m import x as y`, `if __name__ == "__main__":`; private `_names`; import
-  cycles are errors. Files are found next to the importer, then in `SETO_PATH`.
+  cycles are errors. Files are found next to the importer, in declared packages
+  (`--package NAME=DIR`, `import NAME.sub` reads `DIR/src/sub.seto`), then in `SETO_PATH`; dotted
+  imports (`import a.b`) name nested directories. `assert` and `assert_eq` are built in.
 
 ## Layout
 

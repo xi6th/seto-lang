@@ -1,0 +1,5 @@
+import foo.utils
+
+def run() -> str:
+    b = foo.utils.Box(1)
+    return foo.utils.helper() + b.show()

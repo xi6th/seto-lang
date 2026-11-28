@@ -1,0 +1,4 @@
+foo-helper foo.Box1
+bar-helper bar.Box2
+Box(n=10)
+Box(n=20)

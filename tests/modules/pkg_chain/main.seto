@@ -1,0 +1,5 @@
+import outer
+import inner
+
+print(outer.total())
+print(inner.base())

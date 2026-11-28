@@ -1,0 +1,6 @@
+import calc
+
+assert(calc.add(1, 2) == 3)
+assert_eq(calc.add(2, 2), 4)
+assert_eq("a" + "b", "ab")
+print("assertions passed")

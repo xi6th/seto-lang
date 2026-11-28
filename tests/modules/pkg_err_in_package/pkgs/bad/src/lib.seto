@@ -1,0 +1,2 @@
+def broken() -> i64:
+    return "text"

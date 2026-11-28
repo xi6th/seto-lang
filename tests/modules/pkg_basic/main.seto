@@ -1,0 +1,26 @@
+import geo
+import geo.shapes
+import geo.util
+import geo.util.maths as m
+from geo import area_of_square
+from geo.shapes import Circle as Disc
+
+def area(c: ref[geo.shapes.Circle]) -> i64:
+    return c.area()
+
+c = geo.shapes.Circle(2)
+print(area(c))
+d = Disc(1)
+print(d.area())
+print(area_of_square(5))
+print(geo.describe())
+print(geo.PI2)
+print(m.quad(3))
+print(geo.util.twice(4))
+
+s = geo.shapes.make(7)
+match s:
+    case geo.shapes.Shape.Square(n):
+        print("square " + str(n))
+    case geo.shapes.Shape.Dot:
+        print("dot")

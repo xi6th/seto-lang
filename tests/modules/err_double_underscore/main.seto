@@ -1,0 +1,4 @@
+def my__func() -> i64:
+    return 1
+
+x: str = my__func()

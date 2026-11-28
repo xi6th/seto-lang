@@ -1,0 +1,1 @@
+--package outer=pkgs/outer --package inner=pkgs/inner

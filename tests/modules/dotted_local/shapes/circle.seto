@@ -1,0 +1,6 @@
+def area(r: i64) -> i64:
+    return 3 * r * r
+
+class Circle:
+    def __init__(self, r: i64):
+        self.r = r

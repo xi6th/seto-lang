@@ -1,0 +1,8 @@
+class Box:
+    def __init__(self, n: i64):
+        self.n = n
+    def show(self) -> str:
+        return "foo.Box" + str(self.n)
+
+def helper() -> str:
+    return "foo-helper "

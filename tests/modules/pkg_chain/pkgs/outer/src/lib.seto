@@ -1,0 +1,8 @@
+import inner
+from inner import base as b
+
+def total() -> i64:
+    c = inner.Counter()
+    c.bump()
+    c.bump()
+    return b() + c.n

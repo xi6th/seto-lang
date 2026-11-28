@@ -1,0 +1,3 @@
+import pa
+
+print(pa.f())

@@ -1,0 +1,12 @@
+class Circle:
+    def __init__(self, r: i64):
+        self.r = r
+    def area(self) -> i64:
+        return 3 * self.r * self.r
+
+class Shape(Enum):
+    Square: i64
+    Dot: None
+
+def make(side: i64) -> Shape:
+    return Shape.Square(side)

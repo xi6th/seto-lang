@@ -1,0 +1,13 @@
+import shapes
+import shapes.circle
+import shapes.sub.square as sq
+from shapes.circle import Circle
+
+def radius(c: ref[shapes.circle.Circle]) -> i64:
+    return c.r
+
+print(shapes.name())
+print(shapes.circle.area(2))
+print(sq.area(5))
+print(radius(Circle(9)))
+print(radius(shapes.circle.Circle(4)))

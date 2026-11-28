@@ -4,7 +4,7 @@ mod modules;
 mod optimize;
 mod parser;
 
-use modules::{Fail, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
+use modules::{Fail, Package, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
 use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
@@ -30,10 +30,14 @@ options:
   --emit-asm       write the generated assembly (<file>.s) instead of an executable
   --release, -O    wrap on integer overflow instead of stopping with an error
   --no-opt, -O0    skip the assembly optimizer (also SETOC_OPT=0)
+  --package NAME=DIR
+                   declare a package (repeatable): `import NAME` reads DIR/src/lib.seto and
+                   `import NAME.a.b` reads DIR/src/a/b.seto
+  --version, -V    print the compiler version
   -h, --help       show this help
 
-Programs may `import` other .seto files from their own directory and from the directories in
-the SETO_PATH environment variable.";
+Programs may `import` other .seto files from their own directory, from declared packages and from
+the directories in the SETO_PATH environment variable. `import a.b` names the file a/b.seto.";
 
 fn usage() -> ! {
     eprintln!("{HELP}");
@@ -41,8 +45,8 @@ fn usage() -> ! {
 }
 
 /// Parse and merge the program (with the prelude and every imported module), then generate code.
-fn compile(path: &Path, src: String, checked: bool) -> Result<(String, Vec<SourceFile>), Fail> {
-    let mut loaded = modules::load(path, src, PRELUDE, "<prelude>")?;
+fn compile(path: &Path, src: String, checked: bool, packages: &[Package]) -> Result<(String, Vec<SourceFile>), Fail> {
+    let mut loaded = modules::load(path, src, PRELUDE, "<prelude>", packages)?;
     let files = std::mem::take(&mut loaded.files);
     let fail = |msg: String, files: Vec<SourceFile>| Fail { msg, files };
     // The prelude (Option, Result) is file id 1.
@@ -71,7 +75,14 @@ fn compile(path: &Path, src: String, checked: bool) -> Result<(String, Vec<Sourc
     };
     loaded.program.types.splice(0..0, prelude.types);
     loaded.program.funcs.splice(0..0, prelude.funcs);
-    loaded.program.funcs.splice(0..0, stdlib.funcs);
+    // A program's own `assert` / `assert_eq` replace the library's (they are conveniences, not intrinsics).
+    let mut stdlib_funcs = stdlib.funcs;
+    for name in ["assert", "assert_eq"] {
+        if loaded.program.funcs.iter().any(|f| f.name == name) {
+            stdlib_funcs.retain(|f| f.name != name);
+        }
+    }
+    loaded.program.funcs.splice(0..0, stdlib_funcs);
     match codegen::Gen::new(checked).compile(&loaded.program) {
         Ok(asm) => Ok((asm, files)),
         Err(msg) => Err(fail(msg, files)),
@@ -170,6 +181,24 @@ fn link(asm: &str, out: &Path) -> Result<(), String> {
     result
 }
 
+/// `NAME=DIR` of `--package`.
+fn parse_package(spec: &str) -> Package {
+    let Some((name, dir)) = spec.split_once('=') else {
+        eprintln!("setoc: --package expects NAME=DIR, got '{spec}'");
+        exit(2);
+    };
+    let ok = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !name.starts_with(|c: char| c.is_ascii_digit());
+    if !ok {
+        eprintln!("setoc: '{name}' is not a valid package name (letters, digits and _)");
+        exit(2);
+    }
+    if !Path::new(dir).join("src").is_dir() {
+        eprintln!("setoc: the package '{name}' has no src directory in {dir}");
+        exit(2);
+    }
+    Package { name: name.to_string(), dir: PathBuf::from(dir) }
+}
+
 fn main() {
     let mut argv: Vec<String> = std::env::args().skip(1).collect();
     let mut run_mode = false;
@@ -194,6 +223,7 @@ fn main() {
     let mut opt = std::env::var("SETOC_OPT").map_or(true, |v| v != "0"); // --no-opt / -O0 / SETOC_OPT=0 turn the peephole optimizer off
     let mut checked = true; // --release turns the integer overflow checks into wrapping arithmetic
     let mut prog_args: Vec<String> = Vec::new();
+    let mut packages: Vec<Package> = Vec::new();
 
     let mut args = argv.into_iter();
     while let Some(a) = args.next() {
@@ -202,6 +232,15 @@ fn main() {
                 println!("{HELP}");
                 return;
             }
+            "--version" | "-V" => {
+                println!("setoc {}", env!("CARGO_PKG_VERSION"));
+                return;
+            }
+            "--package" => {
+                let spec = args.next().unwrap_or_else(|| usage());
+                packages.push(parse_package(&spec));
+            }
+            _ if a.starts_with("--package=") => packages.push(parse_package(&a["--package=".len()..])),
             "-o" => output = Some(args.next().unwrap_or_else(|| usage())),
             "--emit-asm" => emit_asm = true,
             "--release" | "-O" => checked = false,
@@ -221,7 +260,7 @@ fn main() {
         exit(1);
     });
 
-    let (asm, _files) = compile(Path::new(&input), src, checked).unwrap_or_else(|f| {
+    let (asm, _files) = compile(Path::new(&input), src, checked, &packages).unwrap_or_else(|f| {
         report(&input, &f);
         exit(1);
     });

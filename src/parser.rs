@@ -515,7 +515,14 @@ impl Parser {
         match self.peek() {
             Tok::Ident(n) if n == "import" => matches!(self.peek_at(1), Tok::Ident(_)),
             Tok::Ident(n) if n == "from" => {
-                matches!(self.peek_at(1), Tok::Ident(_)) && matches!(self.peek_at(2), Tok::Ident(i) if i == "import")
+                if !matches!(self.peek_at(1), Tok::Ident(_)) {
+                    return false;
+                }
+                let mut k = 2;
+                while matches!(self.peek_at(k), Tok::Dot) && matches!(self.peek_at(k + 1), Tok::Ident(_)) {
+                    k += 2;
+                }
+                matches!(self.peek_at(k), Tok::Ident(i) if i == "import")
             }
             _ => false,
         }
@@ -530,6 +537,16 @@ impl Parser {
                 t => Err(format!("line {line}: expected {what}, found {t:?}")),
             }
         };
+        // a module path: `name` or `a.b.c`
+        let dotted = |p: &mut Self, what: &str| -> R<String> {
+            let mut s = ident(p, what)?;
+            while *p.peek() == Tok::Dot {
+                p.next();
+                s.push('.');
+                s.push_str(&ident(p, "a module name after '.'")?);
+            }
+            Ok(s)
+        };
         let alias = |p: &mut Self| -> R<Option<String>> {
             if matches!(p.peek(), Tok::As) {
                 p.next();
@@ -539,7 +556,7 @@ impl Parser {
         };
         if kw == "import" {
             loop {
-                let module = ident(self, "a module name")?;
+                let module = dotted(self, "a module name")?;
                 let a = alias(self)?;
                 out.push(Import { module, alias: a, names: Vec::new(), is_from: false, line });
                 if *self.peek() == Tok::Comma {
@@ -549,7 +566,7 @@ impl Parser {
                 }
             }
         } else {
-            let module = ident(self, "a module name")?;
+            let module = dotted(self, "a module name")?;
             self.next(); // import
             if *self.peek() == Tok::Star {
                 return Err(format!("line {line}: 'from {module} import *' is not supported; name what you import"));
@@ -596,9 +613,12 @@ impl Parser {
             )),
             Tok::Ident(n) if *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) => {
                 // `module.Type` (resolved when the modules are merged)
-                self.next();
-                let Tok::Ident(m) = self.next().tok else { unreachable!() };
-                let qualified = format!("{n}.{m}");
+                let mut qualified = n.clone();
+                while *self.peek() == Tok::Dot && matches!(self.peek_at(1), Tok::Ident(_)) {
+                    self.next();
+                    let Tok::Ident(m) = self.next().tok else { unreachable!() };
+                    qualified = format!("{qualified}.{m}");
+                }
                 if *self.peek() == Tok::LBracket {
                     self.next();
                     let mut args = vec![self.type_name()?];
@@ -1111,20 +1131,19 @@ impl Parser {
             }
             Tok::Ident(name) => {
                 if *self.peek() == Tok::Dot {
-                    self.next();
-                    let mut variant = match self.next().tok {
-                        Tok::Ident(v) => v,
-                        other => return Err(format!("line {line}: expected a variant name after '.', found {other:?}")),
-                    };
+                    // `Enum.Variant`, `module.Class(..)`, `pkg.mod.Enum.Variant`: the last segment is the variant
                     let mut name = name;
-                    if *self.peek() == Tok::Dot {
-                        // module.Enum.Variant
+                    let mut variant = String::new();
+                    while *self.peek() == Tok::Dot {
                         self.next();
-                        name = format!("{name}.{variant}");
-                        variant = match self.next().tok {
+                        let seg = match self.next().tok {
                             Tok::Ident(v) => v,
                             other => return Err(format!("line {line}: expected a variant name after '.', found {other:?}")),
                         };
+                        if !variant.is_empty() {
+                            name = format!("{name}.{variant}");
+                        }
+                        variant = seg;
                     }
                     let subs = if *self.peek() == Tok::LParen { self.sub_patterns()? } else { Vec::new() };
                     Ok(Pattern::Variant { ty: name, variant: Some(variant), subs })

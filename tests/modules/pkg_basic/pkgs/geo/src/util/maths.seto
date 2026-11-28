@@ -1,0 +1,7 @@
+import geo.util
+
+def square(n: i64) -> i64:
+    return n * n
+
+def quad(n: i64) -> i64:
+    return geo.util.twice(square(n))

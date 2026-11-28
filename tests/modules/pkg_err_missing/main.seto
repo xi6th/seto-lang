@@ -1,0 +1,3 @@
+import nopkg.thing
+
+print(1)

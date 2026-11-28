@@ -1,0 +1,13 @@
+# the root module of the package: `import geo`
+from geo.util.maths import square
+
+PI2 = 6
+
+def area_of_square(side: i64) -> i64:
+    return square(side)
+
+def _secret() -> i64:
+    return 42
+
+def describe() -> str:
+    return "geo " + str(_secret())

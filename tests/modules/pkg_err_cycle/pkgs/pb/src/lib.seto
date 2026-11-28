@@ -1,0 +1,4 @@
+import pa
+
+def g() -> i64:
+    return 2

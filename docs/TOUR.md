@@ -410,6 +410,19 @@ print(geometry.counter)          # 2
 - Import cycles and name clashes are compile errors, and errors name the file they are in.
 - Types work qualified: `x: geometry.Point`, `case geometry.Shape.Circle(r):`. For a generic class use
   `from m import Box` (`Box[i64](5)`), not `m.Box[i64](5)`.
+- Dotted paths name nested files: `import shapes.circle` reads `shapes/circle.seto` (or `shapes/circle/mod.seto`),
+  and its names are used as `shapes.circle.area(2)`; `import shapes.circle as c` shortens it.
+- Packages: `setoc prog.seto --package geo=path/to/geo` makes `import geo` read `path/to/geo/src/lib.seto`
+  and `import geo.shapes` read `path/to/geo/src/shapes.seto`. Two files with the same module name in
+  different packages never clash. The `seto` package manager passes these flags for you.
+- `assert(cond)` and `assert_eq(a, b)` are built in; a failure stops the program with the values.
+
+```text
+geo/
+  src/lib.seto         import geo
+  src/shapes.seto      import geo.shapes
+  src/util/mod.seto    import geo.util
+```
 
 ## The command line
 

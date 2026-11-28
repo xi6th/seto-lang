@@ -3,7 +3,10 @@
 //! Imports are resolved before code generation by merging every module into one program:
 //! * Modules are found next to the importing file (`m.seto`), then in the directories of `SETO_PATH`.
 //!   Each module is loaded once; a cycle is an error.
-//! * Every top-level name of a module other than the entry file is renamed `m__name`, and every
+//! * Packages (`--package NAME=DIR`): `import NAME` is `DIR/src/lib.seto`, `import NAME.a.b` is
+//!   `DIR/src/a/b.seto` (or `a/b/mod.seto`). Dotted paths also name nested directories of plain files.
+//! * Every top-level name of a module other than the entry file is renamed `<id>__name`, where the id
+//!   is the module's qualified name (`utils`, `geometry_shapes`, ...), unique per file; every
 //!   reference to it (in that module, or through `m.name` / `from m import name` elsewhere) is
 //!   rewritten. Names starting with `_` are private to their module.
 //! * A module's top-level statements run once, in import order, before the importer's own.
@@ -24,6 +27,10 @@ use std::path::{Path, PathBuf};
 pub const KNOWN_GENERICS: &[&str] = &["Option", "Result", "Channel", "Mutex", "__from_word", "__is_heap"];
 
 pub const FILE_STRIDE: usize = 1_000_000;
+
+/// The mangling prefixes (`utils__`) of the modules of the last `load`, so `display_name` only
+/// strips real prefixes and leaves user names that contain `__` alone.
+static PREFIXES: std::sync::Mutex<Option<Vec<String>>> = std::sync::Mutex::new(None);
 
 pub struct SourceFile {
     pub path: String,
@@ -62,11 +69,21 @@ fn offset_lines(msg: &str, id: usize) -> String {
 pub fn display_name(s: &str) -> String {
     let mut out = String::new();
     let mut run = String::new();
+    let known: Option<Vec<String>> = PREFIXES.lock().ok().and_then(|p| p.clone());
     let flush = |run: &mut String, out: &mut String| {
         if !run.starts_with('_') {
-            if let Some(i) = run.rfind("__") {
-                if i + 2 < run.len() {
-                    *run = run[i + 2..].to_string();
+            match &known {
+                None => {
+                    if let Some(i) = run.rfind("__") {
+                        if i + 2 < run.len() {
+                            *run = run[i + 2..].to_string();
+                        }
+                    }
+                }
+                Some(known) => {
+                    if let Some(p) = known.iter().filter(|p| run.starts_with(p.as_str()) && run.len() > p.len()).max_by_key(|p| p.len()) {
+                        *run = run[p.len()..].to_string();
+                    }
                 }
             }
         }
@@ -111,6 +128,7 @@ pub fn strip_offsets(msg: &str) -> String {
 }
 
 struct Module {
+    /// qualified name: `utils`, `geometry`, `geometry.shapes`
     name: String,
     path: PathBuf,
     tokens: Vec<Token>,
@@ -131,8 +149,17 @@ fn scan_imports(toks: &[Token]) -> Vec<(String, usize)> {
                 if kw == "import" {
                     let mut j = i + 1;
                     while let Some(Tok::Ident(m)) = toks.get(j).map(|t| &t.tok) {
-                        out.push((m.clone(), line));
+                        let mut m = m.clone();
                         j += 1;
+                        while matches!(toks.get(j).map(|t| &t.tok), Some(Tok::Dot)) {
+                            if let Some(Tok::Ident(n)) = toks.get(j + 1).map(|t| &t.tok) {
+                                m = format!("{m}.{n}");
+                                j += 2;
+                            } else {
+                                break;
+                            }
+                        }
+                        out.push((m, line));
                         if matches!(toks.get(j).map(|t| &t.tok), Some(Tok::As)) {
                             j += 2;
                         }
@@ -143,11 +170,19 @@ fn scan_imports(toks: &[Token]) -> Vec<(String, usize)> {
                         }
                     }
                 } else if kw == "from" {
-                    if let (Some(Tok::Ident(m)), Some(Tok::Ident(imp))) =
-                        (toks.get(i + 1).map(|t| &t.tok), toks.get(i + 2).map(|t| &t.tok))
-                    {
-                        if imp == "import" {
-                            out.push((m.clone(), line));
+                    if let Some(Tok::Ident(m)) = toks.get(i + 1).map(|t| &t.tok) {
+                        let mut m = m.clone();
+                        let mut j = i + 2;
+                        while matches!(toks.get(j).map(|t| &t.tok), Some(Tok::Dot)) {
+                            if let Some(Tok::Ident(n)) = toks.get(j + 1).map(|t| &t.tok) {
+                                m = format!("{m}.{n}");
+                                j += 2;
+                            } else {
+                                break;
+                            }
+                        }
+                        if matches!(toks.get(j).map(|t| &t.tok), Some(Tok::Ident(imp)) if imp == "import") {
+                            out.push((m, line));
                         }
                     }
                 }
@@ -158,31 +193,97 @@ fn scan_imports(toks: &[Token]) -> Vec<(String, usize)> {
     out
 }
 
-fn search_dirs(importer: &Path) -> Vec<PathBuf> {
-    let mut dirs = vec![importer.parent().map(|p| p.to_path_buf()).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from("."))];
-    if let Ok(v) = std::env::var("SETO_PATH") {
-        dirs.extend(std::env::split_paths(&v));
+/// A declared package: `import name` is `dir/src/lib.seto`.
+pub struct Package {
+    pub name: String,
+    pub dir: PathBuf,
+}
+
+/// The files `a.b.c` may be, in order: next to the importer, in a package, then in SETO_PATH.
+/// Returns the first that exists, or every place that was looked at.
+fn resolve(name: &str, importer: &Path, packages: &[Package]) -> Result<PathBuf, Vec<String>> {
+    let segs: Vec<&str> = name.split('.').collect();
+    let rel = |base: &Path| -> Vec<PathBuf> {
+        let mut p = base.to_path_buf();
+        for s in &segs {
+            p.push(s);
+        }
+        vec![p.with_extension("seto"), p.join("mod.seto")]
+    };
+    let mut tried: Vec<PathBuf> = Vec::new();
+    let mut found: Option<PathBuf> = None;
+    let mut check = |cands: Vec<PathBuf>| {
+        for c in cands {
+            if found.is_none() && c.is_file() {
+                found = Some(c.clone());
+            }
+            tried.push(c);
+        }
+    };
+    let here = importer.parent().map(|p| p.to_path_buf()).filter(|p| !p.as_os_str().is_empty()).unwrap_or_else(|| PathBuf::from("."));
+    check(rel(&here));
+    if let Some(p) = packages.iter().find(|p| p.name == segs[0]) {
+        let src = p.dir.join("src");
+        if segs.len() == 1 {
+            check(vec![src.join("lib.seto")]);
+        } else {
+            let mut base = src.clone();
+            for s in &segs[1..] {
+                base.push(s);
+            }
+            check(vec![base.with_extension("seto"), base.join("mod.seto")]);
+        }
     }
-    dirs
+    if let Ok(v) = std::env::var("SETO_PATH") {
+        for d in std::env::split_paths(&v) {
+            check(rel(&d));
+        }
+    }
+    match found {
+        Some(f) => Ok(f),
+        None => Err(tried.iter().map(|p| p.display().to_string()).collect()),
+    }
+}
+
+/// The module's qualified name: inside a package `pkg`, `pkg` / `pkg.a.b`; elsewhere as imported.
+fn qualified_name(canon: &Path, imported_as: &str, packages: &[Package]) -> String {
+    for p in packages {
+        let src = p.dir.join("src");
+        let src = src.canonicalize().unwrap_or(src);
+        if let Ok(rest) = canon.strip_prefix(&src) {
+            let mut parts: Vec<String> = rest.components().map(|c| c.as_os_str().to_string_lossy().to_string()).collect();
+            if let Some(last) = parts.last_mut() {
+                *last = last.trim_end_matches(".seto").to_string();
+            }
+            if parts.last().map(|s| s.as_str()) == Some("mod") {
+                parts.pop();
+            }
+            if parts == ["lib"] {
+                parts.clear();
+            }
+            let mut q = vec![p.name.clone()];
+            q.extend(parts);
+            return q.join(".");
+        }
+    }
+    imported_as.to_string()
 }
 
 /// Load the entry file and everything it imports, and merge them into one program.
-pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str) -> Result<Loaded, Fail> {
+pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str, packages: &[Package]) -> Result<Loaded, Fail> {
     let mut files = vec![
         SourceFile { path: entry.display().to_string(), text: entry_src.clone() },
         SourceFile { path: prelude_name.to_string(), text: prelude.to_string() },
     ];
     let mut modules: Vec<Module> = Vec::new();
     let mut by_path: HashMap<PathBuf, usize> = HashMap::new();
-    let mut by_name: HashMap<String, usize> = HashMap::new();
 
     // Entry file: module 0 of the table, file id 0.
     let toks = lexer::lex(&entry_src).map_err(|e| Fail { msg: offset_lines(&e, 0), files: clone_files(&files) })?;
     let canon = entry.canonicalize().unwrap_or_else(|_| entry.to_path_buf());
     by_path.insert(canon, 0);
     let entry_name = entry.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string();
-    modules.push(Module { name: entry_name.clone(), path: entry.to_path_buf(), tokens: toks, deps: Vec::new(), program: None });
-    by_name.insert(entry_name, 0);
+    modules.push(Module { name: entry_name, path: entry.to_path_buf(), tokens: toks, deps: Vec::new(), program: None });
 
     // Discover imports breadth first. File ids: 0 entry, 1 prelude, then modules in discovery order.
     let mut next = 0;
@@ -191,25 +292,31 @@ pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str) 
         let imports = scan_imports(&modules[next].tokens);
         let mut deps = Vec::new();
         for (name, line) in imports {
-            let dirs = search_dirs(&importer);
-            let found = dirs.iter().map(|d| d.join(format!("{name}.seto"))).find(|p| p.is_file());
-            let Some(path) = found else {
-                let looked: Vec<String> = dirs.iter().map(|d| d.display().to_string()).collect();
-                return Err(Fail {
-                    msg: format!("line {line}: cannot find the module '{name}' (looked for {name}.seto in: {})", looked.join(", ")),
-                    files: clone_files(&files),
-                });
+            let path = match resolve(&name, &importer, packages) {
+                Ok(p) => p,
+                Err(looked) => {
+                    let first = name.split('.').next().unwrap_or("");
+                    let kind = if name.contains('.') && packages.iter().any(|p| p.name == first) {
+                        format!("the module '{name}' in the package '{first}'")
+                    } else {
+                        format!("the module '{name}'")
+                    };
+                    let known = if packages.is_empty() {
+                        String::new()
+                    } else {
+                        let names: Vec<&str> = packages.iter().map(|p| p.name.as_str()).collect();
+                        format!("; declared packages: {}", names.join(", "))
+                    };
+                    return Err(Fail {
+                        msg: format!("line {line}: cannot find {kind} (looked at: {}{known})", looked.join(", ")),
+                        files: clone_files(&files),
+                    });
+                }
             };
             let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
             let id = match by_path.get(&canon) {
                 Some(&id) => id,
                 None => {
-                    if by_name.contains_key(&name) {
-                        return Err(Fail {
-                            msg: format!("line {line}: two different files are both called the module '{name}'"),
-                            files: clone_files(&files),
-                        });
-                    }
                     let text = std::fs::read_to_string(&path).map_err(|e| Fail {
                         msg: format!("line {line}: cannot read {}: {e}", path.display()),
                         files: clone_files(&files),
@@ -220,9 +327,9 @@ pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str) 
                     for t in toks.iter_mut() {
                         t.line += id * FILE_STRIDE;
                     }
+                    let qual = qualified_name(&canon, &name, packages);
                     by_path.insert(canon, modules.len());
-                    by_name.insert(name.clone(), modules.len());
-                    modules.push(Module { name: name.clone(), path, tokens: toks, deps: Vec::new(), program: None });
+                    modules.push(Module { name: qual, path, tokens: toks, deps: Vec::new(), program: None });
                     modules.len() - 1
                 }
             };
@@ -274,7 +381,22 @@ pub fn load(entry: &Path, entry_src: String, prelude: &str, prelude_name: &str) 
     visit(0, &modules, &mut state, &mut stack, &mut order).map_err(|msg| Fail { msg, files: clone_files(&files) })?;
 
     // Rename and merge.
-    let infos: Vec<ModInfo> = modules.iter().map(ModInfo::of).collect();
+    let mut infos: Vec<ModInfo> = modules.iter().map(ModInfo::of).collect();
+    // Unique prefixes: the qualified name with dots as underscores, numbered if two files collide.
+    let mut used: HashSet<String> = HashSet::new();
+    for (i, info) in infos.iter_mut().enumerate() {
+        let base = modules[i].name.replace('.', "_");
+        let mut p = format!("{base}__");
+        let mut n = 2;
+        while !used.insert(p.clone()) {
+            p = format!("{base}_{n}__");
+            n += 1;
+        }
+        info.prefix = p;
+    }
+    if let Ok(mut g) = PREFIXES.lock() {
+        *g = Some(infos.iter().enumerate().filter(|(i, _)| *i != 0).map(|(_, m)| m.prefix.clone()).collect());
+    }
     let mut merged = Program { imports: Vec::new(), types: Vec::new(), funcs: Vec::new(), main: Vec::new() };
     for &i in &order {
         let is_entry = i == 0;
@@ -321,7 +443,7 @@ impl ModInfo {
                 _ => {}
             }
         }
-        ModInfo { name: m.name.clone(), prefix: format!("{}__", m.name), exports }
+        ModInfo { name: m.name.clone(), prefix: String::new(), exports }
     }
 }
 
@@ -385,6 +507,10 @@ fn rewrite_module(idx: usize, prog: &mut Program, modules: &[Module], infos: &[M
             }
         } else {
             let local = imp.alias.clone().unwrap_or_else(|| imp.module.clone());
+            let first = local.split('.').next().unwrap_or("");
+            if own.contains(first) {
+                return Err(format!("line {}: '{first}' is imported here but also defined in this file", imp.line));
+            }
             if let Some(e) = clash(&local, &bound) {
                 return Err(e);
             }
@@ -436,11 +562,18 @@ impl Rn<'_> {
         self.ren.get(n).cloned().unwrap_or_else(|| n.to_string())
     }
 
-    fn alias_of(&self, e: &Expr) -> Option<String> {
+    /// `a` or `a.b.c` as text when the expression is a plain chain of names rooted at a non-local.
+    fn dotted(&self, e: &Expr) -> Option<String> {
         match e {
-            Expr::Var(a, _) if !self.locals.contains(a) && self.aliases.contains_key(a) => Some(a.clone()),
+            Expr::Var(a, _) if !self.locals.contains(a) => Some(a.clone()),
+            Expr::Field(x, n, _) => self.dotted(x).map(|p| format!("{p}.{n}")),
             _ => None,
         }
+    }
+
+    /// The imported module an expression names (`m`, or `pkg.sub` after `import pkg.sub`).
+    fn alias_of(&self, e: &Expr) -> Option<String> {
+        self.dotted(e).filter(|d| self.aliases.contains_key(d))
     }
 
     /// `alias.member` -> the member's merged name, checking it exists and is public.
@@ -461,7 +594,7 @@ impl Rn<'_> {
 
     /// A type or head name, possibly qualified (`alias.Point`).
     fn type_name(&mut self, n: &str, line: usize) -> String {
-        if let Some((a, m)) = n.split_once('.') {
+        if let Some((a, m)) = n.rsplit_once('.') {
             if self.aliases.contains_key(a) {
                 return self.qualified(a, m, line).unwrap_or_else(|| n.to_string());
             }
