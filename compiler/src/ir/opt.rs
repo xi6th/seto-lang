@@ -23,6 +23,106 @@ pub fn optimize(f: &mut IrFunc) {
             break;
         }
     }
+    if rotate_loops(f) {
+        simplify_cfg(f);
+    }
+    layout(f);
+}
+
+/// Blocks reachable from `from` (not counting `from` itself unless it is on a cycle).
+fn reach_from(f: &IrFunc, from: usize) -> Vec<bool> {
+    let mut seen = vec![false; f.blocks.len()];
+    let mut stack = succs(&f.blocks[from].term);
+    while let Some(x) = stack.pop() {
+        if !std::mem::replace(&mut seen[x], true) {
+            stack.extend(succs(&f.blocks[x].term));
+        }
+    }
+    seen
+}
+
+/// Loop inversion: a block that only tests and branches (the header of a `while` or `for`) is copied
+/// into the blocks that jump back to it, so each iteration ends in one conditional branch instead of a
+/// jump followed by the test.
+fn rotate_loops(f: &mut IrFunc) -> bool {
+    let mut changed = false;
+    for h in 0..f.blocks.len() {
+        if !f.blocks[h].insts.is_empty() || !matches!(f.blocks[h].term, Term::Br(..)) {
+            continue;
+        }
+        let from_h = reach_from(f, h);
+        let term = f.blocks[h].term.clone();
+        for b in 0..f.blocks.len() {
+            if b != h && from_h[b] && f.blocks[b].term == Term::Jmp(h) {
+                f.blocks[b].term = term.clone();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// Order the blocks so that a block's likelier successor follows it (a trace through the CFG:
+/// loop bodies before their exits), which lets the emitter fall through instead of jumping. The
+/// entry stays first.
+fn layout(f: &mut IrFunc) {
+    let n = f.blocks.len();
+    let mut depth = vec![0u32; n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for s in succs(&blk.term) {
+            if s <= b {
+                for d in &mut depth[s..=b] {
+                    *d += 1;
+                }
+            }
+        }
+    }
+    let mut placed = vec![false; n];
+    let mut order = Vec::with_capacity(n);
+    let mut pending = vec![0usize];
+    while let Some(start) = pending.pop() {
+        let mut b = start;
+        while !placed[b] {
+            placed[b] = true;
+            order.push(b);
+            let next = match &f.blocks[b].term {
+                Term::Jmp(t) => Some(*t),
+                Term::Br(_, _, _, yes, no) => {
+                    let (y, nn) = (*yes, *no);
+                    let pick = match (placed[y], placed[nn]) {
+                        (true, true) => None,
+                        (true, false) => Some(nn),
+                        (false, true) => Some(y),
+                        (false, false) => Some(if depth[y] > depth[nn] { y } else { nn }),
+                    };
+                    if let Some(p) = pick {
+                        let other = if p == y { nn } else { y };
+                        if !placed[other] {
+                            pending.push(other);
+                        }
+                    }
+                    pick
+                }
+                Term::Ret(_) => None,
+            };
+            match next {
+                Some(t) => b = t,
+                None => break,
+            }
+        }
+    }
+    if order.len() != n || order.iter().enumerate().all(|(i, &b)| i == b) {
+        return;
+    }
+    let mut new_index = vec![0usize; n];
+    for (i, &b) in order.iter().enumerate() {
+        new_index[b] = i;
+    }
+    let mut old: Vec<Option<Block>> = std::mem::take(&mut f.blocks).into_iter().map(Some).collect();
+    f.blocks = order.iter().map(|&b| old[b].take().unwrap()).collect();
+    for b in &mut f.blocks {
+        retarget(&mut b.term, &|t| new_index[t]);
+    }
 }
 
 /// Blocks that lie on a cycle of the CFG.
@@ -117,6 +217,8 @@ fn gprop(f: &mut IrFunc) -> bool {
                     fix(c);
                 }
                 Inst::Call(_, _, args) => args.iter_mut().for_each(&mut fix),
+                Inst::GStore(_, a) => fix(a),
+                Inst::GLoad(..) => {}
             }
         }
         match &mut b.term {
@@ -228,6 +330,8 @@ fn propagate(f: &mut IrFunc) -> bool {
                     *c = sub(&map, *c);
                 }
                 Inst::Call(_, _, args) => args.iter_mut().for_each(|a| *a = sub(&map, *a)),
+                Inst::GStore(_, a) => *a = sub(&map, *a),
+                Inst::GLoad(..) => {}
             }
             fold(inst, checked);
             if *inst != before {
@@ -410,6 +514,8 @@ fn coalesce(f: &mut IrFunc) -> bool {
                     match &mut b.insts[i] {
                         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => *d = v,
                         Inst::Call(d, ..) => *d = Some(v),
+                        Inst::GLoad(d, _) => *d = v,
+                        Inst::GStore(..) => unreachable!(),
                     }
                     b.insts.remove(i + 1);
                     changed = true;
@@ -432,7 +538,8 @@ fn can_trap(i: &Inst, checked: bool) -> bool {
         },
         Inst::Neg(..) => checked,
         Inst::Call(..) => true,
-        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) => false,
+        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::GLoad(..) => false,
+        Inst::GStore(..) => true,
     }
 }
 

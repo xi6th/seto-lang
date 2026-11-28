@@ -250,6 +250,22 @@ impl E<'_> {
                 self.line("movzx eax, al");
                 self.store(*d, "rax");
             }
+            Inst::GLoad(d, name) => {
+                let tr = self.target(*d);
+                self.line(&format!("mov {tr}, qword ptr [rip + seto_g_{name}]"));
+                self.store(*d, tr);
+            }
+            Inst::GStore(name, v) => {
+                let s = self.src(*v);
+                match s {
+                    Src::Imm(n) if fits32(n) => self.line(&format!("mov qword ptr [rip + seto_g_{name}], {n}")),
+                    Src::Reg(r) => self.line(&format!("mov qword ptr [rip + seto_g_{name}], {r}")),
+                    s => {
+                        self.load("rax", s);
+                        self.line(&format!("mov qword ptr [rip + seto_g_{name}], rax"));
+                    }
+                }
+            }
             Inst::Call(d, sym, args) => {
                 let moves: Vec<(&'static str, Src)> = args.iter().enumerate().map(|(k, a)| (ARGS[k], self.src(*a))).collect();
                 self.parallel_move(moves);

@@ -150,6 +150,10 @@ pub enum Inst {
     Cmp(V, Cc, Val, Val),
     /// A call of a function with integer parameters (System V: rdi, rsi, rdx, rcx, r8, r9).
     Call(Option<V>, String, Vec<Val>),
+    /// Read the 8-byte global `seto_g_<name>` (a top-level variable of `main`; only in outlined loops).
+    GLoad(V, String),
+    /// Write it.
+    GStore(String, Val),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -189,6 +193,9 @@ pub struct Env<'a> {
     pub checked: bool,
     pub sym: &'a str,
     pub calls: &'a HashMap<String, CallSig>,
+    /// For an outlined top-level loop: the top-level variables of `main` of IR type that the loop
+    /// may read and write (as globals). Empty for an ordinary function.
+    pub outer: &'a HashMap<String, T>,
 }
 
 pub struct Compiled {
@@ -208,6 +215,21 @@ pub fn compile(f: &Func, env: &Env) -> Option<Compiled> {
     opt::optimize(&mut ir);
     let alloc = alloc::allocate(&ir);
     Some(emit::emit(&ir, &alloc))
+}
+
+/// The text of a top-level `for`/`while` statement of `main` as a function of its own (no parameters,
+/// no result), or `None` when the loop is outside the subset. The loop reads and writes the
+/// top-level variables listed in `env.outer` through their globals: each is loaded once on entry and
+/// stored once on exit, and lives in a register in between. Also returns the names of the globals
+/// it touches.
+pub fn compile_loop(s: &crate::parser::Stmt, env: &Env) -> Option<(Compiled, Vec<String>)> {
+    if !ENABLED.load(Ordering::Relaxed) || std::env::var("SETOC_IR").is_ok_and(|v| v == "0") {
+        return None;
+    }
+    let (mut ir, touched) = lower::lower_loop(s, env)?;
+    opt::optimize(&mut ir);
+    let alloc = alloc::allocate(&ir);
+    Some((emit::emit(&ir, &alloc), touched))
 }
 
 /// A readable dump of the IR (for tests and debugging).

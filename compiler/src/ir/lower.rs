@@ -29,6 +29,11 @@ struct L<'a> {
     inl: Vec<(String, V, usize)>,
     /// Instructions added by inlining so far (a function stops inlining when this is large).
     grown: usize,
+    /// An outlined top-level loop: names bound to a global of `main` (loaded on entry) and the ones written.
+    outer_vars: std::collections::HashSet<String>,
+    written: std::collections::BTreeSet<String>,
+    entry_loads: usize,
+    outlined: bool,
 }
 
 /// An inlined callee may add this many instructions (a self-call unrolled once may add more).
@@ -50,7 +55,7 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         return None;
     }
     let ret = to_t(f.ret.as_ref()?)?;
-    let mut l = L { env, blocks: Vec::new(), cur: 0, vars: HashMap::new(), nv: f.params.len(), loops: Vec::new(), ret, top: f.name.clone(), inl: Vec::new(), grown: 0 };
+    let mut l = L { env, blocks: Vec::new(), cur: 0, vars: HashMap::new(), nv: f.params.len(), loops: Vec::new(), ret, top: f.name.clone(), inl: Vec::new(), grown: 0, outer_vars: Default::default(), written: Default::default(), entry_loads: 0, outlined: false };
     l.new_block();
     for (i, (name, ty)) in f.params.iter().enumerate() {
         l.vars.insert(name.clone(), (i, to_t(ty)?));
@@ -64,7 +69,60 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
     Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, checked: env.checked })
 }
 
+/// A top-level loop of `main` as a function with no parameters (see `compile_loop`).
+pub fn lower_loop(s: &Stmt, env: &Env) -> Option<(IrFunc, Vec<String>)> {
+    if !matches!(s, Stmt::While(..) | Stmt::ForRange(..)) {
+        return None;
+    }
+    let mut l = L {
+        env,
+        blocks: Vec::new(),
+        cur: 0,
+        vars: HashMap::new(),
+        nv: 0,
+        loops: Vec::new(),
+        ret: T::I64,
+        top: String::new(),
+        inl: Vec::new(),
+        grown: 0,
+        outer_vars: Default::default(),
+        written: Default::default(),
+        entry_loads: 0,
+        outlined: true,
+    };
+    l.new_block();
+    l.stmt(s)?;
+    let written: Vec<String> = l.written.iter().cloned().collect();
+    for name in &written {
+        let (v, _) = l.vars[name];
+        l.emit(Inst::GStore(name.clone(), Val::V(v)));
+    }
+    l.terminate(Term::Ret(Val::Imm(0)));
+    let mut touched: Vec<String> = l.outer_vars.iter().cloned().collect();
+    touched.sort();
+    let blocks = l.blocks.into_iter().map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }).collect();
+    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, checked: env.checked }, touched))
+}
+
 impl L<'_> {
+    /// The register of a variable: a local, or (in an outlined loop) a top-level variable of `main`,
+    /// loaded from its global at the start of the function the first time it is named.
+    fn lookup(&mut self, name: &str) -> Option<(V, T)> {
+        if let Some(&r) = self.vars.get(name) {
+            return Some(r);
+        }
+        if self.outlined && self.inl.is_empty() {
+            let t = *self.env.outer.get(name)?;
+            let v = self.fresh();
+            self.blocks[0].insts.insert(self.entry_loads, Inst::GLoad(v, name.to_string()));
+            self.entry_loads += 1;
+            self.vars.insert(name.to_string(), (v, t));
+            self.outer_vars.insert(name.to_string());
+            return Some((v, t));
+        }
+        None
+    }
+
     fn new_block(&mut self) -> usize {
         self.blocks.push(B { insts: Vec::new(), term: None });
         self.blocks.len() - 1
@@ -94,8 +152,8 @@ impl L<'_> {
     }
 
     fn assign(&mut self, name: &str, val: Val, t: T) -> Option<()> {
-        let v = match self.vars.get(name) {
-            Some(&(v, vt)) => {
+        let v = match self.lookup(name) {
+            Some((v, vt)) => {
                 if vt != t {
                     return None;
                 }
@@ -107,6 +165,9 @@ impl L<'_> {
                 v
             }
         };
+        if self.inl.is_empty() && self.outer_vars.contains(name) {
+            self.written.insert(name.to_string());
+        }
         self.emit(Inst::Mov(v, val));
         Some(())
     }
@@ -170,10 +231,28 @@ impl L<'_> {
                 let exit = if *step > 0 { Cc::Ge } else { Cc::Le };
                 self.terminate(Term::Br(exit, Val::V(ctr), Val::V(lim), end, body_b));
                 self.cur = body_b;
-                self.assign(name, Val::V(ctr), T::I64)?;
+                // A loop variable that names an existing variable (a top-level variable of `main`, or a local)
+                // assigns it on every iteration, like any other assignment. Otherwise it is new and local to
+                // the loop: a copy of the counter, or the counter itself when the body never assigns it (the
+                // counter only moves after the body).
+                let existing = self.vars.contains_key(name.as_str()) || (self.outlined && self.inl.is_empty() && self.env.outer.contains_key(name.as_str()));
                 self.loops.push((cont, end));
-                self.stmts(body)?;
+                let r = if existing {
+                    self.assign(name, Val::V(ctr), T::I64).and_then(|_| self.stmts(body))
+                } else {
+                    if assigns(body, name) {
+                        let lv = self.fresh();
+                        self.vars.insert(name.clone(), (lv, T::I64));
+                        self.emit(Inst::Mov(lv, Val::V(ctr)));
+                    } else {
+                        self.vars.insert(name.clone(), (ctr, T::I64));
+                    }
+                    let r = self.stmts(body);
+                    self.vars.remove(name);
+                    r
+                };
                 self.loops.pop();
+                r?;
                 self.terminate(Term::Jmp(cont));
                 self.cur = cont;
                 self.emit(Inst::Bin(ctr, BinOp::AddW, Val::V(ctr), Val::Imm(*step)));
@@ -194,6 +273,9 @@ impl L<'_> {
                 Some(())
             }
             Stmt::Return(Some(e), _) => {
+                if self.outlined && self.inl.is_empty() {
+                    return None;
+                }
                 let (v, t) = self.expr(e)?;
                 if t != self.ret {
                     return None;
@@ -302,7 +384,7 @@ impl L<'_> {
             Expr::Int(n) => i64::try_from(*n).ok().map(|n| (Val::Imm(n), T::I64)),
             Expr::Bool(b) => Some((Val::Imm(*b as i64), T::Bool)),
             Expr::Var(name, _) => {
-                let &(v, t) = self.vars.get(name)?;
+                let (v, t) = self.lookup(name)?;
                 Some((Val::V(v), t))
             }
             Expr::Neg(inner, _) => {
@@ -427,6 +509,17 @@ impl L<'_> {
             }
         }
     }
+}
+
+/// Does the block assign to `name` (at any depth, in the statements the subset has)?
+fn assigns(body: &[Stmt], name: &str) -> bool {
+    body.iter().any(|s| match s {
+        Stmt::Assign(n, ..) | Stmt::AnnAssign(n, ..) => n == name,
+        Stmt::If(_, a, b, _) => assigns(a, name) || assigns(b, name),
+        Stmt::While(_, b, _) => assigns(b, name),
+        Stmt::ForRange(n, _, _, _, b, _) => n == name || assigns(b, name),
+        _ => false,
+    })
 }
 
 fn compare(op: Op) -> Option<Cc> {

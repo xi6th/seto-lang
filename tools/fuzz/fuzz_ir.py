@@ -25,6 +25,7 @@ class Gen:
         self.rng = rng
         self.nvar = 0
         self.nloop = 0
+        self.noreturn = False  # top-level code: no `return`
         self.funcs = []  # (name, arity) of the functions defined so far
         self.scopes = []  # list of lists of (name, type)
 
@@ -149,7 +150,7 @@ class Gen:
             return [f"{p}for {iv} in range({lo}, {hi}{step}):"] + body
         if k < 0.84 and in_loop:
             return [f"{p}if {self.bexpr(1)}:", f"{p}    {r.choice(['break', 'continue'])}"]
-        if k < 0.90:
+        if k < 0.90 and not self.noreturn:
             return [f"{p}if {self.bexpr(1)}:", f"{p}    return {self.iexpr(2)}"]
         e = self.iexpr(2)
         v = self.fresh()
@@ -163,7 +164,9 @@ class Gen:
         name = f"fn{k}"
         self.nvar = 0
         self.scopes = [[(p, "i64") for p in params]]
-        body = self.block(3, 4, False, 6)
+        # small functions are the ones the IR inlines; some have several returns
+        small = r.random() < 0.45
+        body = self.block(1 if small else 3, 4, False, 2 if small else 6)
         body.append(f"    return {self.iexpr(3)}")
         self.funcs.append((name, arity))
         return [f"def {name}({', '.join(p + ': i64' for p in params)}) -> i64:"] + body + [""], name, arity
@@ -192,6 +195,39 @@ def wide(g, k):
     return lines, name, 2
 
 
+def toplevel(g, rng):
+    """Top-level loops over top-level variables: the IR compiles each loop as a function of its own,
+    keeping the variables in registers between a load and a store of their globals."""
+    g.nvar = 0
+    g.noreturn = True
+    names = [("ga", "i64"), ("gb", "i64"), ("gc", "bool")]
+    shadow = rng.random() < 0.2
+    if shadow:
+        names.append(("sh", "i64"))
+    g.scopes = [list(names)]
+    lines = [f"ga = {lit(rng)}", f"gb = {rng.randint(0, 9)}", f"gc = {rng.choice(['True', 'False'])}"]
+    if shadow:
+        lines.append("sh = 7")
+    for _ in range(rng.randint(1, 3)):
+        g.nloop += 1
+        if rng.random() < 0.6:
+            iv = "sh" if shadow and rng.random() < 0.7 else f"t{g.nloop}"
+            lo = rng.choice(["0", "0", "1"])
+            hi = str(rng.choice(SMALL))
+            step = rng.choice(["", "", ", 2", ", 3"])
+            g.scopes.append([(iv, "i64")])
+            body = g.block(2, 4, True, 4)
+            g.scopes.pop()
+            lines += [f"for {iv} in range({lo}, {hi}{step}):"] + body
+        else:
+            fuel = f"fuel{g.nloop}"
+            body = g.block(2, 4, True, 4)
+            lines += [f"{fuel} = 0", f"while {g.bexpr(1)} and {fuel} < {rng.choice(SMALL)}:", f"    {fuel} += 1"] + body
+        lines += ["print(ga)", "print(gb)", "print(gc)"] + (["print(sh)"] if shadow else [])
+    g.noreturn = False
+    return lines
+
+
 def program(seed):
     rng = random.Random(seed)
     g = Gen(rng)
@@ -209,6 +245,8 @@ def program(seed):
             code, name, arity = wide(g, k)
             lines += code
             calls.append((name, arity))
+    if rng.random() < 0.7:
+        lines += toplevel(g, rng)
     for name, arity in calls:
         for _ in range(3):
             args = ", ".join(str(rng.choice([0, 1, 2, 3, 5, 7, -1, -4, 9, 100, 12345, 1 << 33])) for _ in range(arity))
@@ -225,7 +263,10 @@ def run(src, ir, release):
         c = subprocess.run(args, capture_output=True, text=True, env=env)
         if c.returncode != 0:
             return ("compile-error", c.stderr.replace(p, "p"))
-        r = subprocess.run([os.path.join(d, "p")], capture_output=True, text=True, timeout=60)
+        try:
+            r = subprocess.run([os.path.join(d, "p")], capture_output=True, text=True, timeout=20)
+        except subprocess.TimeoutExpired:
+            return ("timeout", "", "")
         return (r.returncode, r.stdout, r.stderr)
 
 

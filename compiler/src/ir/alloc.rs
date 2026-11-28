@@ -30,6 +30,8 @@ pub fn def(i: &Inst) -> Option<V> {
     match i {
         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => Some(*d),
         Inst::Call(d, ..) => *d,
+        Inst::GLoad(d, _) => Some(*d),
+        Inst::GStore(..) => None,
     }
 }
 
@@ -48,6 +50,8 @@ pub fn uses(i: &Inst) -> Vec<V> {
             push_val(b, &mut out);
         }
         Inst::Call(_, _, args) => args.iter().for_each(|a| push_val(a, &mut out)),
+        Inst::GLoad(..) => {}
+        Inst::GStore(_, a) => push_val(a, &mut out),
     }
     out
 }
