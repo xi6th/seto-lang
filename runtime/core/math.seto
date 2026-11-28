@@ -124,10 +124,18 @@ def dd_sqrt(d: ptr, a: ptr):
     storef64(d, h)
     storef64(d + 8, c - (h - s))
 
-# out = sum of tab[i] * x^i for i < n  (Horner); tab holds n double-doubles
-def dd_horner(out: ptr, x: ptr, tab: ptr, n: i64):
-    dd_set(out, loadf64(tab + 16 * (n - 1)), loadf64(tab + 16 * (n - 1) + 8))
+# out = sum of tab[i] * x^i for i < n  (Horner); tab holds n double-doubles. The terms from index nd up
+# (callers pick nd so that they are below 2^-52 of the sum) are evaluated in plain double: their own
+# rounding error is then below 2^-104 of the result, and they cost a fraction of double-double steps.
+def dd_horner(out: ptr, x: ptr, tab: ptr, n: i64, nd: i64):
+    xh = loadf64(x)
+    t = loadf64(tab + 16 * (n - 1))
     i = n - 2
+    while i >= nd:
+        t = t * xh + loadf64(tab + 16 * i)
+        i -= 1
+    dd_set(out, t, 0.0)
+    i = nd - 1
     while i >= 0:
         dd_mul(out, out, x)
         dd_add(out, out, tab + 16 * i)
@@ -209,7 +217,7 @@ def lm_exp_core(out: ptr, x: ptr, w: ptr) -> i64:
     dd_set(w, lm_ln2_hi(), lm_ln2_lo())
     dd_mulf(w, w, kf)
     dd_sub(w + 16, x, w)
-    dd_horner(out, w + 16, LM_EXP, 23)
+    dd_horner(out, w + 16, LM_EXP, 23, 13)
     return f64_to_i64(kf)
 
 @export("rt_exp")
@@ -251,7 +259,7 @@ def lm_log_core(out: ptr, x: f64, w: ptr):
     dd_set(w + 16, s, (m - (s - t)) + (1.0 - t))           # m + 1, exactly
     dd_div(w + 32, w, w + 16, w + 64)                      # z
     dd_mul(w + 16, w + 32, w + 32)                         # z^2
-    dd_horner(w, w + 16, LM_ODD, 22)
+    dd_horner(w, w + 16, LM_ODD, 22, 10)
     dd_mul(w, w, w + 32)
     dd_dbl(w, w)                                           # ln m
     dd_set(w + 16, lm_ln2_hi(), lm_ln2_lo())
@@ -317,6 +325,29 @@ def rt_log10(a: i64) -> i64:
 
 # ---- pow ---------------------------------------------------------------------------------------------
 
+# ax ** n for a normal ax > 0 and an integer |n| <= 64, as bits; negative: the result is negated
+def lm_pow_int(ax: f64, n: i64, negative: bool) -> i64:
+    w = rt_alloc(96)
+    dd_set(w, 1.0, 0.0)                                       # result
+    dd_set(w + 16, ax, 0.0)                                   # base, squared as the bits of n are used
+    m = n
+    if m < 0:
+        m = 0 - m
+    while m != 0:
+        if (m & 1) == 1:
+            dd_mul(w, w, w + 16)
+        m = m >> 1
+        if m != 0:
+            dd_mul(w + 16, w + 16, w + 16)
+    if n < 0:
+        dd_set(w + 16, 1.0, 0.0)
+        dd_div(w, w + 16, w, w + 32)
+    v = loadf64(w)
+    rt_free(w)
+    if negative:
+        v = lm_neg(v)
+    return f64_bits(v)
+
 @export("rt_pow")
 def rt_pow(a: i64, b: i64) -> i64:
     x = f64_from_bits(a)
@@ -362,6 +393,14 @@ def rt_pow(a: i64, b: i64) -> i64:
     if x < 0.0 and kind == 0:
         return lm_nan()
     ax = f64_abs(x)
+    if kind != 0 and f64_abs(y) <= 64.0:
+        # an integer exponent of at most 64: square and multiply in double-double (exact for exact
+        # results such as 2^10 or 10^22), unless an intermediate value could leave the double range
+        ex2 = i64((u64(f64_bits(ax)) >> 52) & 0x7FF) - 1022
+        if ex2 < 0:
+            ex2 = 0 - ex2
+        if f64_abs(y) * i64_to_f64(ex2 + 1) <= 800.0 and ax > lm_pow2(-1000):
+            return lm_pow_int(ax, f64_to_i64(y), x < 0.0 and kind == 2)
     w = rt_alloc(256)
     lm_log_core(w, ax, w + 64)                                # ln|x|
     th = loadf64(w) * y                                       # y ln|x|: decide the huge cases first
@@ -456,12 +495,12 @@ def lm_reduce(x: f64, r: ptr, w: ptr) -> i64:
 # out = sin(r), or cos(r), for a reduced double-double r. w is scratch (2 doubles-doubles).
 def lm_sin_k(out: ptr, r: ptr, w: ptr):
     dd_mul(w, r, r)
-    dd_horner(out, w, LM_SIN, 17)
+    dd_horner(out, w, LM_SIN, 17, 8)
     dd_mul(out, out, r)
 
 def lm_cos_k(out: ptr, r: ptr, w: ptr):
     dd_mul(w, r, r)
-    dd_horner(out, w, LM_COS, 17)
+    dd_horner(out, w, LM_COS, 17, 9)
 
 @export("rt_sin")
 def rt_sin(a: i64) -> i64:
@@ -545,7 +584,7 @@ def lm_atan_core(out: ptr, t: ptr, w: ptr):
         dd_div(w, w, w + 16, w + 32)
         i += 1
     dd_mul(w + 16, w, w)
-    dd_horner(out, w + 16, LM_ODDALT, 20)
+    dd_horner(out, w + 16, LM_ODDALT, 20, 8)
     dd_mul(out, out, w)
     storef64(out, 8.0 * loadf64(out))
     storef64(out + 8, 8.0 * loadf64(out + 8))

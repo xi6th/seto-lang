@@ -1,0 +1,9 @@
+# Text -> float (runtime/core/strtod.seto), on 17-digit strings; the strings are made once
+texts: list[str] = []
+for i in range(1, 2001):
+    texts.append(str(f64(i) / 7.0))
+acc = 0.0
+for rep in range(100):
+    for t in texts:
+        acc += float(t)
+print(acc)

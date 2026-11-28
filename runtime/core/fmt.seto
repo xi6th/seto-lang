@@ -134,6 +134,85 @@ def fm_zeros(buf: ptr, p: i64, n: i64) -> i64:
     memset(buf + p, 48, n)
     return p + n
 
+POW10: ptr = table64([1, 10, 100, 1000, 10000, 100000, 1000000, 10000000, 100000000, 1000000000, 10000000000, 100000000000, 1000000000000, 10000000000000, 100000000000000, 1000000000000000, 10000000000000000, 100000000000000000, 1000000000000000000, 10000000000000000000])
+
+# {:.<prec>f} of a finite nonzero double without a bignum, when the scaled value round(|v| * 10^prec) fits
+# 64 bits (prec <= 19, |v| < 2^53): the exact 128-bit product f * 10^prec shifted right by -e bits, rounded
+# half to even on the exact remainder. Returns the length, or -1 when the case needs the general path.
+def fm_fast_fixed(mag: u64, prec: i64, buf: ptr) -> i64:
+    if prec > 19:
+        return -1
+    be = i64((mag >> 52) & 0x7FF)
+    f: u64 = mag & 0xFFFFFFFFFFFFF
+    e = -1074
+    if be != 0:
+        f = f | 0x10000000000000
+        e = be - 1075
+    if e > 0:
+        return -1
+    sh = 0 - e
+    p10: u64 = load64(POW10 + 8 * prec)
+    zl: u64 = f * p10
+    zh: u64 = mulhi(f, p10)
+    nn: u64 = 0
+    cmp = -1                                   # the remainder against one half: -1 below, 0 a tie, 1 above
+    if sh == 0:
+        if zh != 0:
+            return -1
+        nn = zl
+        cmp = -1
+    elif sh < 64:
+        if (zh >> sh) != 0:
+            return -1
+        nn = (zh << (64 - sh)) | (zl >> sh)
+        rem: u64 = zl & ((1 << sh) - 1)
+        half: u64 = 1 << (sh - 1)
+        if rem > half:
+            cmp = 1
+        elif rem == half:
+            cmp = 0
+    elif sh == 64:
+        nn = zh
+        if zl > 0x8000000000000000:
+            cmp = 1
+        elif zl == 0x8000000000000000:
+            cmp = 0
+    elif sh < 128:
+        nn = zh >> (sh - 64)
+        rh: u64 = zh & ((1 << (sh - 64)) - 1)
+        hh: u64 = 1 << (sh - 65)
+        if rh > hh or (rh == hh and zl != 0):
+            cmp = 1
+        elif rh == hh:
+            cmp = 0
+    if cmp > 0 or (cmp == 0 and (nn & 1) == 1):
+        if nn == 0xFFFFFFFFFFFFFFFF:
+            return -1
+        nn += 1
+    end = buf + 64
+    start = u64_to_buf(end, nn)
+    nd = end - start
+    p = 0
+    if nd <= prec:
+        store8(buf, 48)
+        p = 1
+        if prec > 0:
+            store8(buf + p, 46)
+            p += 1
+            p = fm_zeros(buf, p, prec - nd)
+            memmove(buf + p, start, nd)
+            p += nd
+    else:
+        ip = nd - prec
+        memmove(buf, start, ip)
+        p = ip
+        if prec > 0:
+            store8(buf + p, 46)
+            p += 1
+            memmove(buf + p, start + ip, prec)
+            p += prec
+    return p
+
 # The text of |value| for {:f} (fixed) or {:e}/{:E} (exp), the way C's printf writes it, into buf.
 # `typ` is the type letter, prec the number of digits after the point. Returns the length.
 def fm_fixed_exp(mag: u64, typ: i64, prec: i64, buf: ptr) -> i64:
@@ -147,6 +226,10 @@ def fm_fixed_exp(mag: u64, typ: i64, prec: i64, buf: ptr) -> i64:
             return dt_put(buf, 0, lit("INF"))
         return dt_put(buf, 0, lit("inf"))
     isexp = typ == 101 or typ == 69
+    if (not isexp) and mag != 0:
+        fast = fm_fast_fixed(mag, prec, buf)
+        if fast >= 0:
+            return fast
     peff = prec                                    # digits to compute: the rest are zeros
     if peff > 1100:
         peff = 1100

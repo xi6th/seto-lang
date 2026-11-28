@@ -58,6 +58,54 @@ def sd_round(q: u64, ex: i64, sticky: bool) -> u64:
         bits = SD_INF
     return bits
 
+# The fast path (Eisel-Lemire's idea, with this table's own error analysis): w * 10^q for a nonzero w of at
+# most 64 bits and an exact decimal exponent q. 10^q = 5^q * 2^q and SD_POW5 has 5^q as a 128-bit T times a
+# power of two, truncated: the true product w * T lies in [Z, Z + 2^64), Z the exact 192-bit product, so
+# the 53 bits below Z's top and the rounding direction are known unless Z's bits after the mantissa are
+# within 3 units of half-way. Those cases, and results outside the normal range, return SD_NONE and the
+# caller takes the exact bignum path.
+SD_NONE: u64 = 0xFFFFFFFFFFFFFFFF
+
+def sd_fast(w: u64, q: i64) -> u64:
+    if q < -342 or q > 308:
+        return SD_NONE
+    ent = SD_POW5 + 24 * (q + 342)
+    e5 = i64(load64(ent))
+    th: u64 = load64(ent + 8)
+    tl: u64 = load64(ent + 16)
+    lz = 63 - i64(bsr(w))
+    wn: u64 = w << lz
+    h1: u64 = mulhi(wn, th)
+    l1: u64 = wn * th
+    h0: u64 = mulhi(wn, tl)
+    z0: u64 = wn * tl
+    z1: u64 = h0 + l1
+    z2: u64 = h1
+    if z1 < h0:
+        z2 += 1
+    sh = 0
+    if (z2 >> 63) == 0:                           # normalize: the top bit of the 192 bits set
+        z2 = (z2 << 1) | (z1 >> 63)
+        z1 = (z1 << 1) | (z0 >> 63)
+        z0 = z0 << 1
+        sh = 1
+    u: u64 = z2 & 0x7FF                           # the bits after the 53-bit mantissa
+    m: u64 = z2 >> 11
+    if u == 0x3FF and z1 >= 0xFFFFFFFFFFFFFFFD:
+        return SD_NONE
+    if u == 0x400 and z1 == 0 and z0 == 0:
+        return SD_NONE
+    if u >= 0x400:
+        m += 1
+    ex = 139 - sh - lz + e5 + q                   # the exponent of the mantissa's last bit
+    if m == 0x20000000000000:
+        m = 0x10000000000000
+        ex += 1
+    if ex + 1075 < 1 or ex + 1075 > 2046:
+        return SD_NONE
+    bits: u64 = u64(ex + 1074) << 52
+    return bits + m
+
 # The exact way: N * 10^e10 as a ratio of bignums, divided out bit by bit. The digits are read again
 # from the text (p, from index `start` up to `stop`, the mantissa part without the exponent).
 def sd_slow(p: ptr, start: i64, stop: i64, e10_in: i64) -> u64:
@@ -258,6 +306,11 @@ def sd_dec(p: ptr, n: i64, i: i64, sign: u64, out: ptr) -> i64:
             x = x * pw
         store64(out, sign | u64(f64_bits(x)))
         return j
+    if not sticky:
+        fast: u64 = sd_fast(w, exp10)
+        if fast != SD_NONE:
+            store64(out, sign | fast)
+            return j
     # the exact path re-reads the digits from the text, so it needs the exponent as written
     store64(out, sign | sd_slow(p, i, mant_end, ewr))
     return j
