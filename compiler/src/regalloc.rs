@@ -145,6 +145,9 @@ fn promote_function(lines: &[String], globals: &HashSet<String>, annotate: bool)
     if lines.len() < 4 || lines[1].trim() != "push rbp" || lines[2].trim() != "mov rbp, rsp" {
         return None;
     }
+    if lines[3].trim() == "# seto-ir" {
+        return None; // register-allocated by the IR back end already
+    }
     let (frame, body_start) = match lines[3].trim().strip_prefix("sub rsp, ") {
         Some(n) => (n.trim().parse::<i64>().ok()?, 4),
         None => (0, 3),

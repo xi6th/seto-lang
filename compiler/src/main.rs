@@ -1,6 +1,7 @@
 mod codegen;
 mod lexer;
 mod modules;
+mod ir;
 mod lir;
 mod optimize;
 mod regalloc;
@@ -381,6 +382,7 @@ fn main() {
         exit(1);
     });
 
+    ir::set_enabled(opt);
     let compiled = if runtime_mode {
         compile_runtime_program(Path::new(&input), src, &packages).map(|asm| (asm, Vec::new()))
     } else {

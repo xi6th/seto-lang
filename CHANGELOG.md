@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- IR back end for integer code (`compiler/src/ir/`): a function made only of `i64` and `bool` values, loops,
+  branches and calls goes through a typed three-address IR, IR optimizations, a linear-scan register
+  allocator and its own x86-64 emitter instead of the stack machine. Same traps and messages; everything
+  else is unchanged. `SETOC_IR=0` turns it off, `tools/fuzz/fuzz_ir.py` compares the two.
 - Register promotion (`compiler/src/regalloc.rs`, on the new low-level IR `compiler/src/lir.rs`): the hottest
   locals and the top-level variables only `main` uses live in callee-saved registers instead of memory;
   write-only locals lose their stores; `--emit-ir` shows the decisions. `cvtsi2sd` is preceded by `pxor`

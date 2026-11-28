@@ -632,7 +632,79 @@ impl Gen {
             };
             let _ = writeln!(out, ".Lovf_{sym}:\n    and rsp, -16\n    lea rdi, [rip + .LC{msg}]\n    call rt_die");
         }
+        // The function is checked and emitted. When it is pure integer code, the IR back end
+        // (compiler/src/ir/) replaces the stack-machine text with register-allocated code.
+        if !is_main && !self.runtime {
+            if let Some(text) = self.ir_function(f, sym) {
+                return Ok(text);
+            }
+        }
         Ok(out)
+    }
+
+    /// The text of `f` from the IR back end, or `None` when `f` is outside its subset.
+    fn ir_function(&mut self, f: &Func, sym: &str) -> Option<String> {
+        if self.closure_info.contains_key(&f.name) || self.sigs.get(&f.name).map(|s| s.sym.as_str()) != Some(sym) {
+            return None;
+        }
+        let calls = self.ir_calls();
+        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls };
+        let c = crate::ir::compile(f, &env)?;
+        let mut text = c.text;
+        if c.needs_ovf {
+            let m = match self.ovf_msg {
+                Some(m) => m,
+                None => {
+                    let m = self.str_lit("integer overflow");
+                    self.ovf_msg = Some(m);
+                    m
+                }
+            };
+            text = text.replace(".LCOVF", &format!(".LC{m}"));
+        }
+        if c.needs_div0 {
+            let m = self.str_lit("integer division or modulo by zero");
+            text = text.replace(".LCDIV0", &format!(".LC{m}"));
+        }
+        Some(text)
+    }
+
+    /// The functions the IR back end may call directly: plain functions whose parameters and result
+    /// are `i64` or `bool`, under a name that no special form of the language claims first (see
+    /// `call_named`).
+    fn ir_calls(&self) -> HashMap<String, crate::ir::CallSig> {
+        let mut calls = HashMap::new();
+        for (name, sig) in &self.sigs {
+            let special = matches!(
+                name.as_str(),
+                "isinstance" | "spawn" | "move" | "Some" | "Ok" | "Err" | "cls" | "abs" | "max" | "min" | "sum" | "sorted" | "reversed" | "print" | "range" | "defer" | "panic" | "exit"
+            );
+            if special
+                || sig.vslot.is_some()
+                || sig.islot.is_some()
+                || sig.init_call
+                || sig.defaults.iter().any(|d| d.is_some())
+                || name.contains('.')
+                || name.contains('[')
+                || name.starts_with("__")
+                || is_conversion(name)
+                || BUILTINS.iter().any(|b| b.name == name)
+                || self.closure_info.contains_key(name)
+                || self.generic_funcs.contains_key(name)
+                || self.is_type_name(name)
+            {
+                continue;
+            }
+            let params: Option<Vec<crate::ir::T>> = sig.params.iter().map(crate::ir::to_t).collect();
+            let ret = match &sig.ret {
+                Some(t) => crate::ir::to_t(t).map(Some),
+                None => Some(None),
+            };
+            if let (Some(params), Some(ret)) = (params, ret) {
+                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ret });
+            }
+        }
+        calls
     }
 
     // ---- emission helpers ------------------------------------------------------------------

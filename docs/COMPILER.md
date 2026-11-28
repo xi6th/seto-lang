@@ -14,9 +14,9 @@ source -> lexer -> parser -> AST -> modules -> check + lower + emit -> assembly 
 | 3 | Parser | `compiler/src/parser.rs` | hand-written, produces the AST |
 | 4 | AST and tree passes | `parser.rs` (`Expr`, `Stmt`, `Pattern`, `Ty`), `modules.rs`, `codegen/generics.rs`, `codegen/closures.rs` | imports are merged; generics are monomorphized on demand; closures get their captures |
 | 5 | Semantic analysis | **inside** `codegen.rs` and `codegen/*` | types, ownership and moves, `match` exhaustiveness are checked while code is emitted |
-| 6 | Intermediate representation | **none for the typed program**; the low-level IR (`lir.rs`) is the x86-64 instruction stream | see below |
-| 7 | Optimizer | `compiler/src/optimize.rs` (peephole, on the assembly text), `compiler/src/regalloc.rs` (register promotion) | `--no-opt` / `-O0` / `SETOC_OPT=0` turn both off |
-| 8 | Code generator | `compiler/src/codegen.rs` and `codegen/*` | stack machine: every expression leaves its value in `rax` |
+| 6 | Intermediate representation | `compiler/src/ir/` (a typed three-address IR, **for integer functions only**) and `lir.rs` (the x86-64 instruction stream every function ends up as) | see below |
+| 7 | Optimizer | `compiler/src/ir/opt.rs` (on the IR), `compiler/src/optimize.rs` (peephole, on the assembly text), `compiler/src/regalloc.rs` (register promotion) | `--no-opt` / `-O0` / `SETOC_OPT=0` turn all of them off |
+| 8 | Code generator | `compiler/src/codegen.rs` and `codegen/*` (stack machine: every expression leaves its value in `rax`); `compiler/src/ir/emit.rs` (register-allocated x86-64 for the IR functions) | |
 | 9 | Machine code | `as` (GNU assembler), then `g++` or `ld` | the system tools encode and link |
 | 10 | Execution | the CPU | no VM, no interpreter |
 
@@ -24,6 +24,58 @@ Stages 5 and 8 are one pass: `Gen` walks the AST once, checks it, tracks ownersh
 assembly. There is no typed tree between checking and emitting. Splitting them (a checker that
 produces a typed program, and a backend that consumes it) is the larger refactoring that has not
 been done; see "What is not here yet".
+
+## The IR back end (`compiler/src/ir/`)
+
+For a function made only of `i64` and `bool` values, calls to other such functions, and ordinary
+control flow, the pipeline has the stages of the diagram, in order. The code generator first checks and
+emits the function as usual (so every diagnostic is the checker's, unchanged), then offers the
+checked AST to `ir::compile`; when that returns text it replaces the stack-machine text.
+
+```text
+checked AST -> lower.rs -> three-address IR (blocks, virtual registers)
+            -> opt.rs   -> propagate, fold, coalesce, dead code, simplify the CFG (to a fixed point)
+            -> alloc.rs -> liveness, live intervals, linear scan over rbx r12-r15 / rsi rdi r8-r11
+            -> emit.rs  -> x86-64 text, marked `# seto-ir`
+```
+
+What is in the subset: `i64` and `bool` parameters, variables and results; `+ - * // % & | ^ << >>`,
+unary `-` and `~`, `not`, `and`/`or`, the six comparisons; assignment, `if`/`elif`/`else`, `while`,
+`for ... in range(a, b, step)`, `break`, `continue`, `return`; calls of functions of the same kind
+(including itself) with at most six arguments. Anything else (a float, an `i32`, a `str`, a list, a
+class, `print`, a default argument, a decorator, a method, a call of a built-in) leaves the function
+to the stack-machine code. A call is only compiled when the name is an ordinary function that no
+special form of the language (`call_named` in `codegen.rs`) would claim first.
+
+The IR (`ir/mod.rs`): a function is a list of blocks; a block is a list of instructions and one
+terminator. Values are virtual registers (`V`, the parameters first) or immediates.
+
+| Instruction | Meaning |
+|---|---|
+| `Mov(d, a)` | `d = a` |
+| `Bin(d, op, a, b)` | `Add Sub Mul` trap on overflow in a checked build and wrap in a release build; `AddW` never traps (the counter of a `for`); `Div Mod` truncate toward zero and trap on a zero divisor; `And Or Xor`; `Shl Shr` trap (checked) or mask (release) an amount outside 0..64 |
+| `Neg(d, a)`, `Compl(d, a)`, `NotB(d, a)` | `-a` (traps on the minimum in a checked build), `~a`, `not a` |
+| `Cmp(d, cc, a, b)` | `d = (a cc b)` as 0 or 1 |
+| `Call(d, sym, args)` | System V call |
+| terminators | `Jmp(b)`, `Br(cc, a, b, then, else)` (compare and branch), `Ret(a)` |
+
+Traps are part of the meaning: `opt.rs` never removes or reorders an instruction that can trap, and
+folds only when the operation would not have trapped. Division by a constant uses the same sequences
+as the peephole optimizer (`optimize::signed_div`: shifts for powers of two, a magic multiplication
+otherwise), and the traps jump to the same two stubs with the same messages.
+
+Allocation: `rax`, `rcx`, `rdx` are scratch. A value live across a call gets a callee-saved
+register (saved in the prologue, restored before each `ret`) or a stack slot; the others prefer
+caller-saved registers. Each instruction reads its operands at one point and writes its result at the
+next, so a value read by an instruction may share a register with the value it defines. When there is
+no free register the interval with the lowest use count (loop depth weighted) is spilled. Argument
+registers are filled with a parallel move that breaks cycles through `rax`.
+
+Switches: `SETOC_IR=0` (and `--no-opt`) keep the stack-machine code for every function, which is how
+the fuzzer compares the two. `tools/fuzz/fuzz_ir.py` generates random subset programs (loops, branches,
+calls, recursion, variable divisors and shift amounts, 16 to 24 simultaneously live values) and
+requires identical output, exit status and trap messages with the path off and on, in debug and
+release mode.
 
 ## The low-level IR (`compiler/src/lir.rs`)
 
@@ -75,12 +127,14 @@ Run by `optimize::run` (`--no-opt` skips all of them; `SETOC_REGALLOC=0` skips o
 ```text
 setoc prog.seto --emit-asm -o prog.s       the assembly
 setoc prog.seto --emit-ir  -o prog.s       the same, with `# regalloc:` comments naming which
-                                           slot or global went into which register, and why
+                                           slot or global went into which register, and why; a function
+                                           from the IR back end carries `# seto-ir` after its prologue
 setoc prog.seto --dump-types -o prog.s     the assembly, with a `# types:` comment per declared variable:
                                            function, name, type, ownership kind (Owned, Ref, MutRef) and
                                            frame slot, plus the globals; `grep '^# types: main'` for yours
 setoc prog.seto --emit-asm --no-opt        the code generator's own output, before the passes
 SETOC_REGALLOC=0 setoc prog.seto ...       everything except register promotion
+SETOC_IR=0 setoc prog.seto ...             everything except the IR back end
 ```
 
 ## How to add a pass
@@ -100,9 +154,15 @@ SETOC_REGALLOC=0 setoc prog.seto ...       everything except register promotion
 
 * **A checker that produces a typed program.** Types, ownership and `match` checks still run inside
   the code generator. Error messages and their line numbers depend on that traversal order, so a
-  separate checker has to reproduce all of them.
-* **A typed, three-address IR** between the checker and the backend, and IR-level optimizations on
-  it (constant propagation, inlining, dead code across statements, removal of redundant drops).
-* **A full register allocator.** Promotion gives each hot variable one register for the whole
-  function; expression temporaries still flow through `rax`, `rcx` and the stack, and live ranges
-  are not split.
+  separate checker has to reproduce all of them. The IR back end sidesteps this: it only sees
+  functions the checker has already accepted.
+* **The IR for the whole language.** It covers `i64` and `bool` functions. Floats, the other integer
+  widths, strings, lists, classes and enums, closures, and the top-level code of a program (whose
+  variables are globals) still go through the stack machine and the assembly passes. Extending the
+  IR means giving it more types and calls into the runtime, with explicit moves and drops for the
+  heap values.
+* **More IR optimizations.** There is no common subexpression elimination, loop-invariant code
+  motion, loop rotation, inlining, or shrink-wrapping of the callee-saved registers.
+* **A register allocator for the stack-machine code.** There, promotion gives each hot variable one
+  register for the whole function; expression temporaries still flow through `rax`, `rcx` and the
+  stack, and live ranges are not split.
