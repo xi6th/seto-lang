@@ -76,6 +76,9 @@ Run by `optimize::run` (`--no-opt` skips all of them; `SETOC_REGALLOC=0` skips o
 setoc prog.seto --emit-asm -o prog.s       the assembly
 setoc prog.seto --emit-ir  -o prog.s       the same, with `# regalloc:` comments naming which
                                            slot or global went into which register, and why
+setoc prog.seto --dump-types -o prog.s     the assembly, with a `# types:` comment per declared variable:
+                                           function, name, type, ownership kind (Owned, Ref, MutRef) and
+                                           frame slot, plus the globals; `grep '^# types: main'` for yours
 setoc prog.seto --emit-asm --no-opt        the code generator's own output, before the passes
 SETOC_REGALLOC=0 setoc prog.seto ...       everything except register promotion
 ```

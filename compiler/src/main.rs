@@ -48,6 +48,7 @@ options:
   --no-libc        link with ld only: no libc, no g++ (also SETO_NOLIBC=1); needs a runtime without C++
   --runtime        the file is a runtime-mode source (low-level layer, no prelude), not a program
   --emit-ir        like --emit-asm, with the register allocator's decisions as `# regalloc:` comments
+  --dump-types     like --emit-asm, with a `# types:` comment per declared variable (type, ownership, slot)
   --emit-runtime   write the generated assembly of the runtime's own Seto sources (-o file, default stdout)
   --version, -V    print the compiler version
   -h, --help       show this help
@@ -334,6 +335,10 @@ fn main() {
             "--emit-runtime" => emit_runtime = true,
             "--emit-ir" => {
                 emit_ir = true;
+                emit_asm = true;
+            }
+            "--dump-types" => {
+                codegen::set_dump_types(true);
                 emit_asm = true;
             }
             "--release" | "-O" => checked = false,

@@ -28,6 +28,34 @@ memory, arguments are pushed then popped into registers) and calls into the C++ 
 `float_math` is mostly bound by the latency of `divsd` and the loop-carried memory dependency of the
 global accumulator; closing the gap needs register allocation, not peepholes.
 
+## Register promotion (compiler/src/regalloc.rs)
+
+The peephole optimizer above still leaves locals and top-level variables in memory. Register promotion
+keeps the hottest ones in `rbx`, `r12`..`r15` (see docs/COMPILER.md), deletes write-only locals, and
+folds the `mov rax, ...` chains that leaves behind. `cvtsi2sd` is now preceded by `pxor` (it only writes
+the low half of its register, so it waited on whatever last wrote it).
+
+Same machine, quiet, best of 5, `--release`, compiler built from the commit before this work against
+the one after it (the outputs of all benchmarks are identical):
+
+| benchmark | before | after | speedup |
+|---|---:|---:|---:|
+| float_math | 0.504 | 0.108 | **4.65x** |
+| loop_sum | 0.200 | 0.132 | **1.51x** |
+| nested | 0.048 | 0.035 | **1.40x** |
+| match_heavy | 0.112 | 0.088 | 1.27x |
+| class_calls | 0.108 | 0.092 | 1.18x |
+| list_ops | 0.044 | 0.039 | 1.13x |
+| string_build | 0.039 | 0.038 | 1.03x |
+| fib | 0.171 | 0.173 | 0.99x |
+
+`float_math` gained most because of the false dependency, not the registers. `fib` does not change: its
+variables are used too few times per call to be worth a save and restore, and its cost is the call
+itself. `string_build` is memcpy-bound, `list_ops` is bound by calls into the runtime. What is left
+against C is the stack machine (expression temporaries still flow through `rax`, `rcx` and the stack)
+and no inlining; both need an IR the optimizer can work on (docs/COMPILER.md, "What is not here yet").
+`SETOC_REGALLOC=0` turns the promotion off for comparisons.
+
 ## What the optimizer does (compiler/src/optimize.rs)
 
 * `push rax / mov rax, S / mov rcx, rax / pop rax` becomes `mov rcx, S`; `push R1 / pop R2` becomes a move.

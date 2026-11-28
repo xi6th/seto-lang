@@ -149,6 +149,7 @@ pub struct Gen {
     exports: Vec<String>,     // symbols of `@export` functions, made global
     rt_data: String,          // initialized data of a runtime source's constant globals and tables
     cur: Cur,
+    var_log: Vec<String>, // `--dump-types`: one line per declared variable
     labels: usize,
     depth: usize, // 8-byte temporaries currently pushed (for 16-byte call alignment)
     nslots: usize,
@@ -161,6 +162,14 @@ pub struct Gen {
 }
 
 type R<T> = Result<T, String>;
+
+static DUMP_TYPES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// `--dump-types`: have the code generator report the type and ownership kind of every variable it
+/// declares, as `# types:` comment lines at the top of the assembly.
+pub fn set_dump_types(on: bool) {
+    DUMP_TYPES.store(on, std::sync::atomic::Ordering::Relaxed);
+}
 
 fn always_returns(stmts: &[Stmt]) -> bool {
     match stmts.last() {
@@ -266,6 +275,7 @@ impl Gen {
             exports: Vec::new(),
             rt_data: String::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None, closure: false },
+            var_log: Vec::new(),
             labels: 0,
             depth: 0,
             nslots: 0,
@@ -463,6 +473,15 @@ impl Gen {
         descriptors.push_str(&self.fn_value_data());
 
         let mut out = String::new();
+        for line in &self.var_log {
+            out.push_str(line);
+            out.push('\n');
+        }
+        for (name, ty) in &self.globals {
+            if DUMP_TYPES.load(std::sync::atomic::Ordering::Relaxed) {
+                let _ = writeln!(out, "# types: global {name}: {ty}");
+            }
+        }
         out.push_str(".intel_syntax noprefix\n.section .rodata\n");
         for (i, s) in self.strings.iter().enumerate() {
             let _ = write!(out, ".balign 8\n.LC{i}:\n    .quad -1, 1, {}\n    .ascii \"", s.len());
@@ -699,6 +718,9 @@ impl Gen {
         let slot = self.new_slot();
         if kind == Kind::Owned && ty.is_heap() {
             self.owned_slots.push(slot);
+        }
+        if DUMP_TYPES.load(std::sync::atomic::Ordering::Relaxed) {
+            self.var_log.push(format!("# types: {}: {name}: {ty} ({kind:?}, slot {slot})", self.cur.sym));
         }
         self.vars.insert(name, Var { slot, ty, kind, env: None, assignable: true });
         slot
