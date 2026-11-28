@@ -152,7 +152,7 @@ SETOC_IR=0 setoc prog.seto ...             everything except the IR back end
 3. Be conservative: when an instruction is not on your whitelist, treat it as a barrier or skip the
    function. Add unit tests that feed assembly text in and compare the text that comes out.
 4. The suite is the proof: `./x test` and `tests/run_modes.sh` (optimizer on and off must agree),
-   `tests/asan.sh`, and the fuzzers in `tools/fuzz/`. `tests/runtime/` compiles the runtime with the
+   and the fuzzers in `tools/fuzz/`. `tests/runtime/` compiles the runtime with the
    same passes and is the first thing to break when a pass is wrong.
 
 ## What is not here yet
