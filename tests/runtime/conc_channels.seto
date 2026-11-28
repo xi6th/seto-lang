@@ -295,4 +295,5 @@ def main() -> i64:
     atomic_release(out)
     atomic_release(bad)
     atomic_release(sum)
+    wait_all()                      # what generated code does before main returns: frees the task records
     return 0
