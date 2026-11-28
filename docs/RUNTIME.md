@@ -18,6 +18,8 @@ runtime/
   core/sys.seto        system calls, start-up, exit, fatal errors, the leak report, argv/envp
   core/print.seto      the string object and the print family
   core/conc.seto       tasks, channels, atomics, sleep: clone, futexes, mmap'd stacks
+  core/io.seto         standard input by lines, whole files, the environment, args(), print pieces, errno texts
+  core/net.seto        tcp_open: address literals, /etc/hosts, a DNS resolver, the connect with a timeout
   start.s              _start (only for programs linked without libc)
   thread.s             rt_clone (start a thread), the per-thread register (rt_tls_*), a weak rt_drop
   rt.cpp, stdlib_rt.cpp, dict_rt.cpp, fmt.cpp     the C++ that is left
@@ -230,6 +232,71 @@ blocks above 32 KiB it was 13x slower.
 `rt_print_str`, `rt_print_int`, `rt_print_uint`, `rt_print_bool`, each as a single `write` so lines from
 different threads never mix.
 
+### Input, files, the environment (`core/io.seto`)
+
+The Result/Option wrappers of `library/std/stdlib.seto` talk to this file in two steps: `rt_rl_next`,
+`rt_file_read`, `rt_file_write` or `rt_env_get` leave their text in a shared scratch buffer and answer 1
+or 0; `rt_io_take()` then copies the buffer into a fresh string (the same protocol the C++ `g_io` string
+had; the two steps are not atomic across threads).
+
+* **`rt_rl_next`: standard input by lines.** Reads blocks of 8 KiB into a buffer and hands out one line at
+  a time without its `\n` and without one `\r` before it (so `x\r\r\n` is `x\r`); a last line without a
+  newline still counts; a line longer than the buffer is assembled from several blocks. After the end of
+  input (or a read error) it answers 0 for good, like stdio's sticky EOF. A test gives a program its input
+  with a `NAME.in` file next to it.
+* **`rt_file_read` / `rt_file_write`**: `open`/`read`/`write`/`close` (a whole file at once; `O_WRONLY |
+  O_CREAT | O_TRUNC`, mode 0666). A failure leaves `cannot open PATH: reason` (or `cannot write ...`) in
+  the buffer, the reason being glibc's `strerror` text. Two quirks are kept on purpose because the C++
+  had them: a read error after a successful open (a directory) ends the file, so reading a directory is
+  `Ok("")`; and a short write is not reported.
+* **`rt_strerror(errno)`**: the table is a copy of glibc's texts for errno 0..133 (`tools/gen_strerror.py`
+  regenerates it from the C library; an unassigned number is `Unknown error N`).
+* **`rt_env_get(name)`** looks in the environment block (`rt_getenv`); an empty name is never found.
+  **`rt_args()`** builds the list of `argv[1..]`. With libc, `rt_set_args` is called from a C++ constructor
+  (glibc hands `argc`/`argv` to constructors); it disappears with the C++.
+* **`rt_write_int`, `_uint`, `_bool`, `_str`**: the pieces of `print(a, b, sep=..., end=...)`, one write
+  each. (`rt_write_float`, `_list`, `_obj` and `_dict` need the number and object printing and are still C++.)
+
+### The network (`core/net.seto`)
+
+`rt_tcp_open(host, port)` is the builtin `tcp_open`: does the port accept a connection? There is no
+libc, so no `getaddrinfo`; the file contains everything a host name goes through, in glibc's order:
+
+1. **`*`** means the loopback addresses (127.0.0.1 and ::1), as it did with `getaddrinfo`.
+2. **An address literal**: IPv4 in every `inet_aton` form (`127.1`, `0x7f.1`, `0177.0.0.1`, `2130706433`;
+   one to four numbers in C notation, the last filling the remaining bytes), IPv6 as `inet_pton` reads
+   it (`::`, an IPv4 tail, up to four hex digits per group) with an optional `%zone` (an interface name
+   for link-local addresses, found through `/sys/class/net/NAME/ifindex`, or a number). The fully
+   qualified forms `1.` and `0x7f.` are read as numbers too, except 255.255.255.255 (glibc's quirk: that
+   path is the old `inet_addr`). `tests/runtime/net_literal.seto` is generated from the C library's own
+   parser over about 640 strings (`tools/fuzz/gen_net_literal.py`), and agrees on all of them.
+3. **`/etc/hosts`**: `address name alias...`, `#` comments, names compared without regard to case, both
+   families.
+4. **DNS**, with the nameservers, `search`/`domain` list and `options ndots/timeout/attempts` of
+   `/etc/resolv.conf` (defaults: nameserver 127.0.0.1, ndots 1, timeout 1 s, 2 attempts, i.e. one retry).
+   A name with a trailing dot is absolute; a name with at least `ndots` dots is tried as it is first, any
+   other is tried with the search domains first. For one name: an **A query** over UDP to each nameserver
+   in turn (one second to answer, then the next server, then a second round), answers whose id does not
+   match are ignored, **SERVFAIL or REFUSED moves on to the next server**, NXDOMAIN ends it, a **truncated
+   answer is asked again over TCP**, compression pointers are decoded (with a jump limit), and a CNAME
+   chain is followed (the answer's own A records are used; an answer holding only a CNAME is asked again
+   for its target). Then, only if no A address accepted the connection, an **AAAA query** the same way.
+   So an open port found through an A record never pays for an AAAA query.
+5. **The connect**: a non-blocking `socket`/`connect`, `poll` for one second, `SO_ERROR`. The addresses
+   are tried in turn; the first that accepts wins. The port is taken modulo 65536 and a negative port
+   is not a service (both as `getaddrinfo` did).
+
+All of one call's state is in a block allocated for it (offsets in the file's header comment), so tasks may
+call `tcp_open` concurrently. Nothing is cached: every call reads `/etc/hosts` and `/etc/resolv.conf` again
+and sends its queries again (as glibc without nscd did).
+
+**Test hooks.** `SETO_HOSTS` and `SETO_RESOLV_CONF` name other files than `/etc/hosts` and
+`/etc/resolv.conf`; when `SETO_RESOLV_CONF` is set a nameserver may carry a port (`nameserver
+127.0.0.1:5353`, `nameserver [::1]:5353`), which plain resolv.conf files cannot express. They exist so the tests
+can run a fake DNS server on a high port; leave them unset otherwise. `rt_net_literal(host, out)` and
+`rt_net_resolve(host, out, max)` are exported for the runtime-mode tests (the literal parser, and the full
+resolution without connecting).
+
 ### Starting a thread (`thread.s`)
 
 `rt_clone(fn, arg, stack_top, flags, ctid)` creates a thread running `fn(arg)` on the stack ending at
@@ -336,6 +403,24 @@ tasks: 0.30 s (0.68 s); 20000 spawn-and-join rounds: 0.39 s (0.46 s).
   `tests/run-pass/conc_stress.seto` and `tests/run-fail/task_panic.seto` do the same through the
   library classes, with the leak counter. `tests/stress_conc.sh` (`./x stress [n]`) repeats them n
   times (default 100) and demands identical output every time.
+* **Input and output** (`tests/run-pass/io_*.seto`, `tests/runtime/io_strerror.seto`): stdin by lines
+  against a 95 KB input (CRLF, empty lines, lines straddling the read buffer, no final newline), whole
+  files (round trips, truncation, 320 KB, every failure with its glibc text), the environment and
+  arguments (`NAME.args`, one per line), the print pieces with the 64-bit extremes, and the errno table
+  against `strerror` for 145 values. The expected outputs of the `io_*` tests were produced by the C++
+  implementation they replaced, so they pin its behaviour byte for byte.
+  A run-pass or run-fail test may have `NAME.in` (its stdin) and `NAME.args`; the runner exports
+  `SETO_TEST_VAR`, `SETO_TEST_VAR2`, `SETO_TEST_EMPTY`, `SETO_TEST_EQ` and, as root, `SETO_TEST_ROOT`
+  (the permission-denied checks are skipped then).
+* **The network** (`tests/net/`): `tests/run.sh` starts `tests/net/server.py` once (through
+  `tests/net/env.sh`, which `tests/asan.sh` shares) and stops it at the end; it is skipped without
+  python3. The server is local only: an open port, the same on `::1`, a closed port, a port whose accept
+  queue is full (a connect just hangs), a hosts file, and two fake nameservers (UDP and TCP) with a zone of
+  deliberately awkward names: CNAME chains, a CNAME-only answer, NXDOMAIN, NODATA, truncation, a dropped
+  query, SERVFAIL on the first server, a wrong id first, an AAAA query never answered, search domains.
+  Tests whose name starts with `net_` get its ports, hosts file and resolv.conf (`net_tcp.seto` end to
+  end through `tcp_open`; `tests/runtime/net_resolve*.seto` the resolver without libc, including the one
+  second and two second waits); `netreal_` tests get the ports only and so see the real `/etc/hosts`.
 * `tests/compile-fail/lowlevel_*.seto` check that a user program cannot use the low-level layer;
   `tests/run-pass/lowlevel_names_are_free.seto` that a program may use those names for its own functions.
 * The existing suite (`tests/run-pass`, `tests/modules`, ...) runs against the ported pieces unchanged:
@@ -375,7 +460,7 @@ Static helpers used everywhere: `list_alloc`, `list_push`, `obj_alloc`, `tuple_a
 | `rt_float_rem` | `fmod` | exact `fmod` on the bits (align exponents, subtract) |
 | `rt_f2i` `rt_u64_to_f64` | `ldexp`, `isnan` | bit tests and `f64_to_i64`; exact for the unsigned range |
 | `rt_sleep_ms` | `usleep` | `nanosleep` (syscall 35) |
-| `rt_tcp_open` | `getaddrinfo`, `socket`, `fcntl`, `connect`, `poll`, `getsockopt`, `close`, `freeaddrinfo`, `errno` | raw syscalls: `socket` 41, `fcntl` 72 (`O_NONBLOCK`), `connect` 42, `poll` 7, `getsockopt` 55, `close` 3; **a resolver of our own**: numeric addresses, then `/etc/hosts`, then a UDP query (A, then AAAA) to the first `nameserver` of `/etc/resolv.conf` (one retry, 1 s timeout) |
+| ~~`rt_tcp_open`~~ | | **Done** (`core/net.seto`: own resolver, raw sockets). |
 | `LeakInit` (static constructor), `rt_init_c`, `rt_set_leak_hook` | `atexit`, `environ` | disappears: `rt_start` does it |
 
 ### `stdlib_rt.cpp` (560 lines)
@@ -388,11 +473,11 @@ Static helpers used everywhere: `list_alloc`, `list_push`, `obj_alloc`, `tuple_a
 | math: `rt_sqrt floor ceil round trunc sin cos tan asin acos atan exp log log10 log2 pow atan2 hypot` (the `F1`/`F2` macros) | libm | `f64_sqrt` / `f64_floor` / `f64_ceil` / `f64_trunc` are single instructions; `round` is half away from zero (not `round_even`); the transcendental ones need fdlibm-style implementations (argument reduction plus polynomials). **Compare with glibc over a large sample**: tests print these values to 17 digits |
 | `rt_gcd rt_ipow rt_rand_seed rt_rand_int` | none | straight port (xorshift state in a global) |
 | `rt_time_ms` | `gettimeofday` | `clock_gettime` (syscall 228) or `gettimeofday` (96) |
-| `rt_args` | `fopen("/proc/self/cmdline")` | `rt_argc()` / `rt_argv()` |
-| `rt_rl_next rt_io_take` | `getline`, `free` (libc), `std::string g_io` | a buffered read loop on fd 0 with `rt_read`; a global `buf.seto` buffer |
-| `rt_file_read rt_file_write` | `fopen`, `fread`, `fwrite`, `fclose`, `strerror` | `open` 2, `read`, `write`, `close`; **a table of the `strerror` messages** the tests and users see (`No such file or directory`, ...): index by errno |
-| `rt_env_get` | `getenv` | `rt_getenv` |
-| `rt_write_int/uint/float/bool/str/list/obj` (print without a newline) | `std::string`, `snprintf` | the same helpers as `rt_print_*` |
+| ~~`rt_args`~~ | | **Done** (`core/io.seto`, from `rt_argc`/`rt_argv`). |
+| ~~`rt_rl_next rt_io_take`~~ | | **Done** (`core/io.seto`). |
+| ~~`rt_file_read rt_file_write`~~ | | **Done** (`core/io.seto`, with the `strerror` table). |
+| ~~`rt_env_get`~~ | | **Done** (`core/io.seto`). |
+| `rt_write_float`, `rt_write_list`, `rt_write_obj` (and `rt_write_dict` in `dict_rt.cpp`) | `std::string`, `fmt_float` | `rt_write_int/uint/bool/str` are **done** (`core/io.seto`); these need the shortest float printer and the object repr, then are the same one-`write` helpers |
 | `rt_list_sort sorted reverse reversed clear insert remove pop_at index count extend min max sum_int sum_float` | `std::stable_sort`, `std::reverse` | merge sort, loops; keep the exact error messages (`min() of an empty list`, ...) |
 
 ### `dict_rt.cpp` (249 lines)
@@ -434,7 +519,7 @@ it), and run `./x all`.
    string methods of `stdlib_rt.cpp`; `buf.seto`; `dict_rt.cpp`).
 2. **Numbers** (float printing and parsing, `fmt.cpp`, libm, integer parsing).
 3. **Concurrency and time** (`conc.cpp`, futexes, `rt_sleep_ms`: done; `rt_time_ms` is with the numbers).
-4. **I/O and network** (`rt_rl_next`, files, `strerror`, `rt_tcp_open` with the resolver).
+4. **I/O and network**: done (`core/io.seto`, `core/net.seto`).
 
 They touch different files, so they merge cleanly; the shared contracts are the ABI and layouts above,
 `seto_g_LIVE` for the leak count, `rt_alloc_set_threaded()` before any thread, and `buf.seto` (fork 1

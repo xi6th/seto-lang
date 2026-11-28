@@ -1,0 +1,3 @@
+# Test inputs are bytes, not text: io_stdin.in has carriage returns and a last line without a newline.
+tests/**/*.in -text
+tests/**/*.out -text

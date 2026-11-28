@@ -1,0 +1,18 @@
+7
+[one] 3
+[two words] 9
+[] 0
+[--flag=3] 8
+[ünï] 5
+[  spaced] 8
+[-] 1
+env SETO_TEST_VAR: Option[str].Some('from_env')
+env SETO_TEST_VAR2: Option[str].Some('other')
+env SETO_TEST_EMPTY: Option[str].Some('')
+env SETO_TEST_EQ: Option[str].Some('a=b=c')
+env SETO_TEST_MISSING: Option[str].Nothing
+env SETO_TEST: Option[str].Nothing
+env SETO_TEST_VAR=from_env: Option[str].Nothing
+env : Option[str].Nothing
+env seto_test_var: Option[str].Nothing
+8

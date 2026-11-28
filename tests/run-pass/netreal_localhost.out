@@ -1,0 +1,5 @@
+hosts override unset: true
+localhost: true
+LOCALHOST: true
+localhost, closed port: false
+127.0.0.1: true

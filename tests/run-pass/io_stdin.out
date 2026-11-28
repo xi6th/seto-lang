@@ -1,0 +1,37 @@
+name? [Ada]
+2: 11 [second line]
+3: 0 []
+4: 0 []
+5: 10 [  padded  ]
+6: 2 [x]
+7: 10 [tab	inside]
+8: 29 [semi;colon "quote" back\slash]
+9: 10000 bytes, abcdef...efghij
+10: 8190 bytes, aaaaaa...aaaaaa
+400: 33 [line-384 wwwwwwwwwwwwwwwwwwwwwwww]
+401: 34 [line-385 wwwwwwwwwwwwwwwwwwwwwwwww]
+402: 35 [line-386 wwwwwwwwwwwwwwwwwwwwwwwwww]
+403: 36 [line-387 wwwwwwwwwwwwwwwwwwwwwwwwwww]
+404: 37 [line-388 wwwwwwwwwwwwwwwwwwwwwwwwwwww]
+405: 38 [line-389 wwwwwwwwwwwwwwwwwwwwwwwwwwwww]
+406: 39 [line-390 wwwwwwwwwwwwwwwwwwwwwwwwwwwwww]
+407: 40 [line-391 wwwwwwwwwwwwwwwwwwwwwwwwwwwwwww]
+408: 41 bytes, line-3...wwwwww
+409: 42 bytes, line-3...wwwwww
+410: 43 bytes, line-3...wwwwww
+411: 44 bytes, line-3...wwwwww
+412: 45 bytes, line-3...wwwwww
+413: 46 bytes, line-3...wwwwww
+414: 47 bytes, line-3...wwwwww
+415: 48 bytes, line-3...wwwwww
+416: 9 [line-400 ]
+417: 0 []
+418: 0 []
+419: 0 []
+420: 20 [last-without-newline]
+lines: 419
+bytes: 95208
+lines ending in a carriage return: 1
+Option[str].Nothing
+Option[str].Nothing
+done

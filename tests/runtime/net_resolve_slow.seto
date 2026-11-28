@@ -1,0 +1,64 @@
+# The resolver's timeouts, without libc (one second each): a query the first nameserver drops is answered
+# by the next one; a query both drop is answered at the second attempt. See tests/net/server.py.
+from lib.rtest import say, line, write
+
+@extern("rt_net_resolve")
+def net_resolve(host: ptr, out: ptr, max: i64) -> i64:
+    pass
+
+OUT: ptr = zeros(512)
+TS: ptr = zeros(16)
+
+NAME: ptr = zeros(64)
+SUFFIX_FLAKY: ptr = cstr(".flaky.test")
+SUFFIX_RETRY: ptr = cstr(".retry.test")
+
+@extern("rt_strlen")
+def strlen(s: ptr) -> i64:
+    pass
+
+# NAME = "t<milliseconds>" + suffix: a name no earlier run has used (the server counts queries per name)
+def make_name(suffix: ptr):
+    v = now_ms()
+    n = 0
+    t = v
+    while t != 0:
+        n += 1
+        t = t // 10
+    store8(NAME, 116)
+    k = n
+    while v != 0:
+        store8(NAME + k, 48 + v % 10)
+        v = v // 10
+        k -= 1
+    memcpy(NAME + 1 + n, suffix, strlen(suffix) + 1)
+
+def now_ms() -> i64:
+    syscall(228, 1, TS)
+    return load64(TS) * 1000 + load64(TS + 8) // 1000000
+
+def yesno(ok: bool):
+    if ok:
+        line(lit("yes"))
+    else:
+        line(lit("NO"))
+
+@export("main")
+def main() -> i64:
+    make_name(SUFFIX_FLAKY)
+    t = now_ms()
+    n = net_resolve(NAME, OUT, 16)
+    dt = now_ms() - t
+    say(lit("flaky.test: addresses "))
+    write(1, lit("0123456789") + 24 + n, 1)
+    say(lit(", waited about one second: "))
+    yesno(dt >= 900 and dt < 1900)
+    make_name(SUFFIX_RETRY)
+    t = now_ms()
+    n = net_resolve(NAME, OUT, 16)
+    dt = now_ms() - t
+    say(lit("retry.test: addresses "))
+    write(1, lit("0123456789") + 24 + n, 1)
+    say(lit(", waited about two seconds: "))
+    yesno(dt >= 1900 and dt < 3900)
+    return 0

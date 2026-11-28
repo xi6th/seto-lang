@@ -1,0 +1,84 @@
+# Whole files: write_file and read_file on raw system calls. Round trips (empty, binary-ish, bigger than
+# one read), truncation of an existing file, and every failure the user can meet, with the texts glibc's
+# strerror gives ("cannot open PATH: No such file or directory").
+base = "/tmp/seto_io_files_test"
+
+def show_read(label: ref[str], path: ref[str]):
+    match read_file(path):
+        case Ok(text):
+            print(label + ": Ok, " + str(len(text)) + " bytes")
+        case Err(e):
+            print(label + ": " + e)
+
+def show_write(label: ref[str], path: ref[str], text: ref[str]):
+    match write_file(path, text):
+        case Ok(n):
+            print(label + ": Ok " + str(n))
+        case Err(e):
+            print(label + ": " + e)
+
+print("== round trips")
+path = base + ".txt"
+show_write("write", path, "hello\nworld\n")
+match read_file(path):
+    case Ok(text):
+        print(text == "hello\nworld\n")
+        print(text.splitlines())
+    case Err(e):
+        print(e)
+show_write("write empty", path, "")
+match read_file(path):
+    case Ok(text):
+        print("empty file reads as [" + text + "], " + str(len(text)))
+    case Err(e):
+        print(e)
+show_write("write long", path, "a long first version of the text")
+show_write("write short (truncates)", path, "short")
+match read_file(path):
+    case Ok(text):
+        print(text)
+    case Err(e):
+        print(e)
+show_write("write binary-ish", path, "a\0b\r\n\t\\ \"q\" end")
+match read_file(path):
+    case Ok(text):
+        print(len(text))
+        print(text == "a\0b\r\n\t\\ \"q\" end")
+    case Err(e):
+        print(e)
+big = "0123456789"
+for i in range(15):
+    big = big + big
+show_write("write big", path, big)
+match read_file(path):
+    case Ok(text):
+        print(str(len(text)) + " " + str(text == big))
+    case Err(e):
+        print(e)
+show_read("dev/null", "/dev/null")
+match read_file("/proc/version"):
+    case Ok(text):
+        print("procfs file (reported size 0): " + str(text.startswith("Linux version")))
+    case Err(e):
+        print(e)
+
+print("== failures")
+show_read("missing file", "/tmp/seto_no_such_dir/none.txt")
+show_write("missing directory", "/tmp/seto_no_such_dir/none.txt", "x")
+show_read("through a file", "/dev/null/x")
+show_write("through a file (write)", "/dev/null/x", "x")
+show_read("empty path", "")
+show_write("empty path (write)", "", "x")
+match read_file("/tmp/" + "a" * 5000):
+    case Ok(_):
+        print("name too long: ?")
+    case Err(e):
+        print("name too long: " + str(len(e)) + " chars, ends with [" + e[len(e) - 18:len(e)] + "]")
+show_write("a directory", "/tmp", "x")
+show_read("a directory (reads as empty)", "/tmp")
+if env_var("SETO_TEST_ROOT").is_none():
+    show_write("permission denied", "/proc/version", "x")
+    show_read("permission denied (read)", "/proc/1/mem")
+else:
+    print("permission denied: cannot write /proc/version: Permission denied")
+    print("permission denied (read): cannot open /proc/1/mem: Permission denied")

@@ -19,8 +19,6 @@ static Str *mkstr(const char *p, long n) {
 
 static bool is_ws(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
 
-static std::string g_io;  // scratch for the Result/Option-returning I/O wrappers in stdlib.seto
-
 extern "C" {
 // ---------------------------------------------------------------- strings
 Str *rt_str_upper(Str *s) {
@@ -349,73 +347,14 @@ long rt_rand_int(long lo, long hi) {  // inclusive on both ends, like Python's r
 
 // rt_exit is Seto now (runtime/core/sys.seto): it runs the leak report, then leaves the process.
 
-List *rt_args() {  // the program's arguments after its own name
-    List *l = list_alloc(4, T_STR);
-    FILE *f = std::fopen("/proc/self/cmdline", "rb");
-    if (!f) return l;
-    std::string all;
-    char buf[4096];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) all.append(buf, n);
-    std::fclose(f);
-    size_t i = 0;
-    bool first = true;
-    while (i < all.size()) {
-        size_t e = all.find('\0', i);
-        if (e == std::string::npos) e = all.size();
-        if (!first) list_push(l, (long)mkstr(all.data() + i, (long)(e - i)));
-        first = false;
-        i = e + 1;
-    }
-    return l;
-}
-
-long rt_rl_next() {  // read a line into the scratch buffer; 0 at end of input
-    char *line = nullptr;
-    size_t cap = 0;
-    ssize_t n = getline(&line, &cap, stdin);
-    if (n < 0) { std::free(line); return 0; }
-    if (n > 0 && line[n - 1] == '\n') n--;
-    if (n > 0 && line[n - 1] == '\r') n--;
-    g_io.assign(line, (size_t)n);
-    std::free(line);
-    return 1;
-}
-
-Str *rt_io_take() { return mkstr(g_io.data(), (long)g_io.size()); }
-
-long rt_file_read(Str *path) {
-    FILE *f = std::fopen(path->data, "rb");
-    if (!f) { g_io = std::string("cannot open ") + path->data + ": " + std::strerror(errno); return 0; }
-    g_io.clear();
-    char buf[8192];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) g_io.append(buf, n);
-    std::fclose(f);
-    return 1;
-}
-
-long rt_file_write(Str *path, Str *text) {
-    FILE *f = std::fopen(path->data, "wb");
-    if (!f) { g_io = std::string("cannot write ") + path->data + ": " + std::strerror(errno); return 0; }
-    std::fwrite(text->data, 1, (size_t)text->len, f);
-    std::fclose(f);
-    return 1;
-}
-
-long rt_env_get(Str *name) {
-    const char *v = std::getenv(name->data);
-    if (!v) return 0;
-    g_io = v;
-    return 1;
-}
+// Input, files, the environment, the arguments and the print pieces rt_write_int/uint/bool/str are Seto
+// now (runtime/core/io.seto). A program linked with libc learns argc and argv here: glibc passes them to
+// constructors. (rt_write_float, _list, _obj and _dict stay until the number and object printing move.)
+void rt_set_args(long argc, char **argv);
+__attribute__((constructor)) static void args_init(int argc, char **argv, char **) { rt_set_args(argc, argv); }
 
 // print() pieces, for print(a, b, sep=..., end=...)
-void rt_write_int(long v) { char b[32]; int n = std::snprintf(b, sizeof b, "%ld", v); rt_sys_write(1, b, n); }
-void rt_write_uint(long v) { char b[32]; int n = std::snprintf(b, sizeof b, "%lu", (unsigned long)v); rt_sys_write(1, b, n); }
 void rt_write_float(long bits) { char b[64]; int n = fmt_float(as_double(bits), b, sizeof b); rt_sys_write(1, b, n); }
-void rt_write_bool(long v) { if (v) rt_sys_write(1, "true", 4); else rt_sys_write(1, "false", 5); }
-void rt_write_str(Str *s) { rt_sys_write(1, s->data, s->len); }
 }
 
 static void write_repr(long tag, long v, bool as_str) {

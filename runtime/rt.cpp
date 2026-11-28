@@ -1,5 +1,4 @@
 // Seto Script runtime, C++ layer: built-in functions callable from compiled programs.
-#include <arpa/inet.h>
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -8,10 +7,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <fcntl.h>
-#include <netdb.h>
-#include <poll.h>
-#include <sys/socket.h>
 #include <unistd.h>
 
 // Heap objects share a header {rc, kind}. Every heap value has exactly one owner (the compiler moves
@@ -142,38 +137,7 @@ void rt_drop(void *p) {
 
 // rt_die, rt_panic and the rt_print_* family are Seto now: runtime/core/sys.seto and print.seto.
 
-// TCP connect check with a 1s timeout. Returns 1 if the port accepts a connection.
-long rt_tcp_open(Str *host_s, long port) {
-    const char *host = host_s->data;
-    char portstr[16];
-    std::snprintf(portstr, sizeof portstr, "%ld", port);
-    addrinfo hints{}, *res = nullptr;
-    hints.ai_family = AF_UNSPEC;
-    hints.ai_socktype = SOCK_STREAM;
-    if (getaddrinfo(host, portstr, &hints, &res) != 0) return 0;
-
-    long open = 0;
-    for (addrinfo *p = res; p && !open; p = p->ai_next) {
-        int fd = socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-        if (fd < 0) continue;
-        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-        int rc = connect(fd, p->ai_addr, p->ai_addrlen);
-        if (rc == 0) {
-            open = 1;
-        } else if (errno == EINPROGRESS) {
-            pollfd pfd{fd, POLLOUT, 0};
-            if (poll(&pfd, 1, 1000) == 1) {
-                int err = 0;
-                socklen_t len = sizeof err;
-                getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len);
-                open = (err == 0);
-            }
-        }
-        close(fd);
-    }
-    freeaddrinfo(res);
-    return open;
-}
+// rt_tcp_open (with its own resolver) is Seto now: runtime/core/net.seto.
 
 // ---- floats travel as raw 64-bit patterns in integer registers (see codegen).
 static double as_double(long bits) { double d; std::memcpy(&d, &bits, sizeof d); return d; }

@@ -1,0 +1,17 @@
+web.test: 5 of 5
+alias.test: 5 of 5
+chain.test: 5 of 5
+trunc.test: 5 of 5
+junk.test: 5 of 5
+svc: 5 of 5
+a.b: 5 of 5
+nope.test: 0 of 5
+127.0.0.1: 5 of 5
+seto-a.test: 5 of 5
+two.test: 5 of 5
+cnameonly.test: 5 of 5
+web.test.: 5 of 5
+empty.test: 0 of 5
+: 0 of 5
+*: 5 of 5
+connections to the closed port: 0
