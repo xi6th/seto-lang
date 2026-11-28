@@ -1,0 +1,21 @@
+# Name resolution through the machine's real /etc/hosts (this test gets the test servers' ports, but not
+# their SETO_HOSTS / SETO_RESOLV_CONF files; see tests/net/env.sh): localhost is in every hosts file.
+def port_of(name: str) -> i64:
+    match env_var(name):
+        case Some(v):
+            match parse_int(v):
+                case Ok(n):
+                    return n
+                case Err(e):
+                    return -1
+        case None:
+            return -1
+    return -1
+
+opened = port_of("SETO_NET_OPEN")
+closed = port_of("SETO_NET_CLOSED")
+print("hosts override unset: " + str(env_var("SETO_HOSTS").is_none()))
+print("localhost: " + str(tcp_open("localhost", opened)))
+print("LOCALHOST: " + str(tcp_open("LOCALHOST", opened)))
+print("localhost, closed port: " + str(tcp_open("localhost", closed)))
+print("127.0.0.1: " + str(tcp_open("127.0.0.1", opened)))

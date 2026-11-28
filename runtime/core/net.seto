@@ -311,6 +311,8 @@ def parse_v6(p: ptr, n: i64, out: ptr) -> i64:
 def if_index(name: ptr, n: i64) -> i64:
     if n <= 0 or n > 15:
         return 0
+    if memchr(name, 47, n) != 0:
+        return 0                                 # a name with a slash is no interface
     path = rt_alloc(64)
     memcpy(path, PATH_NETCLASS, 15)
     memcpy(path + 15, name, n)
@@ -446,7 +448,7 @@ def hosts_lookup(ctx: ptr, name: ptr, n: i64) -> i64:
             t0 = q
             while q < lend and load8(q) != 32 and load8(q) != 9 and load8(q) != 13:
                 q += 1
-            if q - t0 == n and same_nocase(t0, name, n) != 0:
+            if q > t0 and q - t0 == n and same_nocase(t0, name, n) != 0:
                 found = 1
         if found != 0 and a1 > a0:
             literal_into(ctx, a0, a1 - a0)
@@ -704,8 +706,14 @@ def skip_name(msg: ptr, n: i64, pos: i64) -> i64:
     return -1
 
 # Decode the name at pos (following compression pointers) as a dotted string into out (cap bytes,
-# NUL-terminated, no trailing dot). 1 if it worked.
+# NUL-terminated, no trailing dot). 1 if it worked; on failure out holds the empty string.
 def read_name(msg: ptr, n: i64, pos: i64, out: ptr, cap: i64) -> i64:
+    if read_name_into(msg, n, pos, out, cap) == 0:
+        store8(out, 0)
+        return 0
+    return 1
+
+def read_name_into(msg: ptr, n: i64, pos: i64, out: ptr, cap: i64) -> i64:
     o = 0
     jumps = 0
     while True:
@@ -864,9 +872,11 @@ def dns_query(ctx: ptr, name: ptr, qtype: i64) -> i64:
     ql = encode_name(name, pkt + 12)
     if ql == 0:
         return 0
-    syscall(318, ctx + O_TS, 2, 0)           # getrandom: the message id
-    store8(pkt, load8(ctx + O_TS))
-    store8(pkt + 1, load8(ctx + O_TS + 1))
+    store64(ctx + O_TS, 0)
+    syscall(318, ctx + O_TS, 2, 0)           # getrandom: the message id (mixed with the cycle counter)
+    tsc = rdtsc()
+    store8(pkt, load8(ctx + O_TS) ^ (tsc & 255))
+    store8(pkt + 1, load8(ctx + O_TS + 1) ^ ((tsc >> 8) & 255))
     store8(pkt + 2, 1)                       # flags: recursion desired
     store8(pkt + 3, 0)
     put_be16(pkt + 4, 1)                     # one question
@@ -992,6 +1002,8 @@ def dns_resolve(ctx: ptr, host: ptr, hn: i64, port: i64) -> i64:
 # collected and their number is returned. Otherwise 1 when a connection opened.
 def net_run(ctx: ptr, host: ptr, port: i64) -> i64:
     hn = rt_strlen(host)
+    if hn == 0:
+        return 0                              # an empty name is no host
     done = 0
     if hn == 1 and load8(host) == 42:        # "*": the loopback addresses
         lo = ctx + O_SA
@@ -1008,8 +1020,6 @@ def net_run(ctx: ptr, host: ptr, port: i64) -> i64:
     elif hosts_lookup(ctx, host, hn) > 0:
         done = 1
     if done == 0:
-        if hn == 0:
-            return 0
         r = dns_resolve(ctx, host, hn, port)
         if port >= 0:
             if r == 2:

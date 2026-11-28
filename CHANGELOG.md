@@ -11,6 +11,12 @@
   and a first set of services written in Seto and compiled by `setoc` itself: allocator, process, fatal
   errors, leak report, string allocation, printing. `setoc --no-libc` links with `ld` alone (so far only
   runtime-mode programs); `rt_clone` starts threads without pthreads.
+- Input and output in Seto too (`runtime/core/io.seto`, `net.seto`): standard input by lines, whole files with
+  glibc's error texts, the environment, `args()`, the print pieces, and `tcp_open` with a resolver of our own
+  (address literals, `/etc/hosts`, DNS over UDP with a TCP fallback, CNAME chains, search domains) on raw
+  sockets. The C++ versions are gone. Tests start a local fake DNS and TCP server (`tests/net/server.py`);
+  programs can have a `NAME.in` (stdin) and `NAME.args` next to them. `SETO_HOSTS` and `SETO_RESOLV_CONF`
+  are test hooks for the resolver.
 - Repository layout reorganized into `compiler/`, `library/`, `runtime/`, `tools/` and `tests/`, with
   a `./x` entry script.
 
