@@ -18,6 +18,16 @@
 //!     zero and -1 checks
 //!   * redundant reloads, jumps to the next line and unreachable code are removed
 
+/// The whole pipeline after code generation: the peephole optimizer, then register promotion
+/// (`regalloc.rs`, unless `SETOC_REGALLOC=0`). `annotate` adds `# regalloc:` comments (`--emit-ir`).
+pub fn run(asm: &str, checked: bool, annotate: bool) -> String {
+    let text = optimize(asm, checked);
+    if std::env::var("SETOC_REGALLOC").is_ok_and(|v| v == "0") {
+        return text;
+    }
+    crate::regalloc::promote(&text, annotate)
+}
+
 /// Optimize the assembly text of a whole program. `checked` says whether integer overflow
 /// checks are on (they appear in the text as `jo`/`jc`, which are always preserved).
 pub fn optimize(asm: &str, _checked: bool) -> String {

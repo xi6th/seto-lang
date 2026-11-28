@@ -138,7 +138,7 @@ fn spec(name: &str) -> Option<Spec> {
         "f64_round_even" => s(&[F], F64, &["movq xmm0, rdi", "roundsd xmm0, xmm0, 8", "movq rax, xmm0"]),
         "f64_abs" => s(&[F], F64, &["mov rax, rdi", "btr rax, 63"]),
         "f64_to_i64" => s(&[F], I64, &["movq xmm0, rdi", "cvttsd2si rax, xmm0"]),
-        "i64_to_f64" => s(&[W], F64, &["cvtsi2sd xmm0, rdi", "movq rax, xmm0"]),
+        "i64_to_f64" => s(&[W], F64, &["pxor xmm0, xmm0", "cvtsi2sd xmm0, rdi", "movq rax, xmm0"]),
         "rdtsc" => s(&[], U64, &["rdtsc", "shl rdx, 32", "or rax, rdx"]),
         // high 64 bits of the unsigned 128-bit product
         "mulhi" => s(&[W, W], U64, &["mov rax, rdi", "mul rsi", "mov rax, rdx"]),

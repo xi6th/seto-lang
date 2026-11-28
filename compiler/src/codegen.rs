@@ -1530,6 +1530,7 @@ impl Gen {
             ("str", Ty::Str) => (Ty::Str, Some("rt_str_clone")),
             ("float" | "f64", Ty::Int(IntTy::U64)) => (Ty::Float, Some("rt_u64_to_f64")),
             ("float" | "f64", Ty::Int(_) | Ty::Bool) => {
+                self.emit("pxor xmm0, xmm0"); // cvtsi2sd keeps the upper half of xmm0: break the dependency on its last writer
                 self.emit("cvtsi2sd xmm0, rax");
                 self.emit("movq rax, xmm0");
                 (Ty::Float, None)

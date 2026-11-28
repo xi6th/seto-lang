@@ -1,7 +1,9 @@
 mod codegen;
 mod lexer;
 mod modules;
+mod lir;
 mod optimize;
+mod regalloc;
 mod parser;
 
 use modules::{Fail, Package, SourceFile, FILE_STRIDE, KNOWN_GENERICS};
@@ -45,6 +47,7 @@ options:
                    `import NAME.a.b` reads DIR/src/a/b.seto
   --no-libc        link with ld only: no libc, no g++ (also SETO_NOLIBC=1); needs a runtime without C++
   --runtime        the file is a runtime-mode source (low-level layer, no prelude), not a program
+  --emit-ir        like --emit-asm, with the register allocator's decisions as `# regalloc:` comments
   --emit-runtime   write the generated assembly of the runtime's own Seto sources (-o file, default stdout)
   --version, -V    print the compiler version
   -h, --help       show this help
@@ -124,7 +127,7 @@ fn compile_runtime_sources(opt: bool) -> Result<String, Fail> {
         program.main.extend(p.main);
     }
     match codegen::Gen::new(false).runtime().compile(&program) {
-        Ok(asm) => Ok(if opt { optimize::optimize(&asm, false) } else { asm }),
+        Ok(asm) => Ok(if opt { optimize::run(&asm, false, false) } else { asm }),
         Err(msg) => Err(Fail { msg, files }),
     }
 }
@@ -306,6 +309,7 @@ fn main() {
     let mut libc = std::env::var("SETO_NOLIBC").map_or(true, |v| v != "1");
     let mut runtime_mode = false;
     let mut emit_runtime = false;
+    let mut emit_ir = false;
 
     let mut args = argv.into_iter();
     while let Some(a) = args.next() {
@@ -328,6 +332,10 @@ fn main() {
             "--no-libc" => libc = false,
             "--runtime" => runtime_mode = true,
             "--emit-runtime" => emit_runtime = true,
+            "--emit-ir" => {
+                emit_ir = true;
+                emit_asm = true;
+            }
             "--release" | "-O" => checked = false,
             "--no-opt" | "-O0" => opt = false,
             _ if input.is_none() => input = Some(a),
@@ -369,7 +377,7 @@ fn main() {
         exit(1);
     });
 
-    let asm = if opt { optimize::optimize(&asm, checked) } else { asm };
+    let asm = if opt { optimize::run(&asm, checked, emit_ir) } else { asm };
 
     let stem = Path::new(&input).file_stem().and_then(|s| s.to_str()).unwrap_or("a").to_string();
     if emit_asm {

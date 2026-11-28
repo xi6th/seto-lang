@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Register promotion (`compiler/src/regalloc.rs`, on the new low-level IR `compiler/src/lir.rs`): the hottest
+  locals and the top-level variables only `main` uses live in callee-saved registers instead of memory;
+  write-only locals lose their stores; `--emit-ir` shows the decisions. `cvtsi2sd` is preceded by `pxor`
+  to break a false dependency (`float_math` 4.5x faster). docs/COMPILER.md describes every stage.
 - Package manager `seto`: `seto.toml` and `seto.lock`, semver resolution, path, git and registry
   dependencies, `publish`, `install`. See docs/PACKAGES.md.
 - Module system: `--package NAME=DIR`, dotted imports, unique module names per package.
