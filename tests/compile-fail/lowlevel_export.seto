@@ -1,0 +1,5 @@
+# expect: @export and @extern are only for the runtime's own sources
+@export("my_function")
+def f():
+    pass
+f()

@@ -54,4 +54,25 @@ for d in tests/modules/*/; do
         else echo "FAIL  $d: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
     fi
 done
+# Runtime-mode programs (the low-level layer of docs/RUNTIME.md), linked without libc: tests/runtime/*.seto.
+# A program whose first line is "# expect: message" must stop with that message; the others must print
+# their .out file. Each runs twice: normally and in debug mode (SETO_DEBUG_LEAKS=1: the allocator poisons
+# freed memory and counts blocks). They get the arguments `one two`, SETO_TEST_VAR=from_env and an empty stdin.
+runrt() { # runrt <debug: 1 or empty> <program>
+    if [ -n "$1" ]; then SETO_DEBUG_LEAKS=1 SETO_TEST_VAR=from_env timeout 60 "$2" one two </dev/null
+    else env -u SETO_DEBUG_LEAKS SETO_TEST_VAR=from_env timeout 60 "$2" one two </dev/null; fi
+}
+for f in tests/runtime/*.seto; do
+    want=$(head -1 "$f" | sed -n 's/^# expect: //p')
+    if ! ./target/debug/setoc "$f" --runtime --no-libc -o "$tmp/t" 2>"$tmp/err"; then echo "FAIL  $f (did not compile)"; cat "$tmp/err"; fail=1; continue; fi
+    for dbg in "" 1; do
+        mode=${dbg:+ (debug mode)}
+        if [ -n "$want" ]; then
+            if runrt "$dbg" "$tmp/t" >/dev/null 2>"$tmp/err"; then echo "FAIL  $f$mode (ran successfully)"; fail=1
+            elif grep -qF -- "$want" "$tmp/err"; then echo "ok    $f$mode"
+            else echo "FAIL  $f$mode: wanted '$want', got: $(cat "$tmp/err")"; fail=1; fi
+        elif runrt "$dbg" "$tmp/t" >"$tmp/out" 2>"$tmp/err" && diff -u "${f%.seto}.out" "$tmp/out" && [ ! -s "$tmp/err" ]; then echo "ok    $f$mode"
+        else echo "FAIL  $f$mode"; cat "$tmp/err"; fail=1; fi
+    done
+done
 exit $fail

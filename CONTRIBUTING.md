@@ -17,17 +17,18 @@ You need a Rust toolchain, `as` and `g++` (binutils and GCC), and Python 3 for t
 |---|---|---|
 | `compiler/` | the `setoc` compiler: front end, checks, x86-64 code generator, optimizer | Rust |
 | `library/` | the language's own library: prelude and standard library | Seto |
-| `runtime/` | native code linked into every program | C++ and assembly |
+| `runtime/` | what every program links with: allocator, process, strings (`core/*.seto`), `_start` and threads (`*.s`), and the C++ not yet ported | Seto, assembly, C++ |
 | `tools/seto/` | the package manager | Rust |
 | `tools/fuzz/` | test generators and fuzzers | Python |
-| `tests/` | `run-pass`, `compile-fail`, `run-fail`, `modules`, `pkg`, and the runner scripts | Seto and shell |
+| `tests/` | `run-pass`, `compile-fail`, `run-fail`, `modules`, `pkg`, `runtime`, and the runner scripts | Seto and shell |
 
 ## Adding a language feature
 
 1. Lexer and parser (`compiler/src/lexer.rs`, `parser.rs`). Every AST walker needs an arm for a new
    expression or statement: `modules.rs`, `codegen/generics.rs` and `codegen/closures.rs`.
 2. Type and ownership checking, then code generation (`compiler/src/codegen.rs` and `codegen/`).
-3. Runtime support in `runtime/`, or Seto code in `library/` when it can be written in the language.
+3. Runtime support in `runtime/core/*.seto` (Seto with a low-level layer, see docs/RUNTIME.md), or Seto code in
+   `library/` when it can be written in the language. New runtime code is not written in C++.
 4. Tests in `tests/`: a `run-pass/<name>.seto` with its `.out`, plus a `compile-fail/` or `run-fail/`
    program with the expected message in its first line.
 5. A section in `docs/TOUR.md`. Every `seto` fence there is compiled by `./x docs`.

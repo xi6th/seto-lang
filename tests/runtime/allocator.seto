@@ -1,0 +1,192 @@
+# The allocator under stress: many sizes (every class and the mapped large blocks), patterns that
+# must survive, alignment, no overlap, reuse, realloc growth and shrinkage, calloc, large blocks.
+from lib.rtest import check, alloc, calloc, realloc, free
+
+N: u64 = 1500
+PTRS: ptr = zeros(12000)
+SIZES: ptr = zeros(12000)
+SEED: u64 = 88172645463325252
+
+@extern("rt_alloc_live_blocks")
+def live_blocks() -> i64:
+    pass
+
+@extern("rt_getenv")
+def getenv(name: ptr) -> ptr:
+    pass
+
+def rnd() -> u64:
+    global SEED
+    x = SEED
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    SEED = x
+    return x
+
+# Most blocks are small, one in ten is up to 300000 bytes (the biggest small class is 262144).
+def pick_size() -> i64:
+    r = rnd()
+    if r % 10 == 0:
+        return 1 + (r >> 8) % 300000
+    return 1 + (r >> 8) % 600
+
+# Write a pattern over the n bytes at p (every 13th byte, plus the last).
+def stamp(p: ptr, n: i64, key: i64):
+    i = 0
+    while i < n - 1:
+        store8(p + i, key + i)
+        i += 13
+    store8(p + n - 1, key + 7)
+
+def stamped(p: ptr, n: i64, key: i64) -> bool:
+    i = 0
+    while i < n - 1:
+        if load8(p + i) != (key + i) & 255:
+            return False
+        i += 13
+    return load8(p + n - 1) == (key + 7) & 255
+
+def fill_slot(i: i64):
+    n = pick_size()
+    p = alloc(n)
+    store64(PTRS + i * 8, p)
+    store64(SIZES + i * 8, n)
+    stamp(p, n, i)
+
+def all_stamped() -> i64:
+    bad = 0
+    i = 0
+    while i < N:
+        if not stamped(load64(PTRS + i * 8), load64(SIZES + i * 8), i):
+            bad += 1
+        i += 1
+    return bad
+
+def misaligned() -> i64:
+    bad = 0
+    i = 0
+    while i < N:
+        if (load64(PTRS + i * 8) & 15) != 0:
+            bad += 1
+        i += 1
+    return bad
+
+def overlapping() -> i64:
+    bad = 0
+    i = 0
+    while i < N:
+        a = load64(PTRS + i * 8)
+        sa = load64(SIZES + i * 8)
+        j = i + 1
+        while j < N:
+            b = load64(PTRS + j * 8)
+            sb = load64(SIZES + j * 8)
+            if a < b + sb and b < a + sa:
+                bad += 1
+            j += 1
+        i += 1
+    return bad
+
+@export("main")
+def main() -> i64:
+    check(lit("alloc(0) gives a block"), alloc(0) != 0)
+    free(0)
+    check(lit("free(null) is harmless"), True)
+
+    i = 0
+    while i < N:
+        fill_slot(i)
+        i += 1
+    check(lit("1500 blocks are 16-byte aligned"), misaligned() == 0)
+    check(lit("1500 blocks do not overlap"), overlapping() == 0)
+    check(lit("1500 blocks keep their patterns"), all_stamped() == 0)
+
+    # free every other block, allocate new ones in their place, everything still intact
+    i = 0
+    while i < N:
+        free(load64(PTRS + i * 8))
+        fill_slot(i)
+        i += 2
+    check(lit("reallocated half: aligned"), misaligned() == 0)
+    check(lit("reallocated half: no overlap"), overlapping() == 0)
+    check(lit("reallocated half: patterns intact"), all_stamped() == 0)
+
+    # free everything and allocate it all again
+    i = 0
+    while i < N:
+        free(load64(PTRS + i * 8))
+        i += 1
+    i = 0
+    while i < N:
+        fill_slot(i)
+        i += 1
+    check(lit("a second full round: patterns intact"), all_stamped() == 0 and overlapping() == 0)
+    i = 0
+    while i < N:
+        free(load64(PTRS + i * 8))
+        i += 1
+
+    # a freed block is reused by the next request of its size
+    a = alloc(48)
+    free(a)
+    b = alloc(48)
+    check(lit("a freed block is reused"), a == b)
+    free(b)
+    c = alloc(1000)
+    free(c)
+    d = alloc(1005)
+    check(lit("blocks of one class are interchangeable"), c == d)
+    free(d)
+
+    # realloc grows through every size class and the large range, keeping the data
+    p = alloc(1)
+    stamp(p, 1, 3)
+    n = 1
+    ok = True
+    while n < 300000:
+        m = n * 3 // 2 + 1
+        p = realloc(p, m)
+        if not stamped(p, n, 3):
+            ok = False
+        stamp(p, m, 3)
+        n = m
+    check(lit("realloc growth keeps the data"), ok)
+    stamp(p, 100, 3)
+    p = realloc(p, 100)
+    check(lit("realloc shrink keeps the data"), stamped(p, 100, 3))
+    p = realloc(p, 100000)
+    check(lit("realloc back up keeps the first bytes"), load8(p) == 3)
+    free(p)
+    check(lit("realloc(null, n) allocates"), realloc(0, 64) != 0)
+
+    # calloc hands out zeroed memory even from a dirty reused block
+    q = alloc(200)
+    memset(q, 0xAA, 200)
+    free(q)
+    z = calloc(25, 8)
+    zero = True
+    i = 0
+    while i < 200:
+        if load8(z + i) != 0:
+            zero = False
+        i += 1
+    check(lit("calloc is zeroed"), zero)
+    free(z)
+
+    # large blocks have their own mappings
+    big = alloc(1048581)
+    store8(big + 1048580, 99)
+    big = realloc(big, 3 * 1024 * 1024)
+    check(lit("a large block keeps its data when it grows"), load8(big + 1048580) == 99)
+    store8(big + 3 * 1024 * 1024 - 1, 55)
+    check(lit("the whole large block is usable"), load8(big + 3 * 1024 * 1024 - 1) == 55)
+    stamp(big, 2000, 9)
+    big = realloc(big, 2000)
+    check(lit("a large block shrinks into a small one"), stamped(big, 2000, 9))
+    free(big)
+
+    # in debug mode (SETO_DEBUG_LEAKS) the allocator counts what is still allocated
+    debug = getenv(lit("SETO_DEBUG_LEAKS") + 24)
+    check(lit("only the two blocks kept on purpose are left"), debug == 0 or live_blocks() == 2)
+    return 0

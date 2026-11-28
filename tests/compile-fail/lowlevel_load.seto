@@ -1,0 +1,3 @@
+# expect: 'load64' is a low-level runtime function
+x = load64(0)
+print(x)

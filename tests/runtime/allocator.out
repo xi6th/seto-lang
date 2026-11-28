@@ -1,0 +1,20 @@
+ok    alloc(0) gives a block
+ok    free(null) is harmless
+ok    1500 blocks are 16-byte aligned
+ok    1500 blocks do not overlap
+ok    1500 blocks keep their patterns
+ok    reallocated half: aligned
+ok    reallocated half: no overlap
+ok    reallocated half: patterns intact
+ok    a second full round: patterns intact
+ok    a freed block is reused
+ok    blocks of one class are interchangeable
+ok    realloc growth keeps the data
+ok    realloc shrink keeps the data
+ok    realloc back up keeps the first bytes
+ok    realloc(null, n) allocates
+ok    calloc is zeroed
+ok    a large block keeps its data when it grows
+ok    the whole large block is usable
+ok    a large block shrinks into a small one
+ok    only the two blocks kept on purpose are left

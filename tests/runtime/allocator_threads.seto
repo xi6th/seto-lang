@@ -1,0 +1,90 @@
+# The allocator from six threads at once (started with rt_clone, no libc): every block is stamped with
+# its owner and checked before it is freed. Two threads ever receiving the same block would show up as
+# a corrupted stamp.
+from lib.rtest import check, alloc, free
+
+@extern("rt_alloc_set_threaded")
+def set_threaded():
+    pass
+
+@extern("rt_clone")
+def clone(fn: ptr, arg: i64, stack_top: ptr, flags: i64) -> i64:
+    pass
+
+DONE: u64 = 0
+FAILS: u64 = 0
+BLOCKS: u64 = 0
+
+# Fill a block of n bytes owned by (id, slot): a 24-byte stamp, then a uniform fill.
+def stamp(p: ptr, n: i64, id: i64, slot: i64):
+    store64(p, id)
+    store64(p + 8, slot)
+    store64(p + 16, n)
+    memset(p + 24, (id * 16 + slot) & 255, n - 24)
+
+def intact(p: ptr, id: i64, slot: i64) -> bool:
+    n = load64(p + 16)
+    if load64(p) != id or load64(p + 8) != slot:
+        return False
+    want = (id * 16 + slot) & 255
+    if load8(p + 24) != want or load8(p + n - 1) != want or load8(p + 24 + (n - 24) // 2) != want:
+        return False
+    i = 24
+    while i < n:
+        if load8(p + i) != want:
+            return False
+        i += 251
+    return True
+
+def worker(id: i64):
+    table = alloc(8 * 64)
+    memset(table, 0, 8 * 64)
+    x: u64 = (id + 1) * 0x9E3779B97F4A7C15
+    r = 0
+    while r < 5000:
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        slot = (x >> 3) % 64
+        p = load64(table + slot * 8)
+        if p != 0:
+            if not intact(p, id, slot):
+                atomic_add(global_addr(FAILS), 1)
+            free(p)
+        n = 40 + (x >> 20) % 2000
+        if (x >> 12) % 40 == 0:
+            n = 40 + (x >> 20) % 300000
+        p = alloc(n)
+        stamp(p, n, id, slot)
+        store64(table + slot * 8, p)
+        atomic_add(global_addr(BLOCKS), 1)
+        r += 1
+    slot = 0
+    while slot < 64:
+        p = load64(table + slot * 8)
+        if p != 0:
+            if not intact(p, id, slot):
+                atomic_add(global_addr(FAILS), 1)
+            free(p)
+        slot += 1
+    free(table)
+    atomic_add(global_addr(DONE), 1)
+
+@export("main")
+def main() -> i64:
+    set_threaded()
+    started = 0
+    t = 0
+    while t < 6:
+        stack = alloc(262144)
+        tid = clone(addr_of(worker), t, stack + 262144, 0x50F00)
+        if tid > 0:
+            started += 1
+        t += 1
+    check(lit("six threads started"), started == 6)
+    while atomic_load(global_addr(DONE)) < 6:
+        syscall(24)
+    check(lit("all threads finished"), atomic_load(global_addr(DONE)) == 6)
+    check(lit("30000 blocks were allocated"), atomic_load(global_addr(BLOCKS)) == 30000)
+    check(lit("no block was ever corrupted or handed out twice"), atomic_load(global_addr(FAILS)) == 0)
+    return 0

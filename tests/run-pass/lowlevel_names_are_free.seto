@@ -1,0 +1,21 @@
+# The low-level names belong to the runtime only: a program may use them for its own functions.
+def memcpy(a: i64) -> i64:
+    return a + 1
+
+def lit(s: str) -> str:
+    return s + "!"
+
+def load8(x: i64, y: i64) -> i64:
+    return x * y
+
+def syscall(n: i64) -> i64:
+    return n * 100
+
+def bsr(x: i64) -> i64:
+    return x - 1
+
+print(memcpy(1))
+print(lit("hi"))
+print(load8(6, 7))
+print(syscall(3))
+print(bsr(10))

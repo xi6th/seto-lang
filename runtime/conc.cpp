@@ -16,7 +16,8 @@
 #include <vector>
 
 extern "C" {
-long rt_sys_write(long fd, const char *buf, long len);  // implemented in sys.s
+long rt_sys_write(long fd, const char *buf, long len);  // runtime/core/sys.seto
+void rt_alloc_set_threaded();                           // runtime/core/mem.seto
 void rt_drop(void *p);                                  // rt.cpp
 }
 
@@ -63,6 +64,7 @@ long rt_spawn(void *fn, long n, const long *rev) {
     {
         std::lock_guard<std::mutex> g(tasks_mu);
         tasks.push_back(t);
+        rt_alloc_set_threaded();  // from now on the allocator locks its free lists (runtime/core/mem.seto)
         if (pthread_create(&t->th, nullptr, task_main, t) != 0) fatal_c("cannot start a thread");
         return (long)tasks.size();
     }

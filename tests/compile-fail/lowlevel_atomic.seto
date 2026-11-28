@@ -1,0 +1,3 @@
+# expect: 'atomic_add' is a low-level runtime function
+counter = 0
+atomic_add(counter, 1)

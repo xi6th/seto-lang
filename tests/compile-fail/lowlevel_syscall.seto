@@ -1,0 +1,2 @@
+# expect: 'syscall' is a low-level runtime function
+print(syscall(39))

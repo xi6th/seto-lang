@@ -1,0 +1,7 @@
+# expect: seto: out of memory
+from lib.rtest import alloc
+
+@export("main")
+def main() -> i64:
+    alloc(1 << 50)
+    return 0

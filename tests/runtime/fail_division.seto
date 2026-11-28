@@ -1,0 +1,6 @@
+# expect: seto: integer division or modulo by zero
+@export("main")
+def main() -> i64:
+    x = 10
+    y = syscall(39) - syscall(39)
+    return x // y

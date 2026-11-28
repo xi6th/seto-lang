@@ -1,0 +1,4 @@
+# expect: the type 'ptr' is only for the runtime's own sources
+def first(p: ptr) -> i64:
+    return 1
+print(first(0))

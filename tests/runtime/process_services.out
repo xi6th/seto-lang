@@ -1,0 +1,11 @@
+argc: 3
+argv[1] = one
+argv[2] = two
+ok    argv ends with a null pointer
+SETO_TEST_VAR = from_env
+ok    a missing variable is null
+ok    a variable whose name is a prefix of a real one is not found
+ok    open /proc/self/stat
+ok    read from it
+ok    close it
+ok    stdin at end of file reads 0 bytes

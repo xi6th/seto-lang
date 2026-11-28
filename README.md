@@ -43,8 +43,9 @@ by the test suite.
 
 ## Building and running
 
-You need a Rust toolchain, the GNU assembler (`as`) and `g++` (the small runtime is C++ plus a few
-lines of assembly, and is linked into every program).
+You need a Rust toolchain, the GNU assembler (`as`) and `g++`. The runtime is being moved from C++ to
+Seto itself (compiled by this compiler, no libc): the core is done, the rest is still C++ and is linked
+into every program with `g++` for now. See [docs/RUNTIME.md](docs/RUNTIME.md).
 
 ```sh
 cargo build --release
@@ -112,7 +113,10 @@ compiler/            the setoc crate
 library/             the language's own library, written in Seto
   core/prelude.seto         Option, Result, Task, Channel, ...
   std/stdlib.seto           assert, string and list helpers on top of the runtime
-runtime/             native code linked into every program: rt.cpp, sys.s, conc, fmt, stdlib_rt, dict_rt
+runtime/             what every program links with
+  core/*.seto               the runtime written in Seto: allocator, process, strings, printing
+  start.s, thread.s         `_start` and `rt_clone`: the only hand-written assembly
+  rt.cpp, conc.cpp, ...     the C++ that has not been ported yet (docs/RUNTIME.md has the plan)
 tools/
   seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
   fuzz/                     test generators and fuzzers (Rust oracle, ownership, optimizer)
@@ -121,8 +125,9 @@ tests/
   compile-fail/             must be rejected with the expected message
   run-fail/                 must compile and then fail at run time with the expected message
   modules/  pkg/            module/package tests and the package-manager integration tests
+  runtime/                  tests of the low-level layer and the runtime, linked without libc
   run.sh asan.sh check_docs.sh run_modes.sh
-docs/                TOUR.md (the language), PACKAGES.md (the package manager)
+docs/                TOUR.md (the language), PACKAGES.md (the package manager), RUNTIME.md (the runtime)
 examples/            small programs to read and run
 bench/               benchmarks against C and Python (bench/RESULTS.md)
 x                    one entry point: ./x build | test | asan | docs | bench | fuzz | all

@@ -1,0 +1,5 @@
+# expect: @export and @extern are only for the runtime's own sources
+@extern("rt_alloc")
+def alloc(n: i64) -> i64:
+    pass
+print(alloc(1))

@@ -1,0 +1,9 @@
+# expect: free of a pointer that is not an allocated block
+from lib.rtest import alloc, free
+
+@export("main")
+def main() -> i64:
+    p = alloc(64)
+    memset(p, 0, 64)
+    free(p + 32)
+    return 0

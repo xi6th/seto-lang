@@ -22,6 +22,8 @@ const RT_SETO: &[(&str, &str)] = &[
 ];
 /// `_start` for programs linked without libc (the only hand-written assembly of the runtime).
 const RT_START: &str = include_str!("../../runtime/start.s");
+/// `rt_clone`: the one way to start a thread (hand-written; always linked).
+const RT_THREAD: &str = include_str!("../../runtime/thread.s");
 const PRELUDE: &str = include_str!("../../library/core/prelude.seto");
 const STDLIB: &str = include_str!("../../library/std/stdlib.seto");
 
@@ -102,7 +104,7 @@ fn compile(path: &Path, src: String, checked: bool, packages: &[Package]) -> Res
 
 /// Compile the runtime's own Seto sources (RT_SETO) into one assembly text. Every file gets its
 /// own file id, so an error in the runtime names the file and line like any other.
-fn compile_runtime_sources() -> Result<String, Fail> {
+fn compile_runtime_sources(opt: bool) -> Result<String, Fail> {
     let mut files = vec![SourceFile { path: "<runtime>".to_string(), text: String::new() }];
     let mut program = parser::Program { imports: Vec::new(), types: Vec::new(), funcs: Vec::new(), main: Vec::new() };
     for (i, (path, text)) in RT_SETO.iter().enumerate() {
@@ -122,7 +124,7 @@ fn compile_runtime_sources() -> Result<String, Fail> {
         program.main.extend(p.main);
     }
     match codegen::Gen::new(false).runtime().compile(&program) {
-        Ok(asm) => Ok(optimize::optimize(&asm, false)),
+        Ok(asm) => Ok(if opt { optimize::optimize(&asm, false) } else { asm }),
         Err(msg) => Err(Fail { msg, files }),
     }
 }
@@ -160,20 +162,21 @@ fn report(input: &str, f: &Fail) {
 /// (RT_SETO, compiled by this very compiler in runtime mode, always needed) and the C++ that has not
 /// been ported yet (`rt.cpp` pulls in the standard library and dict sources; the concurrency and
 /// formatting runtimes are separate objects), which is only needed when linking with libc.
-/// `start.o` (`_start`) is only for linking without libc.
-fn runtime_objects(tmp: &Path, libc: bool) -> Result<Vec<PathBuf>, String> {
+/// `start.o` (`_start`) is only for linking without libc; `thread.o` (`rt_clone`) is always linked.
+fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (RT_CPP, RT_STD, RT_DICT, RT_CONC, RT_FMT, RT_START).hash(&mut h);
+    (RT_CPP, RT_STD, RT_DICT, RT_CONC, RT_FMT, RT_START, RT_THREAD).hash(&mut h);
     RT_SETO.hash(&mut h);
     // The Seto part is the output of this compiler: a different compiler build may make different code.
-    if let Ok(meta) = std::env::current_exe().and_then(|e| std::fs::metadata(e)) {
+    if let Ok(meta) = std::env::current_exe().and_then(std::fs::metadata) {
         meta.len().hash(&mut h);
         meta.modified().ok().hash(&mut h);
     }
     env!("CARGO_PKG_VERSION").hash(&mut h);
+    opt.hash(&mut h);
     let dir = std::env::temp_dir().join(format!("setoc-rt-{:016x}", h.finish()));
-    let mut names: Vec<&str> = vec!["rtseto", "start"];
+    let mut names: Vec<&str> = vec!["rtseto", "start", "thread"];
     let cpp_parts: [(&str, &[&str]); 3] = [("rt", &["-O2"]), ("conc", &["-O2", "-pthread"]), ("fmt", &["-O2"])];
     if libc {
         names.extend(cpp_parts.iter().map(|p| p.0));
@@ -183,14 +186,15 @@ fn runtime_objects(tmp: &Path, libc: bool) -> Result<Vec<PathBuf>, String> {
         return Ok(cached);
     }
     // The Seto runtime and `_start` are assembled; the C++ parts are compiled.
-    let rt_asm = compile_runtime_sources().map_err(|f| {
+    let rt_asm = compile_runtime_sources(opt).map_err(|f| {
         report("<runtime>", &f);
         "the runtime's own Seto sources do not compile (a bug in the runtime)".to_string()
     })?;
     std::fs::write(tmp.join("rtseto.s"), rt_asm).map_err(|e| e.to_string())?;
     std::fs::write(tmp.join("start.s"), RT_START).map_err(|e| e.to_string())?;
+    std::fs::write(tmp.join("thread.s"), RT_THREAD).map_err(|e| e.to_string())?;
     let mut built = Vec::new();
-    for n in ["rtseto", "start"] {
+    for n in ["rtseto", "start", "thread"] {
         let obj = tmp.join(format!("{n}.o"));
         run(Command::new("as").arg(tmp.join(format!("{n}.s"))).arg("-o").arg(&obj), &format!("assembling the {n} runtime"))?;
         built.push(obj);
@@ -233,14 +237,14 @@ fn run(cmd: &mut Command, what: &str) -> Result<(), String> {
 /// Assemble the program and link it with the runtime into `out`. With libc (the default for now)
 /// g++ links the program, the Seto runtime and the C++ runtime; without it `ld` links the program
 /// with `_start` and the Seto runtime alone, which works once no C++ is left (docs/RUNTIME.md).
-fn link(asm: &str, out: &Path, libc: bool) -> Result<(), String> {
+fn link(asm: &str, out: &Path, libc: bool, opt: bool) -> Result<(), String> {
     let tmp: PathBuf = std::env::temp_dir().join(format!("setoc-{}", std::process::id()));
     std::fs::create_dir_all(&tmp).map_err(|e| format!("cannot create {}: {e}", tmp.display()))?;
     let t = |n: &str| tmp.join(n);
     let result = (|| -> Result<(), String> {
         std::fs::write(t("prog.s"), asm).map_err(|e| e.to_string())?;
         run(Command::new("as").arg(t("prog.s")).arg("-o").arg(t("prog.o")), "assembling program")?;
-        let objects = runtime_objects(&tmp, libc)?;
+        let objects = runtime_objects(&tmp, libc, opt)?;
         if libc {
             // `_start` comes from the C runtime start files
             let objs: Vec<&PathBuf> = objects.iter().filter(|o| o.file_name().is_some_and(|n| n != "start.o")).collect();
@@ -336,7 +340,7 @@ fn main() {
         }
     }
     if emit_runtime {
-        let asm = compile_runtime_sources().unwrap_or_else(|f| {
+        let asm = compile_runtime_sources(opt).unwrap_or_else(|f| {
             report("<runtime>", &f);
             exit(1);
         });
@@ -379,7 +383,7 @@ fn main() {
 
     if run_mode {
         let bin = std::env::temp_dir().join(format!("seto-run-{}", std::process::id()));
-        if let Err(e) = link(&asm, &bin, libc) {
+        if let Err(e) = link(&asm, &bin, libc, opt) {
             eprintln!("setoc: {e}");
             exit(1);
         }
@@ -395,7 +399,7 @@ fn main() {
     }
 
     let out = output.unwrap_or(stem);
-    if let Err(e) = link(&asm, Path::new(&out), libc) {
+    if let Err(e) = link(&asm, Path::new(&out), libc, opt) {
         eprintln!("setoc: {e}");
         exit(1);
     }

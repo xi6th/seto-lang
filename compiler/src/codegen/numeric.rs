@@ -13,7 +13,9 @@ impl Gen {
             Some(Ty::Int(t)) => *t,
             _ => IntTy::I64,
         };
-        if n < ty.min() || n > ty.max() {
+        // Runtime code treats 64-bit values as raw words, as C does: -8 and 0xFFFFFFFFFFFFFFF8 are both fine.
+        let word = self.runtime && ty.bits() == 64 && n >= i64::MIN as i128 && n <= u64::MAX as i128;
+        if !word && (n < ty.min() || n > ty.max()) {
             return Err(format!("line {line}: the literal {n} does not fit in {}", ty.name()));
         }
         self.emit(&format!("mov rax, {}", n as i64));

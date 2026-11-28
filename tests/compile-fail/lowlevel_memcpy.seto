@@ -1,0 +1,2 @@
+# expect: 'memcpy' is a low-level runtime function
+memcpy(1, 2, 3)

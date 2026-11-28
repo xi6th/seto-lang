@@ -1,0 +1,4 @@
+ok    six threads started
+ok    all threads finished
+ok    30000 blocks were allocated
+ok    no block was ever corrupted or handed out twice

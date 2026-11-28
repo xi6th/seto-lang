@@ -1,0 +1,57 @@
+# The process services: argc/argv, the environment, open/read/close. The test runner starts this
+# with the arguments `one two`, SETO_TEST_VAR=from_env in the environment, and stdin from /dev/null.
+from lib.rtest import check, num, say, line, write
+
+@extern("rt_argc")
+def argc() -> i64:
+    pass
+
+@extern("rt_argv")
+def argv() -> ptr:
+    pass
+
+@extern("rt_getenv")
+def getenv(name: ptr) -> ptr:
+    pass
+
+@extern("rt_strlen")
+def strlen(s: ptr) -> i64:
+    pass
+
+@extern("rt_open")
+def open(path: ptr, flags: i64, mode: i64) -> i64:
+    pass
+
+@extern("rt_read")
+def read(fd: i64, p: ptr, n: i64) -> i64:
+    pass
+
+@extern("rt_close")
+def close(fd: i64) -> i64:
+    pass
+
+STAT: ptr = cstr("/proc/self/stat")
+BUF: ptr = zeros(64)
+
+def show(s: ptr):
+    write(1, s, strlen(s))
+    say(lit("\n"))
+
+@export("main")
+def main() -> i64:
+    num(lit("argc"), argc())
+    say(lit("argv[1] = "))
+    show(load64(argv() + 8))
+    say(lit("argv[2] = "))
+    show(load64(argv() + 16))
+    check(lit("argv ends with a null pointer"), load64(argv() + 24) == 0)
+    say(lit("SETO_TEST_VAR = "))
+    show(getenv(lit("SETO_TEST_VAR") + 24))
+    check(lit("a missing variable is null"), getenv(lit("SETO_NO_SUCH_VARIABLE") + 24) == 0)
+    check(lit("a variable whose name is a prefix of a real one is not found"), getenv(lit("SETO_TEST_VA") + 24) == 0)
+    fd = open(STAT, 0, 0)
+    check(lit("open /proc/self/stat"), fd >= 0)
+    check(lit("read from it"), read(fd, BUF, 32) > 0)
+    check(lit("close it"), close(fd) == 0)
+    check(lit("stdin at end of file reads 0 bytes"), read(0, BUF, 8) == 0)
+    return 0
