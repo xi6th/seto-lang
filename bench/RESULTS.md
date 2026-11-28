@@ -93,6 +93,37 @@ generated object. What the IR back end adds on top is mostly in `collatz` (1.2x)
 identically. `fib` is bound by the call itself (frame setup, saving and restoring the callee-saved
 registers), where C gets its speed from inlining and shrink-wrapping, neither of which exists yet.
 
+## IR growth: floats, top-level loops, inlining, shrink-wrapping
+
+The IR back end now also takes `f64` code, compiles top-level `for`/`while` loops of `main` as functions of
+their own (variables in registers between a load and a store of their globals), inlines small functions
+(and unrolls a recursive function twice into itself), and has CSE, loop rotation, loop-invariant code
+motion, block layout and shrink-wrapping of the callee-saved registers (docs/COMPILER.md). The eight
+benchmarks of the first table, compiler before (`main` at f0307f1) against after, interleaved, best of 5,
+quiet machine (seconds; C is `gcc -O2`):
+
+| benchmark | before | after | speedup | C -O2 | after / C |
+|---|---:|---:|---:|---:|---:|
+| fib (`fib(37)`) | 0.134 | 0.068 | **1.97x** | 0.045 | 1.5x |
+| float_math | 0.089 | 0.044 | **2.02x** | 0.046 | 0.96x |
+| loop_sum | 0.135 | 0.124 | 1.09x | 0.100 | 1.2x |
+| nested | 0.030 | 0.029 | 1.03x | 0.010 | 2.9x |
+| list_ops | 0.028 | 0.027 | 1.04x | 0.014 | 1.9x |
+| class_calls | 0.080 | 0.081 | 1.0x | 0.059 | 1.4x |
+| match_heavy | 0.086 | 0.084 | 1.0x | 0.033 | 2.5x |
+| string_build | 0.029 | 0.028 | 1.0x | 0.036 | 0.8x |
+
+* `fib` gains from two things that only work together: unrolling the recursion twice halves the calls, and
+  shrink-wrapping keeps the base case (half of all calls) from saving and restoring five registers.
+  Unrolling alone gives 1.2x; shrink-wrapping alone, without the unroll, nothing measurable.
+* `float_math` is now at C's speed: the loop is a function of its own with the accumulator in `xmm2`
+  instead of a global in memory.
+* `loop_sum` and `nested` were already register-promoted and are bound by the magic-number division and the
+  checked adds (C has no overflow checks), so the loop becoming an IR function changes little; the
+  loop now ends in a single conditional branch (rotation) and falls through (layout).
+* `list_ops`, `class_calls`, `match_heavy` and `string_build` use lists, objects, enums or strings, which the
+  IR does not have yet; they do not change.
+
 ## What the optimizer does (compiler/src/optimize.rs)
 
 * `push rax / mov rax, S / mov rcx, rax / pop rax` becomes `mov rcx, S`; `push R1 / pop R2` becomes a move.

@@ -45,6 +45,7 @@ pub fn optimize(f: &mut IrFunc) {
 /// all behind `e`: the values live into `e` are copied to new registers there (so the entry code uses
 /// no callee-saved register) and the emitter saves the registers at `e` and restores them at the
 /// returns behind it.
+#[allow(clippy::needless_range_loop)]
 fn shrink_wrap(f: &mut IrFunc) {
     f.wrap = None;
     let n = f.blocks.len();
@@ -194,6 +195,7 @@ fn cse(f: &mut IrFunc) -> bool {
 }
 
 /// Loop-invariant code motion (see the header of this file).
+#[allow(clippy::needless_range_loop)]
 fn hoist_invariants(f: &mut IrFunc) -> bool {
     let mut changed = false;
     let checked = f.checked;
@@ -293,6 +295,7 @@ fn reach_from(f: &IrFunc, from: usize) -> Vec<bool> {
 /// Loop inversion: a block that only tests and branches (the header of a `while` or `for`) is copied
 /// into the blocks that jump back to it, so each iteration ends in one conditional branch instead of a
 /// jump followed by the test.
+#[allow(clippy::needless_range_loop)]
 fn rotate_loops(f: &mut IrFunc) -> bool {
     let mut changed = false;
     for h in 0..f.blocks.len() {
