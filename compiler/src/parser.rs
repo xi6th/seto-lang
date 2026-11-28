@@ -501,6 +501,9 @@ impl Parser {
                     let decos = self.decorators()?;
                     match self.peek() {
                         Tok::Class if decos.iter().all(|d| d == "dataclass") => types.push(self.classdef(&mut funcs)?),
+                        Tok::Def if decos.iter().all(|d| d.starts_with("export:") || d.starts_with("extern:")) => {
+                            funcs.push(self.funcdef(None, decos)?)
+                        }
                         _ => return Err(format!("line {line}: only @dataclass can decorate a class, and the other decorators are for methods")),
                     }
                 }
@@ -802,6 +805,17 @@ impl Parser {
             } else {
                 match first.as_str() {
                     "dataclass" | "staticmethod" | "classmethod" | "property" => first,
+                    // Runtime sources only (the code generator rejects them elsewhere):
+                    // @export("symbol") names the machine-code symbol of a function, and
+                    // @extern("symbol") declares a function that some other object provides.
+                    "export" | "extern" if *self.peek() == Tok::LParen => {
+                        self.next();
+                        let Tok::Str(sym) = self.next().tok else {
+                            return Err(format!("line {line}: @{first}(...) takes a string, e.g. @{first}(\"rt_name\")"));
+                        };
+                        self.expect(Tok::RParen, "')'")?;
+                        format!("{first}:{sym}")
+                    }
                     other => return Err(format!("line {line}: unknown decorator @{other}")),
                 }
             };

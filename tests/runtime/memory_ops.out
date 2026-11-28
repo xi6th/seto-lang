@@ -1,0 +1,30 @@
+ok    load64
+ok    load32
+ok    load16
+ok    load8
+ok    load8 is little endian
+ok    loads zero-extend
+ok    store8 truncates
+ok    store16 truncates
+ok    store32 truncates
+ok    sext8
+ok    sext16
+ok    sext32
+ok    storef64
+ok    loadf64
+ok    memcpy
+ok    memcpy of 0 bytes
+ok    memmove forward overlap
+ok    memmove backward overlap
+ok    memmove apart
+ok    memset
+ok    memcmp equal
+ok    memcmp less
+ok    memcmp greater
+ok    memcmp of 0 bytes
+ok    memcmp differs after n
+ok    memchr found
+ok    memchr first of two
+ok    memchr missing
+ok    memchr 0 bytes
+ok    memchr last byte

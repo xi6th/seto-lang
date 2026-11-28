@@ -1,0 +1,49 @@
+# Helpers for the runtime-mode tests (tests/runtime/*.seto). A test is a runtime-mode program: the
+# low-level layer is on, there is no prelude, and it is linked with the Seto runtime only (no libc).
+# These helpers reach the runtime through @extern, like any other code that links against it.
+
+@extern("rt_write")
+def write(fd: i64, p: ptr, n: i64) -> i64:
+    pass
+
+@extern("rt_print_int")
+def print_int(v: i64):
+    pass
+
+@extern("rt_alloc")
+def alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_calloc")
+def calloc(count: i64, size: i64) -> ptr:
+    pass
+
+@extern("rt_realloc")
+def realloc(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_free")
+def free(p: ptr):
+    pass
+
+# Print a literal (the argument is a lit("...") object: refcount, kind, length, bytes).
+def say(s: ptr):
+    write(1, s + 24, load64(s + 16))
+
+def line(s: ptr):
+    say(s)
+    say(lit("\n"))
+
+# "ok    name" or "FAIL  name"
+def check(name: ptr, ok: bool):
+    if ok:
+        say(lit("ok    "))
+    else:
+        say(lit("FAIL  "))
+    line(name)
+
+# "label: value"
+def num(label: ptr, v: i64):
+    say(label)
+    say(lit(": "))
+    print_int(v)

@@ -1,0 +1,32 @@
+# Float bit casts, the one-instruction SSE operations, and the integer bit tricks.
+from lib.rtest import check
+
+def bits_of(x: f64) -> i64:
+    return f64_bits(x)
+
+@export("main")
+def main() -> i64:
+    check(lit("f64_bits of 2.5"), bits_of(2.5) == 0x4004000000000000)
+    check(lit("f64_from_bits round trip"), f64_bits(f64_from_bits(0x400921FB54442D18)) == 0x400921FB54442D18)
+    check(lit("f64_sqrt"), f64_bits(f64_sqrt(16.0)) == f64_bits(4.0))
+    check(lit("f64_sqrt of 2 is the nearest double"), f64_bits(f64_sqrt(2.0)) == 0x3FF6A09E667F3BCD)
+    check(lit("f64_floor"), f64_bits(f64_floor(2.7)) == f64_bits(2.0) and f64_bits(f64_floor(-2.2)) == f64_bits(-3.0))
+    check(lit("f64_ceil"), f64_bits(f64_ceil(2.2)) == f64_bits(3.0) and f64_bits(f64_ceil(-2.7)) == f64_bits(-2.0))
+    check(lit("f64_trunc"), f64_bits(f64_trunc(2.9)) == f64_bits(2.0) and f64_bits(f64_trunc(-2.9)) == f64_bits(-2.0))
+    check(lit("f64_round_even"), f64_bits(f64_round_even(2.5)) == f64_bits(2.0) and f64_bits(f64_round_even(3.5)) == f64_bits(4.0))
+    check(lit("f64_abs"), f64_bits(f64_abs(-1.5)) == f64_bits(1.5) and f64_bits(f64_abs(1.5)) == f64_bits(1.5))
+    check(lit("f64_to_i64 truncates toward zero"), f64_to_i64(-3.9) == -3 and f64_to_i64(3.9) == 3)
+    check(lit("i64_to_f64"), f64_bits(i64_to_f64(7)) == 0x401C000000000000 and f64_bits(i64_to_f64(-1)) == f64_bits(-1.0))
+    x = 1.5
+    y = 2.25
+    check(lit("float arithmetic in runtime code"), f64_bits(x * y) == f64_bits(3.375) and f64_bits(x + y) == f64_bits(3.75))
+
+    check(lit("mulhi"), mulhi(-1, 2) == 1 and mulhi(1 << 63, 4) == 2 and mulhi(3, 5) == 0)
+    check(lit("mulhi of two big numbers"), mulhi(0x123456789ABCDEF0, 0x7EDCBA9876543210) == 0x090574CE8A1F04AA)
+    check(lit("bsr"), bsr(1) == 0 and bsr(2) == 1 and bsr(1 << 63) == 63 and bsr(1000) == 9)
+    check(lit("bsf"), bsf(1) == 0 and bsf(8) == 3 and bsf(1 << 63) == 63)
+    check(lit("popcnt"), popcnt(0) == 0 and popcnt(0xFF) == 8 and popcnt(-1) == 64)
+    a = rdtsc()
+    b = rdtsc()
+    check(lit("rdtsc does not go backwards"), b >= a)
+    return 0

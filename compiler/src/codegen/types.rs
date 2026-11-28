@@ -426,6 +426,7 @@ impl Gen {
     /// Can a value of type `got` be used where `want` is expected? Same type, or a subclass.
     pub(super) fn compatible(&self, got: &Ty, want: &Ty) -> bool {
         got == want
+            || (self.runtime && matches!((got, want), (Ty::Int(_), Ty::Int(_)))) // runtime code: integers and pointers mix
             || matches!((got, want), (Ty::Named(g), Ty::Named(w)) if self.is_subclass(g, w) || self.implements(g, w))
     }
 
@@ -624,6 +625,7 @@ impl Gen {
     /// Every type named in `t` must exist.
     pub(super) fn check_type(&self, t: &Ty, line: usize) -> R<()> {
         match t {
+            Ty::Named(n) if n == "ptr" => Err(format!("line {line}: the type 'ptr' is only for the runtime's own sources")),
             Ty::Named(n) if !self.types.contains_key(n) => Err(format!("line {line}: unknown type '{n}'")),
             Ty::List(e) | Ty::Ref(e) | Ty::MutRef(e) => self.check_type(e, line),
             Ty::Dict(k, v) => {

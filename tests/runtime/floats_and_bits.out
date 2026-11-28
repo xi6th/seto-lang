@@ -1,0 +1,18 @@
+ok    f64_bits of 2.5
+ok    f64_from_bits round trip
+ok    f64_sqrt
+ok    f64_sqrt of 2 is the nearest double
+ok    f64_floor
+ok    f64_ceil
+ok    f64_trunc
+ok    f64_round_even
+ok    f64_abs
+ok    f64_to_i64 truncates toward zero
+ok    i64_to_f64
+ok    float arithmetic in runtime code
+ok    mulhi
+ok    mulhi of two big numbers
+ok    bsr
+ok    bsf
+ok    popcnt
+ok    rdtsc does not go backwards

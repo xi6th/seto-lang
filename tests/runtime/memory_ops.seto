@@ -1,0 +1,83 @@
+# Loads, stores, sign extension and the memcpy family.
+from lib.rtest import check, num
+
+BUF: ptr = zeros(256)
+
+def fill(p: ptr, n: i64):
+    i = 0
+    while i < n:
+        store8(p + i, i + 1)
+        i += 1
+
+# Do the n bytes at p hold first, first+1, first+2, ... ?
+def counts_from(p: ptr, first: i64, n: i64) -> bool:
+    i = 0
+    while i < n:
+        if load8(p + i) != first + i:
+            return False
+        i += 1
+    return True
+
+@export("main")
+def main() -> i64:
+    store64(BUF, 0x1122334455667788)
+    check(lit("load64"), load64(BUF) == 0x1122334455667788)
+    check(lit("load32"), load32(BUF) == 0x55667788)
+    check(lit("load16"), load16(BUF) == 0x7788)
+    check(lit("load8"), load8(BUF) == 0x88)
+    check(lit("load8 is little endian"), load8(BUF + 7) == 0x11)
+    check(lit("loads zero-extend"), load8(BUF) == 136 and load16(BUF + 4) == 0x3344)
+    store64(BUF, 0)
+    store8(BUF, 0x1FF)
+    store16(BUF + 8, 0x12345678)
+    store32(BUF + 16, 0x1122334455667788)
+    check(lit("store8 truncates"), load64(BUF) == 0xFF)
+    check(lit("store16 truncates"), load64(BUF + 8) == 0x5678)
+    check(lit("store32 truncates"), load64(BUF + 16) == 0x55667788)
+    check(lit("sext8"), sext8(0xFF) == -1 and sext8(0x7F) == 127)
+    check(lit("sext16"), sext16(0x8000) == -32768 and sext16(0x7FFF) == 32767)
+    check(lit("sext32"), sext32(0x80000000) == -2147483648 and sext32(1) == 1)
+    storef64(BUF + 24, 2.5)
+    check(lit("storef64"), load64(BUF + 24) == 0x4004000000000000)
+    check(lit("loadf64"), f64_bits(loadf64(BUF + 24)) == 0x4004000000000000)
+
+    # memcpy
+    fill(BUF, 16)
+    memcpy(BUF + 64, BUF, 16)
+    check(lit("memcpy"), counts_from(BUF + 64, 1, 16))
+    memcpy(BUF + 100, BUF, 0)
+    check(lit("memcpy of 0 bytes"), load8(BUF + 100) == 0)
+
+    # memmove, both directions of overlap
+    fill(BUF + 128, 16)
+    memmove(BUF + 132, BUF + 128, 12)
+    check(lit("memmove forward overlap"), counts_from(BUF + 132, 1, 12) and load8(BUF + 128) == 1)
+    fill(BUF + 128, 16)
+    memmove(BUF + 128, BUF + 132, 12)
+    check(lit("memmove backward overlap"), counts_from(BUF + 128, 5, 12))
+    fill(BUF + 128, 16)
+    memmove(BUF + 160, BUF + 128, 16)
+    check(lit("memmove apart"), counts_from(BUF + 160, 1, 16))
+
+    # memset
+    memset(BUF + 192, 0xAB, 33)
+    check(lit("memset"), load8(BUF + 192) == 0xAB and load8(BUF + 224) == 0xAB and load8(BUF + 225) == 0)
+
+    # memcmp
+    fill(BUF, 8)
+    fill(BUF + 32, 8)
+    check(lit("memcmp equal"), memcmp(BUF, BUF + 32, 8) == 0)
+    store8(BUF + 35, 99)
+    check(lit("memcmp less"), memcmp(BUF, BUF + 32, 8) < 0)
+    check(lit("memcmp greater"), memcmp(BUF + 32, BUF, 8) > 0)
+    check(lit("memcmp of 0 bytes"), memcmp(BUF, BUF + 32, 0) == 0)
+    check(lit("memcmp differs after n"), memcmp(BUF, BUF + 32, 3) == 0)
+
+    # memchr
+    fill(BUF, 16)
+    check(lit("memchr found"), memchr(BUF, 5, 16) == BUF + 4)
+    check(lit("memchr first of two"), memchr(BUF, 1, 16) == BUF)
+    check(lit("memchr missing"), memchr(BUF, 200, 16) == 0)
+    check(lit("memchr 0 bytes"), memchr(BUF, 1, 0) == 0)
+    check(lit("memchr last byte"), memchr(BUF, 16, 16) == BUF + 15)
+    return 0

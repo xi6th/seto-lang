@@ -1,0 +1,14 @@
+ok    call_ptr with 3 arguments
+ok    call_ptr with 6 arguments
+ok    call_ptr with 0 arguments
+ok    call_ptr, recursively
+ok    a callback
+ok    addr_of is not null and aligned the same each time
+ok    call_ptr inside an expression
+ok    getpid > 0
+ok    write to a bad descriptor gives -EBADF
+ok    close of a bad descriptor gives -EBADF
+ok    open of a missing file gives -ENOENT
+raw write
+ok    write returns the byte count
+ok    stack_ptr is a stack address

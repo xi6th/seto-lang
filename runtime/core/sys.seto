@@ -1,0 +1,174 @@
+# Seto runtime: the process. System calls, start-up, exit, fatal errors and the leak report.
+#
+# Everything here talks to the kernel directly (the `syscall` intrinsic); there is no libc. A program
+# linked with `--no-libc` starts in runtime/start.s, which calls rt_start; a program linked with
+# libc (while some of the runtime is still C++) starts in the C runtime and its static constructor
+# calls rt_init_c instead.
+
+ARGC: u64 = 0
+ARGV: ptr = 0
+ENVP: ptr = 0
+LEAK_MODE: u64 = 0               # SETO_DEBUG_LEAKS is set: report leaks at exit, poison freed memory
+LEAK_HOOK: ptr = 0               # a function returning more live objects to count (the concurrency runtime)
+LIVE: u64 = 0                    # live heap objects: strings, lists, objects, ... (the leak counter)
+SCRATCH: ptr = zeros(64)         # digits for the fatal-error path, which must not allocate
+ENV_LEAKS: ptr = cstr("SETO_DEBUG_LEAKS")
+
+# The program itself (compiled from the user's source; the C `main`).
+@extern("main")
+def program_main() -> i64:
+    pass
+
+# ---- system calls ----------------------------------------------------------------------------------
+
+# One write(2), as the C++ runtime had it: the byte count, or -errno.
+@export("rt_sys_write")
+def rt_sys_write(fd: i64, buf: ptr, n: i64) -> i64:
+    return syscall(1, fd, buf, n)
+
+# Write all n bytes (continues after a short write or EINTR); n, or -errno.
+@export("rt_write")
+def rt_write(fd: i64, p: ptr, n: i64) -> i64:
+    done = 0
+    while done < n:
+        r = syscall(1, fd, p + done, n - done)
+        if r == -4:
+            continue
+        if r < 0:
+            return r
+        done += r
+    return done
+
+@export("rt_read")
+def rt_read(fd: i64, p: ptr, n: i64) -> i64:
+    r = syscall(0, fd, p, n)
+    while r == -4:
+        r = syscall(0, fd, p, n)
+    return r
+
+@export("rt_open")
+def rt_open(path: ptr, flags: i64, mode: i64) -> i64:
+    return syscall(2, path, flags, mode)
+
+@export("rt_close")
+def rt_close(fd: i64) -> i64:
+    return syscall(3, fd)
+
+# ---- environment and arguments ----------------------------------------------------------------------
+
+# The value of an environment variable (a pointer into the environment block), or 0.
+@export("rt_getenv")
+def rt_getenv(name: ptr) -> ptr:
+    n = rt_strlen(name)
+    e = ENVP
+    if e == 0:
+        return 0
+    entry = load64(e)
+    while entry != 0:
+        if memcmp(entry, name, n) == 0 and load8(entry + n) == 61:
+            return entry + n + 1
+        e += 8
+        entry = load64(e)
+    return 0
+
+@export("rt_argc")
+def rt_argc() -> i64:
+    return ARGC
+
+@export("rt_argv")
+def rt_argv() -> ptr:
+    return ARGV
+
+# ---- exit, fatal errors ---------------------------------------------------------------------------------
+
+def write_str(fd: i64, s: ptr):
+    rt_write(fd, s, rt_strlen(s))
+
+# A number, using the scratch buffer: only for the fatal path.
+def write_dec(fd: i64, v: i64):
+    end = SCRATCH + 32
+    p = u64_to_buf(end, u64(v))
+    rt_write(fd, p, end - p)
+
+# Leave the process: the leak report first when SETO_DEBUG_LEAKS asked for it.
+@export("rt_exit")
+def rt_exit(code: i64):
+    if LEAK_MODE != 0:
+        rt_leak_report()
+    syscall(231, code)               # exit_group
+    trap()
+
+# `seto: message` on stderr, exit status 1.
+@export("rt_fatal")
+def rt_fatal(msg: ptr):
+    write_str(2, lit("seto: ") + 24)
+    write_str(2, msg)
+    write_str(2, lit("\n") + 24)
+    rt_exit(1)
+
+# `seto: line N: message`
+@export("rt_fatal_at")
+def rt_fatal_at(line: i64, msg: ptr):
+    write_str(2, lit("seto: line ") + 24)
+    write_dec(2, line)
+    write_str(2, lit(": ") + 24)
+    write_str(2, msg)
+    write_str(2, lit("\n") + 24)
+    rt_exit(1)
+
+# The compiler's own stops (overflow, division by zero): the argument is a string literal object.
+@export("rt_die")
+def rt_die(msg: ptr):
+    rt_fatal(msg + 24)
+
+# panic("..."): the argument is a Str; its length, not a NUL, ends the message.
+@export("rt_panic")
+def rt_panic(msg: ptr):
+    write_str(2, lit("seto: panic: ") + 24)
+    rt_write(2, msg + 24, load64(msg + 16))
+    write_str(2, lit("\n") + 24)
+    rt_exit(1)
+
+# `seto: leaked N object(s)` when anything is still alive; used with SETO_DEBUG_LEAKS.
+@export("rt_leak_report")
+def rt_leak_report():
+    live = atomic_load(global_addr(LIVE))
+    hook = LEAK_HOOK
+    if hook != 0:
+        live += call_ptr(hook)
+    if live != 0:
+        write_str(2, lit("seto: leaked ") + 24)
+        write_dec(2, live)
+        write_str(2, lit(" object(s)\n") + 24)
+
+# ---- start-up --------------------------------------------------------------------------------------------
+
+def init_env(envp: ptr):
+    global ENVP, LEAK_MODE
+    ENVP = envp
+    if rt_getenv(ENV_LEAKS) != 0:
+        LEAK_MODE = 1
+        rt_alloc_set_poison(1)
+
+# Start-up for a program linked with libc: called from the C++ runtime's static constructor.
+# Returns 1 when the leak report must be registered with atexit.
+@export("rt_init_c")
+def rt_init_c(envp: ptr) -> i64:
+    init_env(envp)
+    return LEAK_MODE
+
+# Another part of the runtime has live objects of its own to add to the leak count.
+@export("rt_set_leak_hook")
+def rt_set_leak_hook(f: ptr):
+    global LEAK_HOOK
+    LEAK_HOOK = f
+
+# The process entry (from start.s): save argc, argv and envp, run the program, exit.
+@export("rt_start")
+def rt_start(argc: i64, argv: ptr, envp: ptr):
+    global ARGC, ARGV
+    ARGC = argc
+    ARGV = argv
+    init_env(envp)
+    code = program_main()
+    rt_exit(code)

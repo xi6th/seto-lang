@@ -77,7 +77,7 @@ static void dict_insert_new(Dict *d, long key, long val) {  // takes ownership o
 }
 
 static Dict *dict_alloc(long ktag, long vtag) {
-    Dict *d = (Dict *)std::malloc(sizeof(Dict));
+    Dict *d = (Dict *)rt_alloc((long)sizeof(Dict));
     if (!d) fatal("out of memory");
     d->rc = 1;
     d->kind = K_DICT;
@@ -85,7 +85,7 @@ static Dict *dict_alloc(long ktag, long vtag) {
     d->ktag = ktag;
     d->vtag = vtag;
     d->d = new DictImpl();
-    live_objects++;
+    LIVE_INC();
     return d;
 }
 

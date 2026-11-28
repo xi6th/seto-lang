@@ -1,0 +1,40 @@
+# The atomic intrinsics, 64-bit and 32-bit (single-threaded: they check the values, not the races).
+from lib.rtest import check
+
+WORD: u64 = 0
+HALF: ptr = zeros(16)
+
+@export("main")
+def main() -> i64:
+    w = global_addr(WORD)
+    atomic_store(w, 40)
+    check(lit("atomic_store / load"), atomic_load(w) == 40)
+    check(lit("atomic_add returns the old value"), atomic_add(w, 2) == 40)
+    check(lit("atomic_add adds"), atomic_load(w) == 42)
+    check(lit("atomic_add negative"), atomic_add(w, -50) == 42 and atomic_load(w) == -8)
+    check(lit("atomic_xchg returns the old value"), atomic_xchg(w, 7) == -8)
+    check(lit("atomic_xchg stores"), atomic_load(w) == 7)
+    check(lit("atomic_cas succeeds"), atomic_cas(w, 7, 9))
+    check(lit("atomic_cas stored"), atomic_load(w) == 9)
+    check(lit("atomic_cas fails"), not atomic_cas(w, 7, 11))
+    check(lit("atomic_cas left it alone"), atomic_load(w) == 9)
+    check(lit("atomic_cmpxchg success returns the old value"), atomic_cmpxchg(w, 9, 12) == 9)
+    check(lit("atomic_cmpxchg failure returns the value found"), atomic_cmpxchg(w, 9, 13) == 12)
+    check(lit("atomic_cmpxchg failure stores nothing"), atomic_load(w) == 12)
+
+    h = HALF
+    store64(h, -1)
+    atomic_store32(h, 5)
+    check(lit("atomic_store32 writes 4 bytes"), load32(h) == 5 and load32(h + 4) == 0xFFFFFFFF)
+    check(lit("atomic_load32"), atomic_load32(h) == 5)
+    check(lit("atomic_add32"), atomic_add32(h, 3) == 5 and atomic_load32(h) == 8)
+    check(lit("atomic_add32 wraps in 32 bits"), atomic_add32(h, 0xFFFFFFFF) == 8 and atomic_load32(h) == 7)
+    check(lit("atomic_xchg32"), atomic_xchg32(h, 1) == 7 and atomic_load32(h) == 1)
+    check(lit("atomic_cas32"), atomic_cas32(h, 1, 2) and not atomic_cas32(h, 1, 3) and atomic_load32(h) == 2)
+    check(lit("atomic_cmpxchg32"), atomic_cmpxchg32(h, 2, 4) == 2 and atomic_cmpxchg32(h, 2, 5) == 4)
+    check(lit("32-bit operations leave the next word alone"), load32(h + 4) == 0xFFFFFFFF)
+
+    fence()
+    cpu_pause()
+    check(lit("fence and cpu_pause run"), True)
+    return 0

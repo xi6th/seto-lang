@@ -19,7 +19,9 @@ mod closures;
 mod dict;
 mod fstring;
 mod generics;
+mod intrinsics;
 mod numeric;
+mod rtglobals;
 mod stdlib;
 mod tuples;
 mod types;
@@ -140,6 +142,12 @@ pub struct Gen {
     checked: bool,                     // overflow checks on (debug, the default) or wrapping (--release)
     ovf_used: bool,                    // the current function jumps to its overflow stub
     ovf_msg: Option<usize>,
+    /// Compiling a runtime source: the low-level layer is on, `main` is not emitted, integer types
+    /// mix freely and `@export` / `@extern` name machine-code symbols (docs/RUNTIME.md).
+    runtime: bool,
+    externs: HashSet<String>, // functions declared `@extern`: another object provides them
+    exports: Vec<String>,     // symbols of `@export` functions, made global
+    rt_data: String,          // initialized data of a runtime source's constant globals and tables
     cur: Cur,
     labels: usize,
     depth: usize, // 8-byte temporaries currently pushed (for 16-byte call alignment)
@@ -253,6 +261,10 @@ impl Gen {
             prepared: HashSet::new(),
             defers: Vec::new(),
             zero_slots: Vec::new(),
+            runtime: false,
+            externs: HashSet::new(),
+            exports: Vec::new(),
+            rt_data: String::new(),
             cur: Cur { sym: String::new(), ret: None, is_main: true, cls: None, owner: None, closure: false },
             labels: 0,
             depth: 0,
@@ -264,6 +276,14 @@ impl Gen {
             back: HashMap::new(),
             brk: HashMap::new(),
         }
+    }
+
+    /// Compile a runtime source instead of a program: wrapping arithmetic, the low-level layer,
+    /// no `main`, symbols named by `@export` / `@extern`.
+    pub fn runtime(mut self) -> Self {
+        self.runtime = true;
+        self.checked = false;
+        self
     }
 
     pub fn compile(mut self, prog: &Program) -> R<String> {
@@ -367,6 +387,15 @@ impl Gen {
             if self.types.contains_key(&f.name) || self.generic_types.contains_key(&f.name) {
                 return Err(format!("line {}: '{}' is already a class", f.line, f.name));
             }
+            let link = f.decorators.iter().find_map(|d| {
+                d.strip_prefix("export:").map(|s| (true, s)).or_else(|| d.strip_prefix("extern:").map(|s| (false, s)))
+            });
+            if link.is_some() && !self.runtime {
+                return Err(format!("line {}: @export and @extern are only for the runtime's own sources", f.line));
+            }
+            if self.runtime && intrinsics::is_low_level(&f.name) {
+                return Err(format!("line {}: '{}' is a low-level built-in and cannot be redefined", f.line, f.name));
+            }
             if f.name == "print"
                 || f.name == "isinstance"
                 || f.name == "move"
@@ -380,6 +409,14 @@ impl Gen {
                 return Err(format!("line {}: '{}' is a built-in and cannot be redefined", f.line, f.name));
             }
             self.register_sig(f)?;
+            if let Some((export, sym)) = link {
+                self.sigs.get_mut(&f.name).expect("just registered").sym = sym.to_string();
+                if export {
+                    self.exports.push(sym.to_string());
+                } else {
+                    self.externs.insert(f.name.clone());
+                }
+            }
             if f.decorators.iter().any(|d| d == "required") {
                 self.required.insert(f.name.clone());
             }
@@ -396,11 +433,15 @@ impl Gen {
         // Pass 2: generate code.
         // `main` goes first: its top-level variables are the globals that functions may read.
         let mut text = String::new();
-        let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], method_generics: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
-        text.push_str(&self.emit_function("main", &main, true)?);
+        if self.runtime {
+            self.runtime_globals(&prog.main)?;
+        } else {
+            let main = Func { name: "main".into(), params: vec![], defaults: vec![], generics: vec![], bounds: vec![], method_generics: vec![], decorators: vec![], ret: None, body: prog.main.clone(), line: 0 };
+            text.push_str(&self.emit_function("main", &main, true)?);
+        }
         for f in &funcs {
-            if self.required.contains(&f.name) {
-                continue; // a protocol's required method has no body
+            if self.required.contains(&f.name) || self.externs.contains(&f.name) {
+                continue; // a protocol's required method has no body; an extern is defined elsewhere
             }
             text.push_str(&self.function(f)?);
         }
@@ -435,9 +476,24 @@ impl Gen {
             out.push_str("\"\n    .byte 0\n");
         }
         out.push_str(&descriptors);
-        out.push_str(".text\n.globl main\n");
+        out.push_str(".text\n");
+        if !self.runtime {
+            out.push_str(".globl main\n");
+        }
+        for sym in &self.exports {
+            let _ = writeln!(out, ".globl {sym}");
+        }
         out.push_str(&text);
-        if !self.globals.is_empty() {
+        if self.runtime {
+            out.push_str(".data\n.balign 8\n");
+            out.push_str(&self.rt_data);
+            for name in self.globals.keys() {
+                if !self.rt_data.contains(&format!("{}:", Self::global_sym(name))) {
+                    let _ = writeln!(out, "{}:\n    .zero 8", Self::global_sym(name)); // declared by `global` in a function
+                }
+            }
+            out.push_str(".text\n");
+        } else if !self.globals.is_empty() {
             out.push_str(".bss\n.balign 8\n");
             for name in self.globals.keys() {
                 let _ = writeln!(out, "{}:\n    .zero 8", Self::global_sym(name));
@@ -1504,6 +1560,9 @@ impl Gen {
         if let Some(Ty::Fn(ps, ret)) = self.fn_variable_type(name) {
             return self.call_fn_value(&Expr::Var(name.to_string(), line), args, &ps, ret.as_deref(), line);
         }
+        if let Some(r) = self.low_level_call(name, args, line)? {
+            return Ok(r);
+        }
         if is_conversion(name) {
             return self.convert(name, args, line).map(Some);
         }
@@ -2273,7 +2332,7 @@ impl Gen {
             (Ty::Int(_), Ty::Int(_)) if op == Op::TrueDiv => {
                 Err(format!("line {line}: '/' is for floats; use // for integer division"))
             }
-            (Ty::Int(a), Ty::Int(b)) if a == b => Ok(self.int_op(op, *a)),
+            (Ty::Int(a), Ty::Int(b)) if a == b || self.runtime => Ok(self.int_op(op, *a)), // runtime code: the left type wins
             (Ty::Float, Ty::Float) => self.float_op(op, line),
             _ if lt == rt => Err(format!("line {line}: '{sym_of}' does not work on {lt} values")),
             _ => Err(format!(

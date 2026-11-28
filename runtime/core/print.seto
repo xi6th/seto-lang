@@ -1,0 +1,70 @@
+# Seto runtime: strings and printing. The string object and the print family, in Seto.
+#
+# A string is a heap object: refcount (-1 for the compiler's immortal literals), kind (1), length,
+# then the bytes and a NUL: {rc: +0, kind: +8, len: +16, data: +24}. The offsets are hard-coded
+# in the code generator and in the C++ runtime that remains: keep them in step.
+
+# Write the decimal digits of v so that they end just before `end`; returns the first digit.
+def u64_to_buf(end: ptr, v: u64) -> ptr:
+    p = end
+    if v == 0:
+        p -= 1
+        store8(p, 48)
+        return p
+    while v != 0:
+        p -= 1
+        store8(p, 48 + v % 10)
+        v = v // 10
+    return p
+
+# A new string of n bytes (contents not set, but the NUL after them is); counts as a live object.
+@export("rt_str_alloc")
+def rt_str_alloc(n: i64) -> ptr:
+    s = rt_alloc(n + 25)
+    store64(s, 1)
+    store64(s + 8, 1)
+    store64(s + 16, n)
+    store8(s + 24 + n, 0)
+    atomic_add(global_addr(LIVE), 1)
+    return s
+
+# One write for the whole line, so lines from different threads do not mix.
+@export("rt_print_str")
+def rt_print_str(s: ptr):
+    n = load64(s + 16)
+    buf = rt_alloc(n + 1)
+    memcpy(buf, s + 24, n)
+    store8(buf + n, 10)
+    rt_write(1, buf, n + 1)
+    rt_free(buf)
+
+@export("rt_print_int")
+def rt_print_int(v: i64):
+    buf = rt_alloc(32)
+    end = buf + 31
+    store8(end, 10)
+    mag = u64(v)
+    if v < 0:
+        mag = 0 - mag
+    p = u64_to_buf(end, mag)
+    if v < 0:
+        p -= 1
+        store8(p, 45)
+    rt_write(1, p, end + 1 - p)
+    rt_free(buf)
+
+@export("rt_print_uint")
+def rt_print_uint(v: i64):
+    buf = rt_alloc(32)
+    end = buf + 31
+    store8(end, 10)
+    p = u64_to_buf(end, u64(v))
+    rt_write(1, p, end + 1 - p)
+    rt_free(buf)
+
+@export("rt_print_bool")
+def rt_print_bool(v: i64):
+    if v != 0:
+        rt_write(1, lit("true\n") + 24, 5)
+    else:
+        rt_write(1, lit("false\n") + 24, 6)

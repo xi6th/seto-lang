@@ -1,0 +1,222 @@
+# Seto runtime: memory. The allocator and the memcpy family, in Seto, with no libc.
+#
+# Small blocks (up to 32 KiB) come in 84 size classes: 16-byte steps up to 1 KiB, then four classes
+# per doubling. A freed block goes onto its class's free list; fresh blocks are carved from 1 MiB
+# chunks that come from mmap. Bigger blocks are mapped on their own and unmapped on free (realloc
+# of those uses mremap). Every block has a 16-byte header, so user pointers are 16-byte aligned:
+#
+#     [-16]  capacity in bytes (a multiple of 16), or the whole mapping size + 1 for a large block
+#     [-8]   TAG | class      TAG = 0xA110C8ED << 32 while allocated, 0xF4EEF4EE << 32 once freed
+#
+# The tag catches a double free and a free of a pointer that never came from here. A spin lock
+# (atomic exchange) guards the free lists, so threads may allocate concurrently.
+#
+# Debug mode (SETO_DEBUG_LEAKS set, see sys.seto): freed memory is filled with 0xDD, so a use after
+# free shows up as garbage, and rt_alloc_live_blocks / rt_alloc_live_bytes count what is allocated.
+# There is no AddressSanitizer without libc; this and the leak counter are what is left.
+
+FREE_LISTS: ptr = zeros(704)     # 88 slots, one per size class (84 used)
+ALLOC_LOCK: u64 = 0
+CHUNK_PTR: u64 = 0
+CHUNK_END: u64 = 0
+LIVE_BLOCKS: u64 = 0
+LIVE_BYTES: u64 = 0
+POISON: u64 = 0                  # debug mode, set by the process start-up
+TAG_ALLOC: u64 = 0xA110C8ED00000000
+TAG_FREE: u64 = 0xF4EEF4EE00000000
+
+# ---- the memcpy family ---------------------------------------------------------------------------
+
+@export("rt_memcpy")
+def rt_memcpy(dst: ptr, src: ptr, n: i64) -> ptr:
+    memcpy(dst, src, n)
+    return dst
+
+@export("rt_memmove")
+def rt_memmove(dst: ptr, src: ptr, n: i64) -> ptr:
+    memmove(dst, src, n)
+    return dst
+
+@export("rt_memset")
+def rt_memset(dst: ptr, byte: i64, n: i64) -> ptr:
+    memset(dst, byte, n)
+    return dst
+
+@export("rt_memcmp")
+def rt_memcmp(a: ptr, b: ptr, n: i64) -> i64:
+    return memcmp(a, b, n)
+
+@export("rt_strlen")
+def rt_strlen(s: ptr) -> i64:
+    n = 0
+    while load8(s + n) != 0:
+        n += 1
+    return n
+
+# ---- size classes ----------------------------------------------------------------------------------
+
+# The class of a request of n bytes (n up to 32768).
+def size_class(n: i64) -> i64:
+    if n <= 1024:
+        c = (n + 15) >> 4
+        if c > 0:
+            c -= 1
+        return c
+    lg = bsr(n - 1)                           # n is in (2^lg, 2^(lg+1)]
+    step = 1 << (lg - 2)
+    k = (n - (1 << lg) + step - 1) >> (lg - 2)    # 1..4
+    return 64 + (lg - 10) * 4 + k - 1
+
+# The payload capacity of a class.
+def class_size(c: i64) -> i64:
+    if c < 64:
+        return (c + 1) << 4
+    lg = 10 + ((c - 64) >> 2)
+    k = ((c - 64) & 3) + 1
+    return (1 << lg) + (k << (lg - 2))
+
+# ---- chunks and blocks -------------------------------------------------------------------------------
+
+def out_of_memory():
+    rt_fatal(lit("out of memory") + 24)
+
+# A fresh 1 MiB chunk (called with the lock held). The tail of the old chunk is abandoned.
+def refill():
+    global CHUNK_PTR, CHUNK_END
+    m = syscall(9, 0, 1048576, 3, 34, -1, 0)      # mmap(NULL, 1 MiB, RW, PRIVATE|ANONYMOUS)
+    if m < 0:
+        out_of_memory()
+    CHUNK_PTR = m
+    CHUNK_END = m + 1048576
+
+# Cut a block with `cap` bytes of payload out of the current chunk (lock held); returns its payload.
+def carve(cap: i64) -> ptr:
+    global CHUNK_PTR
+    need = cap + 16
+    if CHUNK_PTR + need > CHUNK_END:
+        refill()
+    base = CHUNK_PTR
+    CHUNK_PTR = base + need
+    store64(base, cap)
+    return base + 16
+
+# A block of size class c: from its free list, or cut from the chunk.
+def alloc_class(c: i64) -> ptr:
+    lk = global_addr(ALLOC_LOCK)
+    while atomic_xchg(lk, 1) != 0:
+        cpu_pause()
+    slot = FREE_LISTS + (c << 3)
+    p = load64(slot)
+    if p != 0:
+        store64(slot, load64(p))
+    else:
+        p = carve(class_size(c))
+    store64(lk, 0)
+    store64(p - 8, TAG_ALLOC | c)
+    if POISON != 0:
+        atomic_add(global_addr(LIVE_BLOCKS), 1)
+        atomic_add(global_addr(LIVE_BYTES), load64(p - 16))
+    return p
+
+def big_alloc(n: i64) -> ptr:
+    total = (n + 16 + 4095) & -4096
+    m = syscall(9, 0, total, 3, 34, -1, 0)
+    if m < 0:
+        out_of_memory()
+    store64(m, total + 1)
+    store64(m + 8, TAG_ALLOC | 65535)
+    if POISON != 0:
+        atomic_add(global_addr(LIVE_BLOCKS), 1)
+        atomic_add(global_addr(LIVE_BYTES), total)
+    return m + 16
+
+@export("rt_alloc")
+def rt_alloc(n: i64) -> ptr:
+    if n > 32768:
+        return big_alloc(n)
+    return alloc_class(size_class(n))
+
+@export("rt_calloc")
+def rt_calloc(count: i64, size: i64) -> ptr:
+    n = count * size
+    p = rt_alloc(n)
+    memset(p, 0, n)
+    return p
+
+def bad_free():
+    rt_fatal(lit("free of a pointer that is not an allocated block (double free?)") + 24)
+
+@export("rt_free")
+def rt_free(p: ptr):
+    if p == 0:
+        return
+    hdr = load64(p - 16)
+    tag = load64(p - 8)
+    if (tag >> 32) != 0xA110C8ED:
+        bad_free()
+    store64(p - 8, TAG_FREE | (tag & 65535))
+    if (hdr & 1) != 0:
+        total = hdr - 1
+        if POISON != 0:
+            atomic_add(global_addr(LIVE_BLOCKS), -1)
+            atomic_add(global_addr(LIVE_BYTES), 0 - total)
+        syscall(11, p - 16, total)                # munmap
+        return
+    if POISON != 0:
+        atomic_add(global_addr(LIVE_BLOCKS), -1)
+        atomic_add(global_addr(LIVE_BYTES), 0 - hdr)
+        memset(p + 8, 221, hdr - 8)               # 0xDD, keeping the free-list link word
+    slot = FREE_LISTS + ((tag & 65535) << 3)
+    lk = global_addr(ALLOC_LOCK)
+    while atomic_xchg(lk, 1) != 0:
+        cpu_pause()
+    store64(p, load64(slot))
+    store64(slot, p)
+    store64(lk, 0)
+
+@export("rt_realloc")
+def rt_realloc(p: ptr, n: i64) -> ptr:
+    if p == 0:
+        return rt_alloc(n)
+    hdr = load64(p - 16)
+    old = hdr
+    if (hdr & 1) != 0:
+        total = hdr - 1
+        old = total - 16
+        if n > 32768:
+            want = (n + 16 + 4095) & -4096
+            if want == total:
+                return p
+            m = syscall(25, p - 16, total, want, 1)      # mremap(MAYMOVE)
+            if m < 0:
+                out_of_memory()
+            store64(m, want + 1)
+            if POISON != 0:
+                atomic_add(global_addr(LIVE_BYTES), want - total)
+            return m + 16
+    else:
+        if n <= hdr:
+            return p                                     # it still fits its class
+    q = rt_alloc(n)
+    keep = old
+    if n < keep:
+        keep = n
+    memcpy(q, p, keep)
+    rt_free(p)
+    return q
+
+# ---- debugging aids --------------------------------------------------------------------------------
+
+# Only counted in debug mode.
+@export("rt_alloc_live_blocks")
+def rt_alloc_live_blocks() -> i64:
+    return atomic_load(global_addr(LIVE_BLOCKS))
+
+@export("rt_alloc_live_bytes")
+def rt_alloc_live_bytes() -> i64:
+    return atomic_load(global_addr(LIVE_BYTES))
+
+@export("rt_alloc_set_poison")
+def rt_alloc_set_poison(on: i64):
+    global POISON
+    POISON = on

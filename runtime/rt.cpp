@@ -61,8 +61,25 @@ struct Desc {
 struct ITEntry { const Desc *proto; void *const *table; };
 struct Object { long rc; long kind; const Desc *desc; long variant; long f[]; };
 
-static std::atomic<long> live_objects{0};  // atomic: tasks (threads) allocate and free objects too
-extern "C" long rt_conc_live();           // cores (tasks, channels, atomics) alive, from conc.cpp; for SETO_DEBUG_LEAKS
+// The core services are Seto code now (runtime/core/*.seto): the allocator, the process (exit, fatal
+// errors, the leak report) and the string object. Their symbols are declared here.
+extern "C" {
+void *rt_alloc(long n);
+void *rt_realloc(void *p, long n);
+void rt_free(void *p);
+[[noreturn]] void rt_fatal(const char *msg);
+[[noreturn]] void rt_fatal_at(long line, const char *msg);
+Str *rt_str_alloc(long len);
+long rt_init_c(char **envp);
+void rt_set_leak_hook(void *f);
+void rt_leak_report();
+long rt_conc_live();     // cores (tasks, channels, atomics) alive, from conc.cpp; for SETO_DEBUG_LEAKS
+extern long seto_g_LIVE; // live heap objects, counted by the Seto runtime
+}
+extern char **environ;
+// Atomic: tasks (threads) allocate and free objects too.
+#define LIVE_INC() __atomic_fetch_add(&seto_g_LIVE, 1, __ATOMIC_SEQ_CST)
+#define LIVE_DEC() __atomic_fetch_sub(&seto_g_LIVE, 1, __ATOMIC_SEQ_CST)
 
 // Hooks for the standard library's own heap types (dict), defined in stdlib_rt.cpp.
 static void ext_drop(void *obj);
@@ -71,45 +88,22 @@ static bool ext_eq(long tag, long a, long b);
 static void ext_repr(std::string &out, long tag, long v);
 
 extern "C" {
-long rt_sys_write(long fd, const char *buf, long len);  // implemented in sys.s
+long rt_sys_write(long fd, const char *buf, long len);  // runtime/core/sys.seto
 }
 
-[[noreturn]] static void fatal(const char *msg) {
-    rt_sys_write(2, "seto: ", 6);
-    rt_sys_write(2, msg, (long)std::strlen(msg));
-    rt_sys_write(2, "\n", 1);
-    std::exit(1);
-}
+[[noreturn]] static void fatal(const char *msg) { rt_fatal(msg); }
+[[noreturn]] static void fatal_at(long line, const char *msg) { rt_fatal_at(line, msg); }
 
-[[noreturn]] static void fatal_at(long line, const char *msg) {
-    char buf[96];
-    std::snprintf(buf, sizeof buf, "line %ld: %s", line, msg);
-    fatal(buf);
-}
-
-static void leak_report() {
-    long live = live_objects.load() + rt_conc_live();
-    if (live != 0) {
-        char buf[64];
-        int n = std::snprintf(buf, sizeof buf, "seto: leaked %ld object(s)\n", live);
-        rt_sys_write(2, buf, n);
-    }
-}
-
+// Start-up while linked with libc: hand the environment to the Seto runtime, which decides whether
+// SETO_DEBUG_LEAKS asks for the leak report (it then also poisons freed memory).
 static struct LeakInit {
-    LeakInit() { if (std::getenv("SETO_DEBUG_LEAKS")) std::atexit(leak_report); }
+    LeakInit() {
+        rt_set_leak_hook((void *)rt_conc_live);
+        if (rt_init_c(environ)) std::atexit(rt_leak_report);
+    }
 } leak_init;
 
-static Str *str_alloc(long len) {
-    Str *s = (Str *)std::malloc(sizeof(Str) + (size_t)len + 1);
-    if (!s) fatal("out of memory");
-    s->rc = 1;
-    s->kind = K_STR;
-    s->len = len;
-    s->data[len] = 0;
-    live_objects++;
-    return s;
-}
+static Str *str_alloc(long len) { return rt_str_alloc(len); }
 
 extern "C" {
 // Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
@@ -131,7 +125,7 @@ void rt_drop(void *p) {
             List *l = (List *)o;
             if (tag_heap(l->tag))
                 for (long i = 0; i < l->len; i++) rt_drop((void *)l->data[i]);
-            std::free(l->data);
+            rt_free(l->data);
             break;
         }
         case K_TUPLE: {
@@ -142,39 +136,11 @@ void rt_drop(void *p) {
         }
         default: ext_drop(o); break;
     }
-    live_objects--;
-    std::free(o);
+    LIVE_DEC();
+    rt_free(o);
 }
 
-[[noreturn]] void rt_die(Str *msg) { fatal(msg->data); }
-
-[[noreturn]] void rt_panic(Str *msg) {
-    std::string m = std::string("panic: ") + std::string(msg->data, (size_t)msg->len);
-    fatal(m.c_str());
-}
-
-void rt_print_str(Str *s) {
-    std::string out(s->data, (size_t)s->len);  // one write, so lines from different threads do not mix
-    out += '\n';
-    rt_sys_write(1, out.data(), (long)out.size());
-}
-
-void rt_print_int(long v) {
-    char buf[32];
-    int n = std::snprintf(buf, sizeof buf, "%ld\n", v);
-    rt_sys_write(1, buf, n);
-}
-
-void rt_print_uint(long v) {
-    char buf[32];
-    int n = std::snprintf(buf, sizeof buf, "%lu\n", (unsigned long)v);
-    rt_sys_write(1, buf, n);
-}
-
-void rt_print_bool(long v) {
-    if (v) rt_sys_write(1, "true\n", 5);
-    else rt_sys_write(1, "false\n", 6);
-}
+// rt_die, rt_panic and the rt_print_* family are Seto now: runtime/core/sys.seto and print.seto.
 
 // TCP connect check with a 1s timeout. Returns 1 if the port accepts a connection.
 long rt_tcp_open(Str *host_s, long port) {
@@ -311,23 +277,23 @@ long rt_u64_to_f64(long v) { return as_bits((double)(unsigned long)v); }
 // ---- lists. Elements are 64-bit words: ints, bool, float bits, or owned heap pointers.
 // Every function consumes its heap arguments unless noted; a stored element is an owned reference.
 static List *list_alloc(long cap, long tag) {
-    List *l = (List *)std::malloc(sizeof(List));
+    List *l = (List *)rt_alloc(sizeof(List));
     if (!l) fatal("out of memory");
     l->rc = 1;
     l->kind = K_LIST;
     l->len = 0;
     l->cap = cap < 4 ? 4 : cap;
     l->tag = tag;
-    l->data = (long *)std::malloc((size_t)l->cap * sizeof(long));
+    l->data = (long *)rt_alloc((long)l->cap * (long)sizeof(long));
     if (!l->data) fatal("out of memory");
-    live_objects++;
+    LIVE_INC();
     return l;
 }
 
 static void list_push(List *l, long v) {  // takes ownership of v
     if (l->len == l->cap) {
         l->cap *= 2;
-        l->data = (long *)std::realloc(l->data, (size_t)l->cap * sizeof(long));
+        l->data = (long *)rt_realloc(l->data, (long)l->cap * (long)sizeof(long));
         if (!l->data) fatal("out of memory");
     }
     l->data[l->len++] = v;
@@ -396,14 +362,14 @@ static bool val_eq(long tag, long a, long b) {
 }
 
 static Object *obj_alloc(const Desc *d, long variant, long nfields) {
-    Object *o = (Object *)std::malloc(sizeof(Object) + (size_t)nfields * sizeof(long));
+    Object *o = (Object *)rt_alloc((long)sizeof(Object) + nfields * (long)sizeof(long));
     if (!o) fatal("out of memory");
     o->rc = 1;
     o->kind = d->kind;
     o->desc = d;
     o->variant = variant;
     for (long i = 0; i < nfields; i++) o->f[i] = 0;
-    live_objects++;
+    LIVE_INC();
     return o;
 }
 
@@ -493,13 +459,13 @@ static void repr_val(std::string &out, long tag, long v) {
 }
 
 static Tuple *tuple_alloc(long n) {
-    Tuple *t = (Tuple *)std::malloc(sizeof(Tuple) + (size_t)(2 * n) * sizeof(long));
+    Tuple *t = (Tuple *)rt_alloc((long)sizeof(Tuple) + 2 * n * (long)sizeof(long));
     if (!t) fatal("out of memory");
     t->rc = 1;
     t->kind = K_TUPLE;
     t->n = n;
     for (long i = 0; i < 2 * n; i++) t->w[i] = 0;
-    live_objects++;
+    LIVE_INC();
     return t;
 }
 
@@ -622,9 +588,6 @@ Str *rt_str_from_tuple(Tuple *t) {
     std::memcpy(r->data, s.data(), s.size());
     return r;
 }
-
-// For the formatting runtime (fmt.cpp): a fresh string of `len` bytes.
-Str *rt_str_alloc(long len) { return str_alloc(len); }
 
 Str *rt_str_clone(Str *s) { return str_clone(s); }
 List *rt_list_clone(List *l) { return list_clone(l); }

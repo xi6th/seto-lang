@@ -347,7 +347,7 @@ long rt_rand_int(long lo, long hi) {  // inclusive on both ends, like Python's r
     return span == 0 ? (long)next_rand() : lo + (long)(next_rand() % span);
 }
 
-[[noreturn]] void rt_exit(long code) { std::exit((int)code); }
+// rt_exit is Seto now (runtime/core/sys.seto): it runs the leak report, then leaves the process.
 
 List *rt_args() {  // the program's arguments after its own name
     List *l = list_alloc(4, T_STR);

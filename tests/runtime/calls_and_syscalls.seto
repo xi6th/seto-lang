@@ -1,0 +1,48 @@
+# addr_of and call_ptr (callbacks, thread entries), and raw system calls.
+from lib.rtest import check, num
+
+def add3(a: i64, b: i64, c: i64) -> i64:
+    return a + b + c
+
+def six(a: i64, b: i64, c: i64, d: i64, e: i64, f: i64) -> i64:
+    return a + 2 * b + 3 * c + 4 * d + 5 * e + 6 * f
+
+def fact(n: i64) -> i64:
+    if n <= 1:
+        return 1
+    return n * call_ptr(addr_of(fact), n - 1)
+
+def nothing() -> i64:
+    return 77
+
+# a function that calls back through a pointer it is given
+def apply(f: ptr, x: i64) -> i64:
+    return call_ptr(f, x) + 1
+
+def double(x: i64) -> i64:
+    return x * 2
+
+@export("main")
+def main() -> i64:
+    check(lit("call_ptr with 3 arguments"), call_ptr(addr_of(add3), 1, 2, 3) == 6)
+    check(lit("call_ptr with 6 arguments"), call_ptr(addr_of(six), 1, 1, 1, 1, 1, 1) == 21)
+    check(lit("call_ptr with 0 arguments"), call_ptr(addr_of(nothing)) == 77)
+    check(lit("call_ptr, recursively"), fact(10) == 3628800)
+    check(lit("a callback"), apply(addr_of(double), 20) == 41)
+    check(lit("addr_of is not null and aligned the same each time"), addr_of(add3) != 0 and addr_of(add3) == addr_of(add3))
+    # in the middle of an expression (an odd number of values pushed), the call stays aligned
+    check(lit("call_ptr inside an expression"), 1000 + call_ptr(addr_of(add3), 1, 2, 3) * 2 == 1012)
+
+    check(lit("getpid > 0"), syscall(39) > 0)
+    check(lit("write to a bad descriptor gives -EBADF"), syscall(1, 99, lit("x") + 24, 1) == -9)
+    check(lit("close of a bad descriptor gives -EBADF"), syscall(3, 99) == -9)
+    check(lit("open of a missing file gives -ENOENT"), syscall(2, cstr_missing(), 0, 0) == -2)
+    n = syscall(1, 1, lit("raw write\n") + 24, 10)
+    check(lit("write returns the byte count"), n == 10)
+    check(lit("stack_ptr is a stack address"), stack_ptr() > 4096 and (stack_ptr() & 7) == 0)
+    return 0
+
+MISSING: ptr = cstr("/no/such/file/for/seto")
+
+def cstr_missing() -> ptr:
+    return MISSING

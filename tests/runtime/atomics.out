@@ -1,0 +1,22 @@
+ok    atomic_store / load
+ok    atomic_add returns the old value
+ok    atomic_add adds
+ok    atomic_add negative
+ok    atomic_xchg returns the old value
+ok    atomic_xchg stores
+ok    atomic_cas succeeds
+ok    atomic_cas stored
+ok    atomic_cas fails
+ok    atomic_cas left it alone
+ok    atomic_cmpxchg success returns the old value
+ok    atomic_cmpxchg failure returns the value found
+ok    atomic_cmpxchg failure stores nothing
+ok    atomic_store32 writes 4 bytes
+ok    atomic_load32
+ok    atomic_add32
+ok    atomic_add32 wraps in 32 bits
+ok    atomic_xchg32
+ok    atomic_cas32
+ok    atomic_cmpxchg32
+ok    32-bit operations leave the next word alone
+ok    fence and cpu_pause run

@@ -335,6 +335,7 @@ impl Gen {
     /// Turn applications such as `Box[i64]` into the instance type, creating it on first use.
     pub(super) fn resolve_ty(&mut self, t: &Ty, line: usize) -> R<Ty> {
         Ok(match t {
+            Ty::Named(n) if n == "ptr" && self.runtime => Ty::Int(IntTy::U64), // a raw address
             Ty::App(base, args) => {
                 let mut resolved = Vec::new();
                 for a in args {
