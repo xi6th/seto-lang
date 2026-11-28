@@ -11,6 +11,9 @@
   and a first set of services written in Seto and compiled by `setoc` itself: allocator, process, fatal
   errors, leak report, string allocation, printing. `setoc --no-libc` links with `ld` alone (so far only
   runtime-mode programs); `rt_clone` starts threads without pthreads.
+- Concurrency runtime (`runtime/core/conc.seto`) written in Seto on `clone`, futexes and `mmap`: tasks with
+  guarded 8 MiB stacks, channels, atomics, `sleep_ms`; the C++ `conc.cpp` is gone. New concurrency stress
+  tests and `./x stress`.
 - Repository layout reorganized into `compiler/`, `library/`, `runtime/`, `tools/` and `tests/`, with
   a `./x` entry script.
 

@@ -17,9 +17,10 @@ runtime/
   core/mem.seto        the allocator, memcpy/memmove/memset/memcmp/strlen
   core/sys.seto        system calls, start-up, exit, fatal errors, the leak report, argv/envp
   core/print.seto      the string object and the print family
+  core/conc.seto       tasks, channels, atomics, sleep: clone, futexes, mmap'd stacks
   start.s              _start (only for programs linked without libc)
-  thread.s             rt_clone, the way to start a thread
-  rt.cpp, stdlib_rt.cpp, dict_rt.cpp, conc.cpp, fmt.cpp     the C++ that is left
+  thread.s             rt_clone (start a thread), the per-thread register (rt_tls_*), a weak rt_drop
+  rt.cpp, stdlib_rt.cpp, dict_rt.cpp, fmt.cpp     the C++ that is left
 tests/runtime/         tests of the low-level layer and of the runtime, linked without libc
 ```
 
@@ -231,11 +232,75 @@ different threads never mix.
 
 ### Starting a thread (`thread.s`)
 
-`rt_clone(fn, arg, stack_top, flags)` creates a thread running `fn(arg)` on the stack ending at
+`rt_clone(fn, arg, stack_top, flags, ctid)` creates a thread running `fn(arg)` on the stack ending at
 `stack_top` and returns its id (or `-errno`). When `fn` returns, only that thread exits. For a thread of
 the current process use flags `0x50F00` (`CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM`); add
-`CLONE_CHILD_CLEARTID` (`0x200000`) with a futex word to wait for it. This is the primitive the
-concurrency port builds on; `tests/runtime/allocator_threads.seto` shows it in use.
+`CLONE_CHILD_CLEARTID` (`0x200000`) with `ctid` pointing at a 32-bit word that is non-zero before the
+call: when the thread has exited the kernel stores 0 there and wakes a futex on it (a `FUTEX_WAIT`
+without the private flag), which is how a thread is joined. `ctid` is ignored unless the flags ask for
+it, so callers that pass four arguments (`tests/runtime/allocator_threads.seto`) are unaffected.
+
+`rt_clone` is a **weak** symbol: under AddressSanitizer a thread made by raw `clone(2)` shares its
+parent's libc thread block, which ASan's per-thread state cannot cope with, so `tests/asan_alloc.cpp`
+substitutes a pthread-based `rt_clone` with the same behaviour (including zeroing and waking `ctid`).
+
+`rt_tls_install(block)`, `rt_tls_load(offset)` and `rt_tls_store(offset, v)` are the **per-thread
+storage**: each thread points its `GS` base at a small block of its own (glibc and the kernel leave `GS`
+alone on x86-64 Linux, so this works with and without libc) and reads and writes words in it. The main
+thread's block is installed by the process start-up (`rt_tls_init_main`, called from `init_env` in
+`core/sys.seto`); every task installs its own on entry. Word 0 is the "last word" a channel receive
+leaves for `rt_chan_word`.
+
+`thread.s` also holds a **weak, do-nothing `rt_drop`**: the channels call `rt_drop` for heap words nobody
+received, and it lives with the objects (C++ today, Seto once ported), whose definition always wins. The
+stand-in only lets runtime-mode programs, which have no objects, link without them.
+
+### Concurrency (`core/conc.seto`)
+
+Tasks, channels and atomic counters, on raw system calls: `clone`, `futex`, `mmap`, `nanosleep`.
+
+* **Futex mutex**: one 32-bit word, `0` free, `1` locked, `2` locked with waiters (Drepper's
+  "Futexes Are Tricky", mutex 2). The uncontended case is one compare-and-swap with no system call, and
+  a program that never starts a thread never makes one. A contended lock spins 100 pauses before it
+  sleeps (measured: better than no spin and than a longer one).
+* **Condition**: a sequence word and a count of waiters, both next to the mutex they belong to.
+  `cv_wait` registers itself and reads the sequence with the mutex held, unlocks, sleeps on the futex
+  while the sequence is unchanged, and locks again. To signal, `cv_note` (mutex held) bumps the sequence
+  only if somebody waits, and the `futex` wake is made *after* the mutex is released, so a send or
+  receive nobody waits for makes no system call and a woken thread does not run into the mutex its
+  waker still holds. Spurious wake-ups are harmless: every wait is in a loop.
+* **Tasks** (`rt_spawn`, `rt_task_join`, `rt_wait_all`): each task is a `Task` record (tid word, joined
+  flag, function, six argument words, stack, thread-local block) on its own **8 MiB `mmap`'d stack with a
+  `PROT_NONE` guard page** at the bottom (the size of a pthread default, `MAP_NORESERVE|MAP_STACK`, so
+  only touched pages cost memory). `rt_spawn` calls `rt_alloc_set_threaded()` first, takes the new task
+  into the table under a lock (handles are `index + 1`) and `rt_clone`s it with
+  `CLONE_CHILD_CLEARTID` on the task's own tid word. **Join** waits on that word with a shared futex wait
+  until the kernel has zeroed it, then returns the stack to a cache (up to 32, linked through the word
+  above the guard page, so spawn-and-join loops do not `mmap` each time) and frees the thread-local
+  block. The first joiner wins (`joined` flag); a second `join`, or one for a bad handle, returns at
+  once, as before. `rt_wait_all` (called by `main` before it drops its globals) waits for every task
+  nobody joined, including tasks started meanwhile, then frees the records and the stack cache.
+  The task function is called with the moved arguments in the C calling convention. A panic inside a
+  task ends the whole process through `rt_exit`, as it always did.
+* **Channels**: one `Chan` record (see the layout comment in the file): futex mutex, two condition
+  words with their waiter counts, capacity (0 = unbounded), closed, heap flag, reference count, and a
+  ring of words that doubles when full whatever the capacity (a bounded channel only limits how many may
+  wait). Semantics are exactly those of the C++ it replaced: `send` blocks while a bounded channel is
+  full and returns 0, dropping the value, when the channel is closed; `recv` blocks while empty and open
+  and returns 0 when closed and drained; `try_recv` never blocks; `close` wakes everybody; the channel
+  frees when its last reference is released and drops any heap words nobody received. The "last word" is
+  per thread (`rt_tls_*`).
+* **Atomics**: `rt_atomic_*` are `lock xadd` and plain loads on a two-word core (value, references).
+* **Leak count**: tasks, channels and atomics count as live objects directly in `seto_g_LIVE`, so
+  `SETO_DEBUG_LEAKS` reports what it always reported. `rt_conc_live` stays as an exported function that
+  returns 0, because `rt.cpp`'s start-up still registers it as the leak hook.
+* **`rt_sleep_ms`** is `nanosleep`, resumed after an interrupt.
+
+Measured against the pthread/`std::mutex` version this replaced (median of nine runs; the contended
+scenario is bimodal, so best-of-N would flatter whichever build happened to get a lucky schedule):
+ping-pong over capacity-one channels, 100000 round trips: 0.70 s (was 0.82 s); one producer and one
+consumer over an unbounded channel, a million words: 0.17 s (0.22 s); a `Mutex` contended by eight
+tasks: 0.30 s (0.68 s); 20000 spawn-and-join rounds: 0.39 s (0.46 s).
 
 ## Adding a runtime function
 
@@ -258,6 +323,19 @@ concurrency port builds on; `tests/runtime/allocator_threads.seto` shows it in u
   They cover each intrinsic, the process services, the allocator (every size class, patterns that
   survive, alignment, no overlap, reuse, realloc growth and shrinkage, calloc, large blocks, a double
   free, out of memory) and the allocator from six threads started with `rt_clone`.
+* `tests/runtime/conc_*.seto` test the concurrency runtime with nothing but the runtime linked in
+  (`tests/runtime/lib/conc.seto` has the helpers): `conc_tasks` (150 tasks joined in reverse, joins
+  twice and with bad handles, nested spawns, `wait_all` over tasks nobody joined, 600 spawn-and-join
+  rounds against the stack cache, six arguments, deep recursion on a task stack, 300 tasks at once,
+  sleep), `conc_channels` (FIFO across ring growth and wrap-around, `try_recv`, close, reference
+  counts, blocked senders and receivers woken by close and by the opposite operation, bounded and
+  unbounded queues from capacity 0 to 1000 with many producers and consumers, the per-thread last
+  word, channels sent through channels, 20000 ping-pong round trips), `conc_contention` (a mutex
+  hammered by up to 64 threads on a plain memory word, a 24-thread token ring, one close waking 80
+  sleepers, forty sends waking forty), `conc_panic_task` and `conc_too_many_args` (the two fatal paths).
+  `tests/run-pass/conc_stress.seto` and `tests/run-fail/task_panic.seto` do the same through the
+  library classes, with the leak counter. `tests/stress_conc.sh` (`./x stress [n]`) repeats them n
+  times (default 100) and demands identical output every time.
 * `tests/compile-fail/lowlevel_*.seto` check that a user program cannot use the low-level layer;
   `tests/run-pass/lowlevel_names_are_free.seto` that a program may use those names for its own functions.
 * The existing suite (`tests/run-pass`, `tests/modules`, ...) runs against the ported pieces unchanged:
@@ -325,17 +403,14 @@ become a Seto-defined struct). `mix64`, `hash_key` and the probing are pure arit
 Functions: `rt_dict_from_rev len has get set take keys values clear clone eq`, `rt_write_dict`,
 `rt_print_dict`, `rt_str_from_dict`. repr uses `std::string` (`buf.seto`).
 
-### `conc.cpp` (242 lines)
+### `conc.cpp`: ported
 
-| Functions | C++ facility | Replace with |
-|---|---|---|
-| `rt_spawn rt_task_join rt_wait_all` | `pthread_create`, `pthread_join`, `std::vector<Task*>`, `std::mutex` | `rt_clone` (flags `0x50F00 \| CLONE_CHILD_CLEARTID`), a stack from `mmap` (with a guard page) per task, the child's tid word as a futex that `join` waits on; **call `rt_alloc_set_threaded()` before the first clone** |
-| `rt_chan_open release send recv try_recv word len close closed` | `std::mutex`, `std::condition_variable`, `std::deque` | a futex-based mutex and condition variable (words + syscall 202: `FUTEX_WAIT`/`FUTEX_WAKE`), a ring buffer |
-| `rt_atomic_open release add get` | `std::atomic` | `atomic_add`, `atomic_load` |
-| `fatal_c` | `std::exit` | `rt_fatal` |
-| `rt_conc_live` | `std::atomic` | a global counter; register it with `rt_set_leak_hook` or fold it into `seto_g_LIVE` |
-
-The program's `main` calls `rt_wait_all` before dropping its globals (code generator): keep it.
+Done: see [Concurrency](#concurrency-coreconcseto). `rt_sleep_ms` went with it (it lived in `rt.cpp`).
+What the other ports must know: `rt_alloc_set_threaded()` is called by `rt_spawn` before the first
+clone; `rt_conc_live` is kept only because `rt.cpp`'s `LeakInit` still registers it with
+`rt_set_leak_hook` (delete both together); channels call `rt_drop` for heap words, so `rt_drop` must stay
+exported under that name; and any code a task runs may use the per-thread storage but must not install
+its own `GS` block.
 
 ### `fmt.cpp` (160 lines)
 
@@ -347,7 +422,7 @@ formatting need **exact decimal expansion with correct rounding** (a small big-i
 
 ### The last step
 
-When no C++ is left: delete `rt.cpp`, `stdlib_rt.cpp`, `dict_rt.cpp`, `conc.cpp`, `fmt.cpp` and the
+When no C++ is left: delete `rt.cpp`, `stdlib_rt.cpp`, `dict_rt.cpp`, `fmt.cpp` and the
 `g++` branch of `link` in `compiler/src/main.rs`, make `--no-libc` the only mode, remove
 `rt_init_c`/`rt_set_leak_hook` and the allocator shim of `tests/asan.sh` (there is no ASan without libc:
 drop `tests/asan.sh` or keep only a UBSan-free variant; the debug mode and the leak counter replace
@@ -358,7 +433,7 @@ it), and run `./x all`.
 1. **Objects and containers** (`rt.cpp` drop/clone/eq/repr for objects, tuples, lists, strings; the
    string methods of `stdlib_rt.cpp`; `buf.seto`; `dict_rt.cpp`).
 2. **Numbers** (float printing and parsing, `fmt.cpp`, libm, integer parsing).
-3. **Concurrency and time** (`conc.cpp`, `rt_clone` users, futexes, `rt_time_ms`, `rt_sleep_ms`).
+3. **Concurrency and time** (`conc.cpp`, futexes, `rt_sleep_ms`: done; `rt_time_ms` is with the numbers).
 4. **I/O and network** (`rt_rl_next`, files, `strerror`, `rt_tcp_open` with the resolver).
 
 They touch different files, so they merge cleanly; the shared contracts are the ABI and layouts above,

@@ -1,0 +1,298 @@
+# Channels, linked without libc: FIFO order, the ring growing, bounded and unbounded queues with
+# several producers and consumers, close, try_recv, len, reference counts, the per-thread "last word",
+# and channels sent through channels.
+from lib.rtest import check, alloc, free
+from lib.conc import spawn1, spawn2, spawn3, join, wait_all, chan_open, chan_release, send, recv, try_recv, word, chan_len, chan_close, chan_closed, atomic_open, atomic_release, atomic_add_to, atomic_get, sleep_ms
+
+# send count words base, base + 1, ...
+def producer(ch: i64, base: i64, count: i64):
+    i = 0
+    while i < count:
+        send(ch, base + i)
+        i += 1
+
+# receive until the channel is closed and empty; add up the words and count them
+def consumer(ch: i64, sum: i64, cnt: i64):
+    while recv(ch) != 0:
+        atomic_add_to(sum, word())
+        atomic_add_to(cnt, 1)
+
+# send n words and check nobody else's word ever shows up in order (one producer, one consumer)
+def ordered_producer(ch: i64, n: i64):
+    i = 0
+    while i < n:
+        send(ch, i)
+        i += 1
+    chan_close(ch)
+
+# blocked on a full channel: returns what send returned, through `out`
+def blocked_sender(ch: i64, out: i64):
+    atomic_add_to(out, send(ch, 99) + 10)
+
+def blocked_receiver(ch: i64, out: i64):
+    atomic_add_to(out, recv(ch) + 1)
+
+# receive one word, keep it, sleep while the other threads receive theirs, and see that `word` still
+# returns ours: it is per thread
+def keeper(ch: i64, bad: i64, sum: i64):
+    if recv(ch) == 0:
+        atomic_add_to(bad, 1)
+        return
+    mine = word()
+    sleep_ms(20)
+    if word() != mine:
+        atomic_add_to(bad, 1)
+    atomic_add_to(sum, mine)
+
+# a server: receives a reply channel through a channel, answers 'n * n' on it
+def server(requests: i64, n: i64):
+    i = 0
+    while i < n:
+        if recv(requests) == 0:
+            return
+        reply = word()
+        send(reply, 1000 + i)
+        chan_release(reply)
+        i += 1
+
+# the two halves of a ping-pong
+def pinger(ping: i64, pong: i64, rounds: i64):
+    i = 0
+    while i < rounds:
+        send(ping, i)
+        if recv(pong) == 0:
+            return
+        if word() != i + 1:
+            return
+        i += 1
+
+def ponger(ping: i64, pong: i64, rounds: i64):
+    i = 0
+    while i < rounds:
+        if recv(ping) == 0:
+            return
+        send(pong, word() + 1)
+        i += 1
+
+# run P producers x N words and C consumers over a channel of capacity `cap`; true if nothing was lost
+def many(cap: i64, p: i64, c: i64, n: i64) -> bool:
+    ch = chan_open(cap, 0, 0)
+    sum = atomic_open(0, 0)
+    cnt = atomic_open(0, 0)
+    ps = alloc(8 * p)
+    cs = alloc(8 * c)
+    i = 0
+    while i < c:
+        store64(cs + i * 8, spawn3(addr_of(consumer), ch, sum, cnt))
+        i += 1
+    expect = 0
+    i = 0
+    while i < p:
+        store64(ps + i * 8, spawn3(addr_of(producer), ch, (i + 1) * 1000000, n))
+        expect += (i + 1) * 1000000 * n + n * (n - 1) // 2
+        i += 1
+    i = 0
+    while i < p:
+        join(load64(ps + i * 8))
+        i += 1
+    chan_close(ch)
+    i = 0
+    while i < c:
+        join(load64(cs + i * 8))
+        i += 1
+    ok = atomic_get(sum) == expect and atomic_get(cnt) == p * n
+    ok = ok and chan_len(ch) == 0
+    chan_release(ch)
+    atomic_release(sum)
+    atomic_release(cnt)
+    free(ps)
+    free(cs)
+    return ok
+
+@export("main")
+def main() -> i64:
+    # unbounded: nothing blocks, the ring grows (8 -> 16 -> ... -> 2048), order is first in, first out
+    ch = chan_open(0, 0, 0)
+    i = 0
+    while i < 1500:
+        send(ch, i * 3)
+        i += 1
+    check(lit("len counts what waits"), chan_len(ch) == 1500)
+    ok = True
+    i = 0
+    while i < 1500:
+        if recv(ch) == 0 or word() != i * 3:
+            ok = False
+        i += 1
+    check(lit("1500 words come out in order after the ring grew"), ok)
+    check(lit("an empty channel"), chan_len(ch) == 0)
+
+    # the ring wraps: alternate sends and receives past its end
+    ok = True
+    i = 0
+    while i < 100:
+        send(ch, i)
+        send(ch, i + 1000)
+        if recv(ch) == 0 or word() != i:
+            ok = False
+        if recv(ch) == 0 or word() != i + 1000:
+            ok = False
+        i += 1
+    check(lit("a ring that wraps keeps its order"), ok)
+
+    # try_recv never blocks
+    check(lit("try_recv on an empty channel"), try_recv(ch) == 0)
+    send(ch, 42)
+    check(lit("try_recv gets a waiting word"), try_recv(ch) == 1 and word() == 42)
+    check(lit("try_recv on an empty channel again"), try_recv(ch) == 0)
+
+    # close: queued words can still be received, then recv says closed; sends fail
+    send(ch, 7)
+    send(ch, 8)
+    check(lit("not closed yet"), chan_closed(ch) == 0)
+    chan_close(ch)
+    check(lit("closed"), chan_closed(ch) == 1)
+    check(lit("a send to a closed channel fails"), send(ch, 9) == 0)
+    check(lit("a closed channel still has what was queued"), chan_len(ch) == 2)
+    check(lit("recv drains a closed channel"), recv(ch) == 1 and word() == 7 and recv(ch) == 1 and word() == 8)
+    check(lit("recv on a drained closed channel returns 0"), recv(ch) == 0)
+    check(lit("try_recv on it too"), try_recv(ch) == 0)
+    chan_close(ch)
+    check(lit("closing twice is harmless"), chan_closed(ch) == 1)
+    chan_release(ch)
+
+    # reference counts: open(handle) shares; the channel lives until the last release
+    a = chan_open(0, 0, 0)
+    b = chan_open(0, 0, a)
+    check(lit("sharing returns the same channel"), a == b)
+    chan_release(a)
+    send(b, 5)
+    check(lit("it lives while a reference is left"), recv(b) == 1 and word() == 5)
+    chan_release(b)
+
+    # one producer, one consumer, bounded: strictly in order
+    d = chan_open(3, 0, 0)
+    spawn2(addr_of(ordered_producer), d, 4000)
+    ok = True
+    i = 0
+    while i < 4000:
+        if recv(d) == 0 or word() != i:
+            ok = False
+        i += 1
+    check(lit("4000 words through a channel of capacity 3, in order"), ok)
+    check(lit("then it is closed and empty"), recv(d) == 0)
+    wait_all()
+    chan_release(d)
+
+    # sender blocked on a full channel: close wakes it and its send fails
+    e = chan_open(1, 0, 0)
+    out = atomic_open(0, 0)
+    send(e, 1)
+    h = spawn2(addr_of(blocked_sender), e, out)
+    sleep_ms(50)
+    check(lit("the sender is still blocked"), atomic_get(out) == 0)
+    chan_close(e)
+    join(h)
+    check(lit("close woke the blocked sender and its send failed"), atomic_get(out) == 10)
+    chan_release(e)
+
+    # a blocked sender is woken by a receive
+    e = chan_open(1, 0, 0)
+    atomic_release(out)
+    out = atomic_open(0, 0)
+    send(e, 1)
+    h = spawn2(addr_of(blocked_sender), e, out)
+    sleep_ms(50)
+    check(lit("blocked again"), atomic_get(out) == 0)
+    check(lit("recv frees a slot"), recv(e) == 1 and word() == 1)
+    join(h)
+    check(lit("the sender went through"), atomic_get(out) == 11)
+    check(lit("its word is in the channel"), recv(e) == 1 and word() == 99)
+    chan_release(e)
+
+    # receivers blocked on an empty channel: close wakes them all
+    f = chan_open(0, 0, 0)
+    atomic_release(out)
+    out = atomic_open(0, 0)
+    i = 0
+    while i < 6:
+        spawn2(addr_of(blocked_receiver), f, out)
+        i += 1
+    sleep_ms(50)
+    check(lit("six receivers are blocked"), atomic_get(out) == 0)
+    chan_close(f)
+    wait_all()
+    check(lit("close woke all six, and each got 'closed'"), atomic_get(out) == 6)
+    chan_release(f)
+
+    # a blocked receiver is woken by a send
+    f = chan_open(0, 0, 0)
+    atomic_release(out)
+    out = atomic_open(0, 0)
+    h = spawn2(addr_of(blocked_receiver), f, out)
+    sleep_ms(50)
+    send(f, 1)
+    join(h)
+    check(lit("a send woke the blocked receiver"), atomic_get(out) == 2)
+    chan_release(f)
+
+    # many producers and consumers, every capacity
+    check(lit("capacity 0 (unbounded), 4 producers, 3 consumers"), many(0, 4, 3, 500))
+    check(lit("capacity 1"), many(1, 4, 3, 500))
+    check(lit("capacity 2"), many(2, 4, 3, 500))
+    check(lit("capacity 3, 1 producer, 1 consumer"), many(3, 1, 1, 3000))
+    check(lit("capacity 7"), many(7, 5, 2, 400))
+    check(lit("capacity 64"), many(64, 3, 5, 800))
+    check(lit("capacity 1000, 8 producers, 8 consumers"), many(1000, 8, 8, 600))
+    check(lit("capacity 1, 2 producers, 12 consumers"), many(1, 2, 12, 500))
+    check(lit("capacity 1, 12 producers, 1 consumer"), many(1, 12, 1, 300))
+
+    # the "last word" belongs to the thread that received it
+    g = chan_open(0, 0, 0)
+    bad = atomic_open(0, 0)
+    sum = atomic_open(0, 0)
+    i = 0
+    while i < 8:
+        send(g, 100 + i)
+        i += 1
+    i = 0
+    while i < 8:
+        spawn3(addr_of(keeper), g, bad, sum)
+        i += 1
+    wait_all()
+    check(lit("each of eight threads kept its own last word"), atomic_get(bad) == 0)
+    check(lit("and between them they got every word once"), atomic_get(sum) == 100 * 8 + 28)
+    chan_release(g)
+
+    # channels travel through channels
+    req = chan_open(0, 0, 0)
+    sv = spawn2(addr_of(server), req, 5)
+    ok = True
+    i = 0
+    while i < 5:
+        reply = chan_open(1, 0, 0)
+        mine = chan_open(0, 0, reply)       # a second reference for the server
+        send(req, mine)
+        if recv(reply) == 0 or word() != 1000 + i:
+            ok = False
+        chan_release(reply)
+        i += 1
+    join(sv)
+    check(lit("five requests answered through reply channels that were sent in a channel"), ok)
+    chan_release(req)
+
+    # ping-pong: every round trip hands the thread of control back and forth through futexes
+    ping = chan_open(1, 0, 0)
+    pong = chan_open(1, 0, 0)
+    p1 = spawn3(addr_of(pinger), ping, pong, 20000)
+    p2 = spawn3(addr_of(ponger), ping, pong, 20000)
+    join(p1)
+    join(p2)
+    check(lit("20000 ping-pong round trips"), chan_len(ping) == 0 and chan_len(pong) == 0)
+    chan_release(ping)
+    chan_release(pong)
+
+    atomic_release(out)
+    atomic_release(bad)
+    atomic_release(sum)
+    return 0

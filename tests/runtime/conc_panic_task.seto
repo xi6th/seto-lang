@@ -1,0 +1,18 @@
+# expect: seto: panic: boom
+# A task that panics stops the whole process with the panic message and status 1, as it always has.
+from lib.rtest import check, alloc, free
+from lib.conc import spawn1, join, sleep_ms
+
+@extern("rt_panic")
+def stop_with(msg: ptr):
+    pass
+
+def doomed(n: i64):
+    sleep_ms(10)
+    stop_with(lit("boom"))
+
+@export("main")
+def main() -> i64:
+    join(spawn1(addr_of(doomed), 1))
+    sleep_ms(1000)                    # never reached: the process is gone
+    return 0

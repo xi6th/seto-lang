@@ -1,0 +1,13 @@
+# expect: panic: boom in a task
+# A panic inside a spawned task stops the whole program with that message, whatever main is doing.
+def doomed(n: i64):
+    if n == 3:
+        panic("boom in a task")
+
+def slow(n: i64):
+    sleep_ms(2000)
+
+spawn(slow, 1)
+t = spawn(doomed, 3)
+t.join()
+print("not reached")

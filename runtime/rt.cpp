@@ -777,7 +777,6 @@ Str *rt_str_from_int(long v) {
     return r;
 }
 
-void rt_sleep_ms(long ms) { usleep((useconds_t)ms * 1000); }
 }
 
 // The standard library's runtime (string methods, math, I/O, dict).

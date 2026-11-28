@@ -1,0 +1,172 @@
+# Tasks: spawn, join (in any order, twice, a bad handle), tasks that spawn and join tasks, a hundred
+# and more at once, stack reuse, six arguments, sleep. Linked without libc: rt_spawn is Seto on
+# clone(2) and futexes.
+from lib.rtest import check, alloc, free
+from lib.conc import spawn1, spawn2, spawn3, spawn0, rt_spawn, join, wait_all, atomic_open, atomic_release, atomic_add_to, atomic_get, sleep_ms, now_ms
+
+def add_one(a: i64):
+    atomic_add_to(a, 1)
+
+def add_n(a: i64, n: i64):
+    atomic_add_to(a, n)
+
+# A task that sleeps first, then records its slot in order.
+def late(a: i64, ms: i64):
+    sleep_ms(ms)
+    atomic_add_to(a, 1)
+
+# A task that starts five tasks of its own and does not join them (wait_all must).
+def parent(a: i64):
+    i = 0
+    while i < 5:
+        spawn1(addr_of(add_one), a)
+        i += 1
+    atomic_add_to(a, 100)
+
+# A task that joins another task and then records that it saw it finished.
+def joiner(a: i64, h: i64):
+    join(h)
+    atomic_add_to(a, 1000)
+
+def six(a: i64, p: i64, q: i64, r: i64, s: i64, t: i64):
+    atomic_add_to(a, p + 2 * q + 3 * r + 4 * s + 5 * t)
+
+def fib(n: i64) -> i64:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+# Deep recursion on a task's stack (the stack is 8 MiB).
+def deep(a: i64, n: i64):
+    atomic_add_to(a, depth(n))
+
+def depth(n: i64) -> i64:
+    if n == 0:
+        return 0
+    return 1 + depth(n - 1)
+
+def compute(a: i64, n: i64):
+    atomic_add_to(a, fib(n))
+
+@export("main")
+def main() -> i64:
+    a = atomic_open(0, 0)
+
+    # 150 tasks, joined in reverse order
+    hs = alloc(8 * 150)
+    i = 0
+    while i < 150:
+        store64(hs + i * 8, spawn1(addr_of(add_one), a))
+        i += 1
+    i = 149
+    while i >= 0:
+        join(load64(hs + i * 8))
+        i -= 1
+    check(lit("150 tasks ran and were joined in reverse"), atomic_get(a) == 150)
+    check(lit("handles are 1, 2, 3, ..."), load64(hs) >= 1 and load64(hs + 8 * 149) == load64(hs) + 149)
+
+    # joining again, joining a handle that does not exist
+    join(load64(hs))
+    join(0)
+    join(1000000)
+    join(-5)
+    check(lit("joining twice or a bad handle is harmless"), atomic_get(a) == 150)
+
+    # the first 100 tasks were already joined; the rest of the table is reused after wait_all
+    wait_all()
+    check(lit("wait_all returns when nothing is left"), atomic_get(a) == 150)
+
+    # tasks that sleep different times, joined out of order
+    b = atomic_open(0, 0)
+    h1 = spawn2(addr_of(late), b, 60)
+    h2 = spawn2(addr_of(late), b, 20)
+    h3 = spawn2(addr_of(late), b, 40)
+    join(h2)
+    check(lit("the quickest task is done"), atomic_get(b) >= 1)
+    join(h1)
+    join(h3)
+    check(lit("all three are done after joining them"), atomic_get(b) == 3)
+
+    # a task that waits for another
+    c = atomic_open(0, 0)
+    slow = spawn2(addr_of(late), c, 50)
+    j = spawn2(addr_of(joiner), c, slow)
+    join(j)
+    check(lit("a task joined a task"), atomic_get(c) == 1001)
+
+    # tasks that spawn tasks nobody joins: wait_all waits for the whole family
+    d = atomic_open(0, 0)
+    i = 0
+    while i < 10:
+        spawn1(addr_of(parent), d)
+        i += 1
+    wait_all()
+    check(lit("wait_all waited for tasks that were never joined, and their children"), atomic_get(d) == 10 * 105)
+
+    # spawn and join many times: the stacks come from a cache, not from mmap each time
+    e = atomic_open(0, 0)
+    i = 0
+    while i < 600:
+        join(spawn1(addr_of(add_one), e))
+        i += 1
+    check(lit("600 spawn-and-join rounds"), atomic_get(e) == 600)
+    wait_all()
+
+    # six arguments, in order
+    f = atomic_open(0, 0)
+    rev = alloc(48)
+    store64(rev + 40, f)
+    store64(rev + 32, 1)
+    store64(rev + 24, 2)
+    store64(rev + 16, 3)
+    store64(rev + 8, 4)
+    store64(rev, 5)
+    join(rt_spawn(addr_of(six), 6, rev))
+    free(rev)
+    check(lit("a task receives its six arguments in order"), atomic_get(f) == 1 + 4 + 9 + 16 + 25)
+
+    # no arguments at all
+    join(spawn0(addr_of(noop)))
+    check(lit("a task without arguments"), True)
+
+    # real work and deep recursion on a task's stack
+    g = atomic_open(0, 0)
+    t1 = spawn2(addr_of(compute), g, 25)
+    t2 = spawn2(addr_of(deep), g, 50000)
+    t3 = spawn2(addr_of(compute), g, 20)
+    join(t1)
+    join(t2)
+    join(t3)
+    check(lit("fib(25) + depth 50000 + fib(20) on three task stacks"), atomic_get(g) == 75025 + 50000 + 6765)
+
+    # a lot of tasks alive at once: 300, all blocked on a sleep, then all finish
+    k = atomic_open(0, 0)
+    i = 0
+    while i < 300:
+        spawn2(addr_of(late), k, 30)
+        i += 1
+    wait_all()
+    check(lit("300 tasks alive at once"), atomic_get(k) == 300)
+
+    # sleep sleeps at least as long as asked
+    t0 = now_ms()
+    sleep_ms(80)
+    dt = now_ms() - t0
+    check(lit("sleep_ms(80) sleeps at least 80 ms"), dt >= 79 and dt < 2000)
+    sleep_ms(0)
+    sleep_ms(-3)
+    check(lit("sleep_ms(0) and a negative sleep return"), True)
+
+    atomic_release(a)
+    atomic_release(b)
+    atomic_release(c)
+    atomic_release(d)
+    atomic_release(e)
+    atomic_release(f)
+    atomic_release(g)
+    atomic_release(k)
+    free(hs)
+    return 0
+
+def noop():
+    pass

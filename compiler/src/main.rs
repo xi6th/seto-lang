@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{exit, Command};
 
 const RT_CPP: &str = include_str!("../../runtime/rt.cpp");
-const RT_CONC: &str = include_str!("../../runtime/conc.cpp");
 const RT_STD: &str = include_str!("../../runtime/stdlib_rt.cpp");
 const RT_DICT: &str = include_str!("../../runtime/dict_rt.cpp");
 const RT_FMT: &str = include_str!("../../runtime/fmt.cpp");
@@ -19,6 +18,7 @@ const RT_SETO: &[(&str, &str)] = &[
     ("runtime/core/mem.seto", include_str!("../../runtime/core/mem.seto")),
     ("runtime/core/sys.seto", include_str!("../../runtime/core/sys.seto")),
     ("runtime/core/print.seto", include_str!("../../runtime/core/print.seto")),
+    ("runtime/core/conc.seto", include_str!("../../runtime/core/conc.seto")),
 ];
 /// `_start` for programs linked without libc (the only hand-written assembly of the runtime).
 const RT_START: &str = include_str!("../../runtime/start.s");
@@ -160,13 +160,13 @@ fn report(input: &str, f: &Fail) {
 /// The compiled runtime, cached in the temp directory by a hash of everything it is built from: a
 /// compile then only assembles the program and links. The runtime has two parts: the Seto sources
 /// (RT_SETO, compiled by this very compiler in runtime mode, always needed) and the C++ that has not
-/// been ported yet (`rt.cpp` pulls in the standard library and dict sources; the concurrency and
-/// formatting runtimes are separate objects), which is only needed when linking with libc.
+/// been ported yet (`rt.cpp` pulls in the standard library and dict sources; the formatting
+/// runtime is a separate object), which is only needed when linking with libc.
 /// `start.o` (`_start`) is only for linking without libc; `thread.o` (`rt_clone`) is always linked.
 fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, String> {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (RT_CPP, RT_STD, RT_DICT, RT_CONC, RT_FMT, RT_START, RT_THREAD).hash(&mut h);
+    (RT_CPP, RT_STD, RT_DICT, RT_FMT, RT_START, RT_THREAD).hash(&mut h);
     RT_SETO.hash(&mut h);
     // The Seto part is the output of this compiler: a different compiler build may make different code.
     if let Ok(meta) = std::env::current_exe().and_then(std::fs::metadata) {
@@ -177,7 +177,7 @@ fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, St
     opt.hash(&mut h);
     let dir = std::env::temp_dir().join(format!("setoc-rt-{:016x}", h.finish()));
     let mut names: Vec<&str> = vec!["rtseto", "start", "thread"];
-    let cpp_parts: [(&str, &[&str]); 3] = [("rt", &["-O2"]), ("conc", &["-O2", "-pthread"]), ("fmt", &["-O2"])];
+    let cpp_parts: [(&str, &[&str]); 2] = [("rt", &["-O2"]), ("fmt", &["-O2"])];
     if libc {
         names.extend(cpp_parts.iter().map(|p| p.0));
     }
@@ -200,7 +200,7 @@ fn runtime_objects(tmp: &Path, libc: bool, opt: bool) -> Result<Vec<PathBuf>, St
         built.push(obj);
     }
     if libc {
-        for (name, text) in [("rt.cpp", RT_CPP), ("stdlib_rt.cpp", RT_STD), ("dict_rt.cpp", RT_DICT), ("conc.cpp", RT_CONC), ("fmt.cpp", RT_FMT)] {
+        for (name, text) in [("rt.cpp", RT_CPP), ("stdlib_rt.cpp", RT_STD), ("dict_rt.cpp", RT_DICT), ("fmt.cpp", RT_FMT)] {
             std::fs::write(tmp.join(name), text).map_err(|e| e.to_string())?;
         }
         for (name, flags) in cpp_parts {
