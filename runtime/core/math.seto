@@ -1,12 +1,14 @@
 # Seto runtime: libm, with no libc. sin cos tan asin acos atan atan2 exp log log10 log2 pow hypot, and
 # the one-instruction ones (sqrt floor ceil trunc fabs) and round.
 #
-# Every function computes in DOUBLE-DOUBLE arithmetic: a value is the unevaluated sum hi + lo of two
-# doubles, about 106 bits. The reduced argument, the series and the final rounding all happen at that
-# precision, so the result is the correctly rounded double except in the astronomically rare cases where
-# the exact value is within 2^-100 of a rounding boundary. (glibc's own functions are correctly rounded
-# except in a few cases too, so the two agree almost everywhere: tools/fuzz/math_diff.py measures it.)
-# It is not fast: a call costs about a microsecond, not 20 nanoseconds. Correct first.
+# The slow path of every function computes in DOUBLE-DOUBLE arithmetic: a value is the unevaluated sum
+# hi + lo of two doubles, about 106 bits. The reduced argument, the series and the final rounding all
+# happen at that precision, so the result is the correctly rounded double except in the astronomically rare
+# cases where the exact value is within 2^-100 of a rounding boundary. (glibc's own functions are correctly
+# rounded except in a few cases too, so the two agree almost everywhere: tools/fuzz/math_diff.py measures
+# it.) A call costs about a microsecond. Most calls never get there: the section "fast paths" tries a
+# table-driven computation in plain doubles first and keeps its result only when Ziv's test proves it is the
+# same correctly rounded double (about 5 to 15 times faster, same output). Correct first, fast second.
 #
 # A double-double lives in 16 bytes: hi at +0 and lo at +8. dd_* functions take pointers to them, and
 # the destination may be one of the operands. Constants and series coefficients are in math_tables.seto
@@ -215,7 +217,7 @@ def lm_int_kind(x: f64) -> i64:
 # (about 2^-68 in practice), then does Ziv's test: if rounding hi + (lo + err) and hi + (lo - err) gives
 # the same double, that double is the correctly rounded result, the very value the slow path would
 # return, so the fast path changes no output. When the two differ (the true value is within err of a
-# rounding boundary: about 1 call in 500) or the argument is outside the range the fast code covers, the
+# rounding boundary: about 1 call in 400) or the argument is outside the range the fast code covers, the
 # function returns the sentinel and the caller runs the slow path. The tables (math_tables.seto) are
 # per-function: 2^(j/128), a log reduction table, sin and cos at i/128, atan at i/64.
 
@@ -250,6 +252,22 @@ def lm_exp_dd(xh: f64, xl: f64, xerr: f64) -> i64:
     t = xh - mf * 0.005415212348111709                          # exact: 36-bit piece times a 17-bit integer [lm_e_l1]
     u = mf * 1.2864023111614424e-14   # lm_e_l2
     s = t - u
+    idx = m & 127
+    k = m >> 7
+    th = loadf64(LM_EXP2 + 16 * idx)
+    tl = loadf64(LM_EXP2 + 16 * idx + 8)
+    # first try, all in plain doubles: r = s + xl (error 2^-62), e^r - 1 = r + w, 2^(j/128) (1 + r + w); the
+    # roundings add up to less than 2^-59 of the result, so 2^-58 is a safe bound
+    r = s + xl
+    w1 = r * r * (0.5 + r * (loadf64(LMF_EXPC + 24) + r * (loadf64(LMF_EXPC + 32) + r * (loadf64(LMF_EXPC + 40) + r * loadf64(LMF_EXPC + 48)))))
+    lo1 = th * (r + w1) + tl
+    hi1 = th + lo1
+    lo1 = lo1 - (hi1 - th)
+    err1 = hi1 * (3.469446951953614e-18 + xerr)   # 2^-58
+    a1 = hi1 + (lo1 + err1)
+    b1 = hi1 + (lo1 - err1)
+    if a1 == b1:
+        return f64_bits(a1 * f64_from_bits((1023 + k) << 52))
     bb = s - t
     se = (t - (s - bb)) + ((0.0 - u) - bb)
     v = mf * 2.392063075014572e-26   # lm_e_l3
@@ -267,10 +285,6 @@ def lm_exp_dd(xh: f64, xl: f64, xerr: f64) -> i64:
         acc = acc * rh + loadf64(LMF_EXPC + 8 * i)
         i -= 1
     w = ((rh * rh * (0.5 + rh * acc)) + rh * rl) + rl
-    idx = m & 127
-    k = m >> 7
-    th = loadf64(LM_EXP2 + 16 * idx)
-    tl = loadf64(LM_EXP2 + 16 * idx + 8)
     ph = th * rh
     pe = lm_pe(th, rh, ph)
     rest = (pe + th * w) + tl * (1.0 + (rh + w))
@@ -331,7 +345,7 @@ def lm_log_fast(x: f64, mode: i64, y: f64) -> i64:
         z2 = zh * zh
         z2e = lm_pe(zh, zh, z2)
         qh = 0.0 - 0.5 * z2
-        ql = 0.0 - 0.5 * (z2e + 2.0 * zh * zl)
+        zlc = zl * ((1.0 - zh) + zh * zh)                  # zl / (1 + zh): the effect of the low part of z
         acc = loadf64(LMF_LOGC + 72)                 # n = 10
         i = 8
         while i >= 2:
@@ -349,7 +363,7 @@ def lm_log_fast(x: f64, mode: i64, y: f64) -> i64:
         s3 = s2 + qh
         bb = s3 - s2
         se3 = (s2 - (s3 - bb)) + (qh - bb)
-        lo = (((((se + se2) + se3) + lcl) + ef * 1.6465949582897082e-12) + (zl + ql)) + t   # lm_l_lo
+        lo = (((((se + se2) + se3) + lcl) + ef * 1.6465949582897082e-12) + (zlc - 0.5 * z2e)) + t   # lm_l_lo
         hi = s3 + lo
         lo = lo - (hi - s3)
     if mode == 0:
@@ -441,7 +455,7 @@ def lm_trig_fast(x: f64, mode: i64) -> i64:
         h0 = sh + ph
         bb = h0 - sh
         e0 = (sh - (h0 - bb)) + (ph - bb)
-        rest = ((((sl + sh * cbh) + (sh * cbe + sl * cbh)) + pe) + (ch * bl + cl * bh)) + ch * sb3
+        rest = ((((sl + sh * cbh) + (sh * cbe + sl * cbh)) + pe) + (ch * bl * (1.0 + cbh) + cl * bh)) + ch * sb3
         rsl = e0 + rest
         rsh = h0 + rsl
         rsl = rsl - (rsh - h0)
@@ -451,7 +465,7 @@ def lm_trig_fast(x: f64, mode: i64) -> i64:
         h0 = ch - ph
         bb = h0 - ch
         e0 = (ch - (h0 - bb)) + ((0.0 - ph) - bb)
-        rest = (((cl + ch * cbh) + (ch * cbe + cl * cbh)) - pe) - ((sh * bl + sl * bh) + sh * sb3)
+        rest = (((cl + ch * cbh) + (ch * cbe + cl * cbh)) - pe) - ((sh * bl * (1.0 + cbh) + sl * bh) + sh * sb3)
         rcl = e0 + rest
         rch = h0 + rcl
         rcl = rcl - (rch - h0)
@@ -550,7 +564,7 @@ def lm_atan_fast(nh: f64, nl: f64, dh: f64, dl: f64, mode: i64) -> i64:
     s = ah + u1
     bb = s - ah
     se = (ah - (s - bb)) + (u1 - bb)
-    lo = ((se + loadf64(row + 8)) + u2) + w
+    lo = ((se + loadf64(row + 8)) + u2 * (1.0 - uu)) + w
     hi = s + lo
     lo = lo - (hi - s)
     if swap:
@@ -787,6 +801,15 @@ def rt_pow(a: i64, b: i64) -> i64:
         return 0
     if x < 0.0 and kind == 0:
         return lm_nan()
+    # the exponents whose correctly rounded power is one rounded operation
+    if y == 2.0:
+        return f64_bits(x * x)
+    if y == 1.0:
+        return a
+    if y == -1.0:
+        return f64_bits(1.0 / x)
+    if y == 0.5:
+        return f64_bits(f64_sqrt(x))
     ax = f64_abs(x)
     if kind != 0 and f64_abs(y) <= 64.0:
         # an integer exponent of at most 64: square and multiply in double-double (exact for exact
@@ -1049,7 +1072,7 @@ def rt_atan(a: i64) -> i64:
     if x != x:
         return lm_quiet(a)
     ax = f64_abs(x)
-    if ax < lm_pow2(-26):                           # atan x rounds to x
+    if ax < lm_pow2(-27):                           # atan x = x - x^3/3 rounds to x (x^2/3 < 2^-54)
         return a
     if ax < lm_pow2(400):
         fb = lm_atan_fast(ax, 0.0, 1.0, 0.0, 0)
@@ -1216,15 +1239,21 @@ def rt_hypot(a: i64, b: i64) -> i64:
     ex = i64((u64(f64_bits(x)) >> 52) & 0x7FF) - 1023
     hx = lm_scale(x, 0 - ex)
     hy = lm_scale(y, 0 - ex)
-    w = rt_alloc(96)
-    dd_set(w, hx, 0.0)
-    dd_mul(w, w, w)
-    dd_set(w + 16, hy, 0.0)
-    dd_mul(w + 16, w + 16, w + 16)
-    dd_add(w, w, w + 16)
-    dd_sqrt(w, w)
-    v = lm_scale_dd(loadf64(w), loadf64(w + 8), ex + sc)
-    rt_free(w)
+    # hx^2 + hy^2 as a double-double (both squares exact with their errors), then its square root
+    p1 = hx * hx
+    e1 = lm_pe(hx, hx, p1)
+    p2 = hy * hy
+    e2 = lm_pe(hy, hy, p2)
+    sh = p1 + p2
+    sl = ((p2 - (sh - p1)) + e1) + e2
+    h = sh + sl
+    sl = sl - (h - sh)
+    sh = h
+    r = f64_sqrt(sh)
+    p = r * r
+    rl = (((sh - p) - lm_pe(r, r, p)) + sl) / (2.0 * r)
+    rh = r + rl
+    v = lm_scale_dd(rh, rl - (rh - r), ex + sc)
     return f64_bits(v)
 
 # ---- the single-instruction ones, round ----------------------------------------------------------------

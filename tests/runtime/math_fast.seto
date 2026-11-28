@@ -1,0 +1,165 @@
+# The fast paths of the libm (runtime/core/math.seto, "fast paths"): a deterministic sweep over each
+# function's range, hashing the result bits. The expected hashes were produced by the runtime from before the
+# fast paths existed (double-double only), so this test fails when a fast path ever returns a value the
+# correctly rounded slow path would not. The last lines are single values that once went wrong.
+
+@extern("rt_print_int")
+def print_int(v: i64):
+    pass
+
+@extern("rt_sin")
+def f_sin(a: i64) -> i64:
+    pass
+
+@extern("rt_cos")
+def f_cos(a: i64) -> i64:
+    pass
+
+@extern("rt_tan")
+def f_tan(a: i64) -> i64:
+    pass
+
+@extern("rt_asin")
+def f_asin(a: i64) -> i64:
+    pass
+
+@extern("rt_acos")
+def f_acos(a: i64) -> i64:
+    pass
+
+@extern("rt_atan")
+def f_atan(a: i64) -> i64:
+    pass
+
+@extern("rt_exp")
+def f_exp(a: i64) -> i64:
+    pass
+
+@extern("rt_log")
+def f_log(a: i64) -> i64:
+    pass
+
+@extern("rt_log2")
+def f_log2(a: i64) -> i64:
+    pass
+
+@extern("rt_log10")
+def f_log10(a: i64) -> i64:
+    pass
+
+@extern("rt_pow")
+def f_pow(a: i64, b: i64) -> i64:
+    pass
+
+@extern("rt_atan2")
+def f_atan2(a: i64, b: i64) -> i64:
+    pass
+
+@extern("rt_hypot")
+def f_hypot(a: i64, b: i64) -> i64:
+    pass
+
+SEED: u64 = 88172645463325252
+
+def rnd() -> u64:
+    global SEED
+    x: u64 = SEED
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    SEED = x
+    return x
+
+# uniform in [lo, hi)
+def unif(lo: f64, hi: f64) -> f64:
+    u = i64_to_f64(i64(rnd() >> 11)) * 0.00000000000000011102230246251565
+    return lo + u * (hi - lo)
+
+# a random sign
+def sgn(v: f64) -> f64:
+    if (rnd() & 1) == 1:
+        return 0.0 - v
+    return v
+
+# 2^e * [1, 2) with e uniform in [emin, emax)
+def logu(emin: i64, emax: i64) -> f64:
+    e = emin + i64(rnd() % u64(emax - emin))
+    return f64_from_bits(((1023 + e) << 52) | i64(rnd() & 0xFFFFFFFFFFFFF))
+
+def mix(h: i64, r: i64) -> i64:
+    return h * 1099511628211 + r
+
+def report(name: i64, h: i64):
+    print_int(name)
+    print_int(h)
+
+N = 4000
+
+@export("main")
+def main() -> i64:
+    h = 0
+    for i in range(N):
+        h = mix(h, f_sin(f64_bits(unif(-20.0, 20.0))))
+        h = mix(h, f_sin(f64_bits(sgn(logu(-26, 4)))))
+    report(1, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_cos(f64_bits(unif(-20.0, 20.0))))
+        h = mix(h, f_cos(f64_bits(sgn(logu(-26, 16)))))
+    report(2, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_tan(f64_bits(unif(-20.0, 20.0))))
+        h = mix(h, f_tan(f64_bits(sgn(logu(-26, 16)))))
+    report(3, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_asin(f64_bits(unif(-1.0, 1.0))))
+        h = mix(h, f_asin(f64_bits(sgn(1.0 - logu(-40, -1)))))
+        h = mix(h, f_acos(f64_bits(unif(-1.0, 1.0))))
+        h = mix(h, f_acos(f64_bits(sgn(logu(-40, -1)))))
+    report(4, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_atan(f64_bits(unif(-3.0, 3.0))))
+        h = mix(h, f_atan(f64_bits(sgn(logu(-26, 60)))))
+    report(5, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_exp(f64_bits(unif(-700.0, 700.0))))
+        h = mix(h, f_exp(f64_bits(unif(-4.0, 4.0))))
+        h = mix(h, f_exp(f64_bits(sgn(logu(-50, 2)))))
+    report(6, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_log(f64_bits(logu(-1000, 1000))))
+        h = mix(h, f_log(f64_bits(unif(0.5, 2.0))))
+        h = mix(h, f_log(f64_bits(1.0 + sgn(logu(-52, -3)))))
+        h = mix(h, f_log2(f64_bits(logu(-1000, 1000))))
+        h = mix(h, f_log2(f64_bits(unif(0.5, 2.0))))
+        h = mix(h, f_log10(f64_bits(logu(-1000, 1000))))
+        h = mix(h, f_log10(f64_bits(unif(0.5, 2.0))))
+    report(7, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_pow(f64_bits(logu(-20, 20)), f64_bits(unif(-30.0, 30.0))))
+        h = mix(h, f_pow(f64_bits(unif(0.0, 5.0)), f64_bits(unif(-5.0, 5.0))))
+        h = mix(h, f_pow(f64_bits(logu(-300, 300)), f64_bits(unif(-2.0, 2.0))))
+        h = mix(h, f_pow(f64_bits(1.0 + sgn(logu(-30, -5))), f64_bits(sgn(logu(0, 40)))))
+        h = mix(h, f_pow(f64_bits(unif(0.5, 20.0)), f64_bits(2.0)))
+        h = mix(h, f_pow(f64_bits(unif(0.5, 20.0)), f64_bits(0.5)))
+        h = mix(h, f_pow(f64_bits(unif(0.5, 20.0)), f64_bits(-1.0)))
+        h = mix(h, f_pow(f64_bits(unif(0.5, 20.0)), f64_bits(3.0)))
+    report(8, h)
+    h = 0
+    for i in range(N):
+        h = mix(h, f_atan2(f64_bits(unif(-10.0, 10.0)), f64_bits(unif(-10.0, 10.0))))
+        h = mix(h, f_atan2(f64_bits(sgn(logu(-300, 300))), f64_bits(sgn(logu(-300, 300)))))
+        h = mix(h, f_hypot(f64_bits(sgn(logu(-30, 30))), f64_bits(sgn(logu(-30, 30)))))
+    report(9, h)
+    # atan(x) for x a little below 2^-26 is not x (x^3/3 is more than half an ulp); the old threshold was 2^-26
+    print_int(f_atan(f64_bits(0.0 - 0.000000014537088714169868)))
+    print_int(f_pow(f64_bits(3.0), f64_bits(2.0)))
+    print_int(f_pow(-9223372036854775808, f64_bits(0.5)))             # pow(-0, 0.5) is +0
+    print_int(f_pow(f64_bits(0.0 - 4.0), f64_bits(0.5)))
+    return 0

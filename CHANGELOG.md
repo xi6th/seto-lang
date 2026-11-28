@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- libm fast paths: exp, log, log2, log10, pow, sin, cos, tan, atan, atan2, asin and acos first try a short
+  table-driven computation in plain doubles and use it when Ziv's rounding test proves it is the correctly
+  rounded result (otherwise the double-double code runs as before), so no output changes; 4 to 15 times
+  faster (exp 894 to 60 ns, sin 664 to 144 ns, pow 1.7 us to 257 ns). `pow(x, 2)`, `pow(x, 1)`, `pow(x, -1)` and
+  `pow(x, 0.5)` are one rounded operation; hypot no longer allocates. `atan(x)` is no longer `x` for
+  1.3e-8 < |x| < 2^-26 (it was off by one ulp there). `tools/fuzz/math_fast_err.py` measures the error of the
+  fast paths against their claims, `math_diff.py` can compare with an older runtime (`SETOC_REF`),
+  `bench/runtime/math_each.seto` times each function.
 - **The runtime is machine code now.** Everything the C++ runtime did is written in Seto (`runtime/core/*.seto`,
   compiled by `setoc` itself) plus four small hand-written assembly files; programs are linked statically by
   `ld` with no libc, no C++ and no `g++`. AddressSanitizer is gone with libc: the allocator's block tags,

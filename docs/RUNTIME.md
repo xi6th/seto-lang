@@ -26,7 +26,7 @@ runtime/
   core/strtod.seto     text -> float and integer (strtod, strtol), Eisel-Lemire fast path
   core/num.seto        integer text, f2i, fmod, gcd, ipow, random numbers, the clock
   core/fmt.seto        the f-string formatter, print(a, b, sep=, end=)
-  core/math.seto       libm in double-double arithmetic (+ math_tables.seto, strtod_table.seto: generated)
+  core/math.seto       libm: Ziv fast paths over double-double arithmetic (+ math_tables.seto, strtod_table.seto: generated)
   start.s              _start (only for programs linked without libc)
   thread.s             rt_clone (start a thread), the per-thread register (rt_tls_*), a weak rt_drop
   mem.s                rt_mem_copy/move/set/cmp/chr: the SSE2 routines under the memory intrinsics
@@ -433,6 +433,33 @@ No libc: every conversion between numbers and text, and the math library, is Set
   The constants and coefficients are generated, not typed (`tools/fuzz/gen_math_consts.py`,
   `gen_strtod_table.py`).
 
+  **Fast paths (Ziv's strategy).** The double-double code above is the slow path. In front of it each of
+  exp, log, log2, log10, pow, sin, cos, tan, atan, atan2, asin and acos has a short table-driven
+  computation in plain doubles (about 40 to 90 flops, no allocation) that yields the result as `hi + lo`
+  with a relative error of about 2^-68 (exp has a cheaper first try with 2^-60). Ziv's test then rounds
+  `hi + (lo + err)` and `hi + (lo - err)` with a claimed bound `err` of 2^-62 (2^-58 for the first try of
+  exp; pow adds `|y ln x| 2^-62`). When both give the same double, that double is the correctly rounded
+  result, exactly what the slow path returns; otherwise (the exact value is within `err` of a rounding
+  boundary: about 1 call in 400, 1 in 25 for exp's first try) or when the argument is outside what the fast
+  code covers (`|x| > 700` for exp, `|x| > 1e5` for the trigonometric functions, a reduced argument below
+  2^-30 after a nonzero quadrant, subnormals), the function returns a sentinel and the slow path runs. So
+  the fast paths change no output. The tables are generated: `2^(j/128)` and `ln 2/128` in three pieces
+  (exp), a 92-entry `c_i`, `-ln c_i` table for `x = 2^e m` with `m c_i` within 2^-7.4 of 1 (log), `sin` and
+  `cos` of `i/128` (trig: `sin(a + b) = sin a cos b + cos a sin b` with `|b| <= 2^-8`), `atan(i/64)` (atan:
+  `atan t = atan a + atan((t - a)/(1 + t a))`, inverted above 1). asin and acos are `atan` of the ratio of
+  `x` to the double-double `sqrt((1 - x)(1 + x))`. `pow` also returns early for the exponents 2, 1, -1 and
+  0.5, whose correctly rounded power is a single multiplication, division or `sqrt`. hypot keeps the
+  double-double method but in scalar code (a square and a square root of a double-double, no allocation).
+  The claimed bounds are checked, not assumed: `tools/fuzz/math_fast_err.py` patches the runtime to record
+  the pair at the point of the test and compares it with the exact value (largest relative error seen over 30 000 samples per function: between 2^-67.4 and 2^-68.4 for
+  log, log2, log10, sin, cos, tan, atan, atan2, asin and acos, 2^-69.8 for exp, 2^-66.4 for pow, whose
+  argument error is multiplied by `|y ln x|`; and 2^-60.0 for the first try of exp against its claim of
+  2^-58, so every claim keeps a margin of at least 4x), and `math_diff.py` with `SETOC_REF` set to a `setoc` built before the fast paths compares every
+  result with the slow path bit for bit (0 differences in 300 000 samples per function).
+  `tests/runtime/math_fast.seto` does the same sweep deterministically and is part of the suite. The
+  fast paths also exposed one bug of the slow path: `atan(x)` returned `x` below 2^-26, but for
+  `x` above about 1.3e-8 the cubic term `x^3/3` is more than half an ulp; the threshold is 2^-27 now.
+
 Accuracy, measured with `tools/fuzz/math_diff.py 8000 21` (glibc 2.41 through `ctypes`, plus exact decimal
 references for a subsample), over each function's whole domain, tiny and huge arguments, the neighbourhood
 of multiples of pi/2, of 1 and of the overflow and underflow limits, and the special values:
@@ -461,13 +488,36 @@ sample that was checked against the exact value (glibc itself is off by one ulp 
 Speed (`bench/runtime/run.sh`, release, seconds; old = the C++/glibc runtime before this port):
 float printing 1.16 vs 3.47 (3x faster: the old printer ran snprintf and strtod up to 17 times), float
 parsing 0.037 vs 0.044, `{:.3f}`/`{:e}`/`{:>8}` formatting 0.44 vs 0.28 (`{:e}` still uses the bignum
-path), libm 1.5 vs 0.017: **about 1 microsecond per transcendental call against 25 ns for glibc**. That
-is the price of exact rounding in a stack-machine code generator without FMA; a Ziv-style fast path
-(a table-driven double evaluation with an error bound, double-double only when the rounding is close)
-would recover most of it.
+path), libm with the double-double code alone 1.5 vs 0.017: **about 1 microsecond per transcendental call
+against 25 ns for glibc**. The Ziv fast paths above bring it to 60 to 260 ns, 4 to 15 times faster than the
+double-double code (`bench/runtime/math_each.seto`, nanoseconds per call, release mode; the same loops in C
+against glibc are `bench/runtime/math_each.c`):
+
+| function | double-double only | with fast paths | glibc | fast paths vs glibc |
+|---|---|---|---|---|
+| sin | 664 | 144 | 19 | 7.6x |
+| cos | 665 | 150 | 19 | 7.9x |
+| tan | 1395 | 213 | 26 | 8.2x |
+| exp | 894 | 60 | 6 | 10x |
+| log | 931 | 115 | 6 | 19x |
+| log2 | 932 | 146 | 6 | 24x |
+| log10 | 901 | 149 | 10 | 15x |
+| pow | 1697 | 257 | 18 | 14x |
+| atan | 1530 | 150 | 10 | 15x |
+| atan2 | 1574 | 152 | 15 | 10x |
+| asin | 1564 | 194 | 8 | 24x |
+| hypot | 161 | 101 | 7 | 14x |
+
+(`bench/runtime/math_calls.seto`, the seven-function mix: 1.35 s before, 0.18 s now.) What is left is the
+code generator: floating-point code goes through the stack machine, about 0.7 ns per operation and no
+fused multiply-add, so a 60-operation evaluation costs what it costs. Floats in the IR back end
+(docs/COMPILER.md) would speed all of it up with no change to the library.
 
 Differential tools (all need the built `setoc`, and python3; none run in CI because they are long):
-`tools/fuzz/math_diff.py [n] [seed] [functions]` (libm), `parse_diff.py [n] [seed]` (strtod and the
+`tools/fuzz/math_diff.py [n] [seed] [functions]` (libm; `SETOC_REF=/path/to/older/setoc` also compares with
+that runtime bit for bit), `math_fast_err.py [n] [seed] [functions]` (the measured error of the fast paths
+against their claims), `check_math_literals.py` (the decimal literals of the fast paths against the generated
+constants they are copies of), `parse_diff.py [n] [seed]` (strtod and the
 printer, against Python's `float` and `repr`), `fmt_diff.py [n] [seed]` ({:.Nf}/{:e} against Python's `%`).
 The committed tests are generated by `tools/fuzz/gen_float.py` (Rust, Python and the reference C++
 `ref_numfmt.cpp` as oracles) and `gen_math.py`.
