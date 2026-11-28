@@ -179,100 +179,12 @@ long rt_tcp_open(Str *host_s, long port) {
 static double as_double(long bits) { double d; std::memcpy(&d, &bits, sizeof d); return d; }
 static long as_bits(double d) { long b; std::memcpy(&b, &d, sizeof b); return b; }
 
-// Shortest text that reads back as the same double, laid out like Rust's {:?} ("2.0", "1e16").
-static int fmt_float(double d, char *buf, size_t n) {
-    if (std::isnan(d)) return std::snprintf(buf, n, "NaN");
-    if (std::isinf(d)) return std::snprintf(buf, n, d < 0 ? "-inf" : "inf");
-    // Fewest significant digits (1..17) that round-trip, then the layout rule:
-    // positional notation for 1e-4 <= |x| < 1e16, scientific otherwise.
-    int len = 0, p = 1;
-    for (; p <= 17; p++) {
-        len = std::snprintf(buf, n, "%.*e", p - 1, d);
-        if (std::strtod(buf, nullptr) == d) break;
-    }
-    // printf rounds an exact tie to even; Rust's shortest-digits algorithm rounds it up. If the
-    // digits after position p are exactly "5000...", try the rounded-up candidate as well.
-    {
-        char big[128];
-        std::snprintf(big, sizeof big, "%.*e", p - 1 + 40, d);
-        char digits[64];
-        int nd = 0;
-        for (const char *c = big; *c && *c != 'e' && nd < 60; c++)
-            if (*c >= '0' && *c <= '9') digits[nd++] = *c;
-        bool tie = nd > p && digits[p] == '5';
-        for (int i = p + 1; tie && i < nd; i++) tie = digits[i] == '0';
-        if (tie) {
-            int e10 = std::atoi(std::strchr(big, 'e') + 1);
-            int i = p - 1;
-            while (i >= 0 && digits[i] == '9') digits[i--] = '0';
-            if (i >= 0) digits[i]++;
-            else { digits[0] = '1'; e10++; }  // 9.5 -> 10: all nines carried out
-            char cand[48];
-            int k = 0;
-            if (d < 0) cand[k++] = '-';
-            cand[k++] = digits[0];
-            if (p > 1) cand[k++] = '.';
-            for (int j = 1; j < p; j++) cand[k++] = digits[j];
-            k += std::snprintf(cand + k, sizeof cand - (size_t)k, "e%d", e10);
-            if (std::strtod(cand, nullptr) == d) len = std::snprintf(buf, n, "%s", cand);
-        }
-    }
-    int exp10 = std::atoi(std::strchr(buf, 'e') + 1);
-    if (exp10 >= -4 && exp10 < 16) {
-        // Lay the chosen digits out positionally (not via %f, which would re-round).
-        char dig[32];
-        int nd = 0;
-        for (const char *c = buf; *c && *c != 'e'; c++)
-            if (*c >= '0' && *c <= '9') dig[nd++] = *c;
-        std::string t = std::signbit(d) ? "-" : "";
-        if (exp10 < 0) {
-            t += "0." + std::string((size_t)(-exp10 - 1), '0') + std::string(dig, (size_t)nd);
-        } else {
-            for (int i = 0; i <= exp10; i++) t += i < nd ? dig[i] : '0';
-            if (nd > exp10 + 1) t += "." + std::string(dig + exp10 + 1, (size_t)(nd - exp10 - 1));
-        }
-        len = std::snprintf(buf, n, "%s", t.c_str());
-    } else {
-        // Rust's layout for the exponent: 1e16 and 1.5e-7, not 1e+16 and 1.5e-07.
-        char *e = std::strchr(buf, 'e');
-        len = (int)(e - buf) + std::snprintf(e, n - (size_t)(e - buf), "e%d", exp10);
-    }
-    if (!std::strpbrk(buf, ".e")) {  // "2" -> "2.0" (n is always large enough for 17 digits + ".0")
-        buf[len++] = '.';
-        buf[len++] = '0';
-        buf[len] = 0;
-    }
-    return len;
-}
-
-void rt_print_float(long bits) {
-    char buf[64];
-    int n = fmt_float(as_double(bits), buf, sizeof buf);
-    buf[n++] = '\n';
-    rt_sys_write(1, buf, n);
-}
-
-// Remainder with the sign of the dividend, like C's fmod and Rust's % on floats.
-long rt_float_rem(long a, long b) { return as_bits(std::fmod(as_double(a), as_double(b))); }
-
-// float -> integer cast with saturation (NaN gives 0), like Rust's `as`.
-long rt_f2i(long bits, long nbits, long is_signed) {
-    double d = as_double(bits);
-    if (std::isnan(d)) return 0;
-    if (is_signed) {
-        double lo = -std::ldexp(1.0, (int)nbits - 1), hi = std::ldexp(1.0, (int)nbits - 1);
-        if (d <= lo) return nbits == 64 ? (long)0x8000000000000000UL : (long)lo;
-        if (d >= hi) return nbits == 64 ? 0x7fffffffffffffffL : (long)hi - 1;
-        return (long)d;
-    }
-    double hi = std::ldexp(1.0, (int)nbits);
-    if (d <= 0) return 0;
-    if (d >= hi) return nbits == 64 ? -1L : (long)hi - 1;  // -1L is u64::MAX as bits
-    return (long)(unsigned long)d;
-}
-
-long rt_u64_to_f64(long v) { return as_bits((double)(unsigned long)v); }
-
+// Number formatting, parsing and the float remainder and casts are Seto code now
+// (runtime/core/{dtoa,strtod,num,fmt}.seto). What the C++ below still needs from them:
+extern "C" long rt_float_text(long bits, char *buf);  // shortest text, laid out like Rust's {:?}; buf >= 40 bytes
+extern "C" long rt_int_text(long v, char *buf);       // decimal digits of a signed value; buf >= 32 bytes
+extern "C" long rt_uint_text(long v, char *buf);
+static int fmt_float(double d, char *buf, size_t) { return (int)rt_float_text(as_bits(d), buf); }
 
 // ---- lists. Elements are 64-bit words: ints, bool, float bits, or owned heap pointers.
 // Every function consumes its heap arguments unless noted; a stored element is an owned reference.
@@ -446,8 +358,8 @@ static void repr_list(std::string &out, const List *l) {
 static void repr_val(std::string &out, long tag, long v) {
     char buf[64];
     switch (tag) {
-        case T_INT: std::snprintf(buf, sizeof buf, "%ld", v); out += buf; break;
-        case T_UINT: std::snprintf(buf, sizeof buf, "%lu", (unsigned long)v); out += buf; break;
+        case T_INT: out.append(buf, (size_t)rt_int_text(v, buf)); break;
+        case T_UINT: out.append(buf, (size_t)rt_uint_text(v, buf)); break;
         case T_FLOAT: { int n = fmt_float(as_double(v), buf, sizeof buf); out.append(buf, (size_t)n); break; }
         case T_BOOL: out += v ? "true" : "false"; break;
         case T_STR: repr_str(out, (const Str *)v); break;
@@ -727,53 +639,9 @@ Str *rt_str_slice(Str *s, long lo, long hi) {
     return r;
 }
 
-Str *rt_str_from_uint(long v) {
-    char buf[32];
-    int n = std::snprintf(buf, sizeof buf, "%lu", (unsigned long)v);
-    Str *r = str_alloc(n);
-    std::memcpy(r->data, buf, (size_t)n);
-    return r;
-}
-
-Str *rt_str_from_float(long bits) {
-    char buf[64];
-    int n = fmt_float(as_double(bits), buf, sizeof buf);
-    Str *r = str_alloc(n);
-    std::memcpy(r->data, buf, (size_t)n);
-    return r;
-}
-
 Str *rt_str_from_bool(long v) {
     Str *r = str_alloc(v ? 4 : 5);
     std::memcpy(r->data, v ? "true" : "false", v ? 4 : 5);
-    return r;
-}
-
-// int("42") / float("1.5"): surrounding spaces are allowed; anything else stops the program.
-long rt_str_to_int(Str *s) {
-    char *end = nullptr;
-    errno = 0;
-    long v = std::strtol(s->data, &end, 10);
-    bool ok = end != s->data && errno == 0 && end == s->data + s->len;
-    while (!ok && end && *end == ' ' && end < s->data + s->len) { end++; ok = end == s->data + s->len; }
-    if (!ok) fatal("invalid literal for int()");
-    return v;
-}
-
-long rt_str_to_float(Str *s) {
-    char *end = nullptr;
-    double v = std::strtod(s->data, &end);
-    bool ok = end != s->data && end == s->data + s->len;
-    while (!ok && end && *end == ' ' && end < s->data + s->len) { end++; ok = end == s->data + s->len; }
-    if (!ok) fatal("invalid literal for float()");
-    return as_bits(v);
-}
-
-Str *rt_str_from_int(long v) {
-    char buf[32];
-    int n = std::snprintf(buf, sizeof buf, "%ld", v);
-    Str *r = str_alloc(n);
-    std::memcpy(r->data, buf, (size_t)n);
     return r;
 }
 

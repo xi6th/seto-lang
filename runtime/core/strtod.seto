@@ -1,0 +1,439 @@
+# Seto runtime: text -> numbers. strtod and strtol, written out (no libc), with the same accepted
+# syntax: leading white space, a sign, decimal or hexadecimal floats, inf, infinity, nan, nan(...).
+#
+# Decimal text is converted exactly: when it has at most 19 significant digits, the mantissa fits in
+# 2^53 and the power of ten is at most 22, the result is one correctly rounded multiplication or
+# division (Clinger's fast path); everything else goes through a bignum (sd_slow) that keeps up to 800
+# digits plus a sticky bit, so the result is always the nearest double, ties to even.
+
+SD_INF: u64 = 0x7FF0000000000000
+
+def sd_isspace(c: i64) -> bool:
+    return c == 32 or (c >= 9 and c <= 13)
+
+def sd_digit(c: i64) -> bool:
+    return c >= 48 and c <= 57
+
+# Does the text at p + i, case-insensitively, start with the literal `word`?
+def sd_match(p: ptr, n: i64, i: i64, word: ptr) -> bool:
+    wl = i64(load64(word + 16))
+    if i + wl > n:
+        return False
+    j = 0
+    while j < wl:
+        c = i64(load8(p + i + j))
+        if c >= 65 and c <= 90:
+            c += 32
+        if c != i64(load8(word + 24 + j)):
+            return False
+        j += 1
+    return True
+
+# value = (q + a fraction, nonzero when `sticky`) * 2^ex, q > 0: the nearest double, as bits (no sign).
+def sd_round(q: u64, ex: i64, sticky: bool) -> u64:
+    top = i64(bsr(q))
+    lsb = ex + top - 52                  # the exponent of the last mantissa bit
+    if lsb < -1074:
+        lsb = -1074                      # subnormal: fewer mantissa bits
+    dropped = lsb - ex                   # bits of q that fall off
+    m: u64 = 0
+    guard = False
+    st = sticky
+    if dropped <= 0:
+        m = q << (0 - dropped)
+    elif dropped > top + 1:
+        m = 0
+    else:
+        if dropped < 64:
+            m = q >> dropped
+        guard = ((q >> (dropped - 1)) & 1) == 1
+        low: u64 = q & ((1 << (dropped - 1)) - 1)
+        if low != 0:
+            st = True
+    if guard and (st or (m & 1) == 1):
+        m += 1
+    bits: u64 = u64(lsb + 1074) << 52
+    bits += m
+    if bits >= SD_INF:
+        bits = SD_INF
+    return bits
+
+# The exact way: N * 10^e10 as a ratio of bignums, divided out bit by bit. The digits are read again
+# from the text (p, from index `start` up to `stop`, the mantissa part without the exponent).
+def sd_slow(p: ptr, start: i64, stop: i64, e10_in: i64) -> u64:
+    blk = bg_block(3)
+    num = bg_at(blk, 0)
+    den = bg_at(blk, 1)
+    tmp = bg_at(blk, 2)
+    nd = 0                               # significant digits kept
+    dropped = 0                          # digits beyond 800
+    frac = 0                             # digits after the point
+    sticky = False
+    seen_dot = False
+    j = start
+    while j < stop:
+        c = i64(load8(p + j))
+        j += 1
+        if c == 46:
+            seen_dot = True
+            continue
+        d = c - 48
+        if seen_dot:
+            frac += 1
+        if nd == 0 and d == 0:
+            continue
+        if nd < 800:
+            bg_muladd(num, 10, u64(d))
+            nd += 1
+        else:
+            dropped += 1
+            if d != 0:
+                sticky = True
+    e10 = e10_in + dropped - frac
+    if sticky:
+        bg_muladd(num, 10, 1)
+        nd += 1
+        e10 -= 1
+    result: u64 = 0
+    mag = nd + e10                       # the value is in [10^(mag-1), 10^mag)
+    if nd == 0:
+        result = 0
+    elif mag > 310:
+        result = SD_INF
+    elif mag < -324:
+        result = 0
+    else:
+        if e10 >= 0:
+            bg_mul_pow10(num, e10)
+            bg_set(den, 1)
+        else:
+            bg_set(den, 1)
+            bg_mul_pow10(den, 0 - e10)
+        s = 55 - (bg_bits(num) - bg_bits(den))      # scale so that the quotient has 55 or 56 bits
+        if s >= 0:
+            bg_shl(num, s)
+        else:
+            bg_shl(den, 0 - s)
+        q: u64 = 0
+        bit = 57
+        while bit >= 0:
+            bg_copy(tmp, den)
+            bg_shl(tmp, bit)
+            if bg_cmp(num, tmp) >= 0:
+                bg_sub(num, tmp)
+                q = q | (1 << bit)
+            bit -= 1
+        result = sd_round(q, 0 - s, bg_n(num) != 0)
+    rt_free(blk)
+    return result
+
+# Hexadecimal float, after "0x" (index i): hex digits with an optional point and a binary exponent p.
+# Returns the end index, or 0 when there is no digit. Stores the bits (with sign) to out.
+def sd_hex(p: ptr, n: i64, i: i64, sign: u64, out: ptr) -> i64:
+    m: u64 = 0
+    nd = 0
+    exp2 = 0
+    sticky = False
+    seen_dot = False
+    seen_any = False
+    j = i
+    while j < n:
+        c = i64(load8(p + j))
+        v = -1
+        if c >= 48 and c <= 57:
+            v = c - 48
+        elif (c | 32) >= 97 and (c | 32) <= 102:
+            v = (c | 32) - 87
+        if v >= 0:
+            seen_any = True
+            if nd == 0 and v == 0:
+                if seen_dot:
+                    exp2 -= 4
+            elif nd < 15:
+                m = (m << 4) | u64(v)
+                nd += 1
+                if seen_dot:
+                    exp2 -= 4
+            else:
+                if not seen_dot:
+                    exp2 += 4
+                if v != 0:
+                    sticky = True
+            j += 1
+        elif c == 46 and not seen_dot:
+            seen_dot = True
+            j += 1
+        else:
+            break
+    if not seen_any:
+        return 0
+    if j < n and (i64(load8(p + j)) | 32) == 112:
+        k = j + 1
+        esign = 1
+        if k < n and (load8(p + k) == 45 or load8(p + k) == 43):
+            if load8(p + k) == 45:
+                esign = -1
+            k += 1
+        if k < n and sd_digit(i64(load8(p + k))):
+            ev = 0
+            while k < n and sd_digit(i64(load8(p + k))):
+                if ev < 100000000:
+                    ev = ev * 10 + i64(load8(p + k)) - 48
+                k += 1
+            exp2 += esign * ev
+            j = k
+    if m == 0:
+        store64(out, sign)
+    else:
+        store64(out, sign | sd_round(m, exp2, sticky))
+    return j
+
+# The decimal float starting at index i (a digit or a point). Returns the end index, 0 if none.
+def sd_dec(p: ptr, n: i64, i: i64, sign: u64, out: ptr) -> i64:
+    w: u64 = 0                           # the first 19 significant digits
+    nsig = 0
+    exp10 = 0
+    sticky = False
+    seen_dot = False
+    seen_any = False
+    j = i
+    while j < n:
+        c = i64(load8(p + j))
+        if sd_digit(c):
+            seen_any = True
+            d = u64(c - 48)
+            if nsig < 19:
+                w = w * 10 + d
+                if nsig != 0 or d != 0:
+                    nsig += 1
+                if seen_dot:
+                    exp10 -= 1
+            else:
+                if not seen_dot:
+                    exp10 += 1
+                if d != 0:
+                    sticky = True
+            j += 1
+        elif c == 46 and not seen_dot:
+            seen_dot = True
+            j += 1
+        else:
+            break
+    if not seen_any:
+        return 0
+    mant_end = j
+    ewr = 0                              # the exponent as written (the e part)
+    if j < n and (i64(load8(p + j)) | 32) == 101:
+        k = j + 1
+        esign = 1
+        if k < n and (load8(p + k) == 45 or load8(p + k) == 43):
+            if load8(p + k) == 45:
+                esign = -1
+            k += 1
+        if k < n and sd_digit(i64(load8(p + k))):
+            ev = 0
+            while k < n and sd_digit(i64(load8(p + k))):
+                if ev < 100000000:
+                    ev = ev * 10 + i64(load8(p + k)) - 48
+                k += 1
+            ewr = esign * ev
+            exp10 += ewr
+            j = k
+    if w == 0 and not sticky:
+        store64(out, sign)
+        return j
+    # Clinger's fast path
+    if (not sticky) and w < 9007199254740992 and exp10 >= -22 and exp10 <= 22:
+        x = i64_to_f64(i64(w))
+        pw = 1.0
+        a = exp10
+        if a < 0:
+            a = 0 - a
+        while a > 0:
+            pw = pw * 10.0
+            a -= 1
+        if exp10 < 0:
+            x = x / pw
+        else:
+            x = x * pw
+        store64(out, sign | u64(f64_bits(x)))
+        return j
+    # the exact path re-reads the digits from the text, so it needs the exponent as written
+    store64(out, sign | sd_slow(p, i, mant_end, ewr))
+    return j
+
+# strtod(p, n): leading white space, sign, then inf, nan, hex or decimal. Returns the end index,
+# 0 when nothing was converted; the double's bits go to out.
+@export("rt_strtod")
+def rt_strtod(p: ptr, n: i64, out: ptr) -> i64:
+    i = 0
+    while i < n and sd_isspace(i64(load8(p + i))):
+        i += 1
+    sign: u64 = 0
+    if i < n and (load8(p + i) == 45 or load8(p + i) == 43):
+        if load8(p + i) == 45:
+            sign = 1 << 63
+        i += 1
+    if i >= n:
+        return 0
+    c = i64(load8(p + i)) | 32
+    if c == 105:
+        if sd_match(p, n, i, lit("infinity")):
+            store64(out, sign | SD_INF)
+            return i + 8
+        if sd_match(p, n, i, lit("inf")):
+            store64(out, sign | SD_INF)
+            return i + 3
+        return 0
+    if c == 110:
+        if sd_match(p, n, i, lit("nan")):
+            j = i + 3
+            if j < n and load8(p + j) == 40:
+                k = j + 1
+                while k < n and (sd_digit(i64(load8(p + k))) or (i64(load8(p + k)) | 32) >= 97 and (i64(load8(p + k)) | 32) <= 122 or load8(p + k) == 95):
+                    k += 1
+                if k < n and load8(p + k) == 41:
+                    j = k + 1
+            store64(out, sign | 0x7FF8000000000000)
+            return j
+        return 0
+    if i + 1 < n and load8(p + i) == 48 and (i64(load8(p + i + 1)) | 32) == 120:
+        r = sd_hex(p, n, i + 2, sign, out)
+        if r != 0:
+            return r
+    return sd_dec(p, n, i, sign, out)
+
+# strtol, base 10: the end index (0 when no digit), the value in out. -1 when it does not fit.
+def sd_strtol(p: ptr, n: i64, out: ptr) -> i64:
+    i = 0
+    while i < n and sd_isspace(i64(load8(p + i))):
+        i += 1
+    neg = False
+    if i < n and (load8(p + i) == 45 or load8(p + i) == 43):
+        neg = load8(p + i) == 45
+        i += 1
+    if i >= n or not sd_digit(i64(load8(p + i))):
+        return 0
+    mag: u64 = 0
+    over = False
+    while i < n and sd_digit(i64(load8(p + i))):
+        d = u64(i64(load8(p + i)) - 48)
+        if mag > (0xFFFFFFFFFFFFFFFF - d) // 10:
+            over = True
+        else:
+            mag = mag * 10 + d
+        i += 1
+    limit: u64 = 0x7FFFFFFFFFFFFFFF
+    if neg:
+        limit = 0x8000000000000000
+    if over or mag > limit:
+        return -1
+    if neg:
+        store64(out, 0 - mag)
+    else:
+        store64(out, mag)
+    return i
+
+# int("42"): surrounding spaces are allowed; anything else stops the program.
+@export("rt_str_to_int")
+def rt_str_to_int(s: ptr) -> i64:
+    n = i64(load64(s + 16))
+    p = s + 24
+    out = rt_alloc(16)
+    r = sd_strtol(p, n, out)
+    v = i64(load64(out))
+    rt_free(out)
+    if r > 0:
+        while r < n and load8(p + r) == 32:
+            r += 1
+        if r == n:
+            return v
+    rt_fatal(lit("invalid literal for int()") + 24)
+    return 0
+
+# float("1.5")
+@export("rt_str_to_float")
+def rt_str_to_float(s: ptr) -> i64:
+    n = i64(load64(s + 16))
+    p = s + 24
+    out = rt_alloc(16)
+    r = rt_strtod(p, n, out)
+    v = i64(load64(out))
+    rt_free(out)
+    if r > 0:
+        while r < n and load8(p + r) == 32:
+            r += 1
+        if r == n:
+            return v
+    rt_fatal(lit("invalid literal for float()") + 24)
+    return 0
+
+# White space of C's isspace, the set parse_int and parse_float trim.
+def sd_is_ws(c: i64) -> bool:
+    return c == 32 or (c >= 9 and c <= 13)
+
+# parse_int / parse_float: no stop on failure. ok: 1 when the whole trimmed text is a number.
+def sd_trim_start(s: ptr) -> i64:
+    n = i64(load64(s + 16))
+    a = 0
+    while a < n and sd_is_ws(i64(load8(s + 24 + a))):
+        a += 1
+    return a
+
+def sd_trim_end(s: ptr, a: i64) -> i64:
+    b = i64(load64(s + 16))
+    while b > a and sd_is_ws(i64(load8(s + 24 + b - 1))):
+        b -= 1
+    return b
+
+def sd_parse_int(s: ptr, out: ptr) -> bool:
+    a = sd_trim_start(s)
+    b = sd_trim_end(s, a)
+    if a == b:
+        return False
+    return sd_strtol(s + 24 + a, b - a, out) == b - a
+
+def sd_parse_float(s: ptr, out: ptr) -> bool:
+    a = sd_trim_start(s)
+    b = sd_trim_end(s, a)
+    if a == b:
+        return False
+    return rt_strtod(s + 24 + a, b - a, out) == b - a
+
+@export("rt_parse_int_ok")
+def rt_parse_int_ok(s: ptr) -> i64:
+    out = rt_alloc(16)
+    ok = sd_parse_int(s, out)
+    rt_free(out)
+    if ok:
+        return 1
+    return 0
+
+@export("rt_parse_int_val")
+def rt_parse_int_val(s: ptr) -> i64:
+    out = rt_alloc(16)
+    store64(out, 0)
+    v = 0
+    if sd_parse_int(s, out):
+        v = i64(load64(out))
+    rt_free(out)
+    return v
+
+@export("rt_parse_float_ok")
+def rt_parse_float_ok(s: ptr) -> i64:
+    out = rt_alloc(16)
+    ok = sd_parse_float(s, out)
+    rt_free(out)
+    if ok:
+        return 1
+    return 0
+
+@export("rt_parse_float_val")
+def rt_parse_float_val(s: ptr) -> i64:
+    out = rt_alloc(16)
+    store64(out, 0)
+    v = 0
+    if sd_parse_float(s, out):
+        v = i64(load64(out))
+    rt_free(out)
+    return v

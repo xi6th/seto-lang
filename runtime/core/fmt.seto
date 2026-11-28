@@ -1,0 +1,314 @@
+# Seto runtime: formatting for f-strings and print(a, b, sep=..., end=...).
+#
+# Everything here BORROWS its string arguments and returns a fresh string. A format spec arrives
+# already parsed by the compiler: fill character, alignment ('<' '>' '^' as 60, 62, 94, or 0 for the
+# default), width, precision (-1 for none) and flags (bit0 zero-pad, bit1 thousands separators, bit2
+# always show the sign, bit3 the value is unsigned; bits 8..15 hold the type letter or 0).
+#
+# Widths and precisions count characters, as Python does: a UTF-8 continuation byte is not one.
+# {:.Nf} and {:.Ne} print the exact decimal expansion of the double, correctly rounded (dtoa.seto), and
+# nan, inf, -nan come out as C's printf writes them.
+
+# Characters in n bytes of UTF-8.
+def fm_chars(p: ptr, n: i64) -> i64:
+    c = 0
+    i = 0
+    while i < n:
+        if (load8(p + i) & 0xC0) != 0x80:
+            c += 1
+        i += 1
+    return c
+
+# [padding][sign][zeros][body][padding] as a new string. `mode` packs three things (a function has at
+# most six parameters): bits 0..7 the alignment used when `align` is 0, bit 8 "pad with zeros between
+# the sign and the body" (the width counts the sign), bits 16..23 the sign character or 0.
+# Otherwise the padding is `fill`, on the side `align` says.
+def fm_compose(mode: i64, body: ptr, blen: i64, fill: i64, align: i64, width: i64) -> ptr:
+    sign = (mode >> 16) & 255
+    zero = (mode & 256) != 0
+    defalign = mode & 255
+    slen = 0
+    if sign != 0:
+        slen = 1
+    cc = fm_chars(body, blen)
+    left = 0
+    right = 0
+    zeros = 0
+    if zero:
+        if slen + cc < width:
+            zeros = width - slen - cc
+    elif slen + cc < width:
+        extra = width - slen - cc
+        a = align
+        if a == 0:
+            a = defalign
+        if a == 62:
+            left = extra
+        elif a == 94:
+            left = extra // 2
+        right = extra - left
+    s = rt_str_alloc(left + slen + zeros + blen + right)
+    d = s + 24
+    memset(d, fill, left)
+    d += left
+    if slen != 0:
+        store8(d, sign)
+        d += 1
+    memset(d, 48, zeros)
+    d += zeros
+    memcpy(d, body, blen)
+    d += blen
+    memset(d, fill, right)
+    return s
+
+def fm_mode(sign: i64, zero: bool, defalign: i64) -> i64:
+    m = (sign << 16) | defalign
+    if zero:
+        m = m | 256
+    return m
+
+# 1234567 -> 1,234,567 : the n digits at p, into out; returns the length.
+def fm_group(p: ptr, n: i64, out: ptr) -> i64:
+    o = 0
+    i = 0
+    while i < n:
+        store8(out + o, load8(p + i))
+        o += 1
+        left = n - 1 - i
+        if left > 0 and left % 3 == 0:
+            store8(out + o, 44)
+            o += 1
+        i += 1
+    return o
+
+@export("rt_fmt_int")
+def rt_fmt_int(v: i64, fill: i64, align: i64, width: i64, flags: i64) -> ptr:
+    typ = (flags >> 8) & 255
+    uns = (flags & 8) != 0
+    neg = (not uns) and v < 0
+    mag: u64 = u64(v)
+    if neg:
+        mag = 0 - mag
+    base: u64 = 10
+    if typ == 120 or typ == 88:
+        base = 16
+    elif typ == 98:
+        base = 2
+    elif typ == 111:
+        base = 8
+    buf = rt_alloc(256)
+    end = buf + 100
+    p = end
+    if mag == 0:
+        p -= 1
+        store8(p, 48)
+    while mag != 0:
+        p -= 1
+        dgt = i64(mag % base)
+        if dgt < 10:
+            store8(p, 48 + dgt)
+        elif typ == 88:
+            store8(p, 55 + dgt)
+        else:
+            store8(p, 87 + dgt)
+        mag = mag // base
+    n = end - p
+    if (flags & 2) != 0 and base == 10:
+        n = fm_group(p, n, end)
+        p = end
+    sign = 0
+    if neg:
+        sign = 45
+    elif (flags & 4) != 0:
+        sign = 43
+    s = fm_compose(fm_mode(sign, (flags & 1) != 0 and align == 0, 62), p, n, fill, align, width)
+    rt_free(buf)
+    return s
+
+def fm_digit(rec: ptr, i: i64) -> i64:             # digit i of a digit record, 0 beyond the end
+    if i >= 0 and i < i64(load64(rec)):
+        return 48 + i64(load8(rec + 16 + i))
+    return 48
+
+def fm_zeros(buf: ptr, p: i64, n: i64) -> i64:
+    memset(buf + p, 48, n)
+    return p + n
+
+# The text of |value| for {:f} (fixed) or {:e}/{:E} (exp), the way C's printf writes it, into buf.
+# `typ` is the type letter, prec the number of digits after the point. Returns the length.
+def fm_fixed_exp(mag: u64, typ: i64, prec: i64, buf: ptr) -> i64:
+    upper = typ == 69
+    if mag > 0x7FF0000000000000:
+        if upper:
+            return dt_put(buf, 0, lit("NAN"))
+        return dt_put(buf, 0, lit("nan"))
+    if mag == 0x7FF0000000000000:
+        if upper:
+            return dt_put(buf, 0, lit("INF"))
+        return dt_put(buf, 0, lit("inf"))
+    isexp = typ == 101 or typ == 69
+    peff = prec                                    # digits to compute: the rest are zeros
+    if peff > 1100:
+        peff = 1100
+    rec = rt_alloc(dt_rec_size(peff))
+    if mag == 0:
+        store64(rec, 0)
+        store64(rec + 8, 1)                        # 0.0 as "no digits, k = 1": the exponent prints 0
+    elif isexp:
+        dt_gen(mag, 2, peff, rec)
+    else:
+        dt_gen(mag, 1, peff, rec)
+    nd = i64(load64(rec))
+    k = i64(load64(rec + 8))
+    p = 0
+    if isexp:
+        store8(buf, fm_digit(rec, 0))
+        p = 1
+        if prec > 0:
+            store8(buf + p, 46)
+            p += 1
+            i = 1
+            while i <= prec:
+                store8(buf + p, fm_digit(rec, i))
+                p += 1
+                i += 1
+        if upper:
+            store8(buf + p, 69)
+        else:
+            store8(buf + p, 101)
+        p += 1
+        x = k - 1
+        if mag == 0:
+            x = 0
+        if x < 0:
+            store8(buf + p, 45)
+            x = 0 - x
+        else:
+            store8(buf + p, 43)
+        p += 1
+        if x < 10:
+            store8(buf + p, 48)
+            p += 1
+        p = dt_put_int(buf, p, x)
+    else:
+        if k <= 0 or nd == 0:
+            store8(buf, 48)
+            p = 1
+        else:
+            i = 0
+            while i < k:
+                store8(buf + p, fm_digit(rec, i))
+                p += 1
+                i += 1
+        if prec > 0:
+            store8(buf + p, 46)
+            p += 1
+            j = 1
+            while j <= prec:
+                store8(buf + p, fm_digit(rec, k - 1 + j))
+                p += 1
+                j += 1
+    rt_free(rec)
+    return p
+
+@export("rt_fmt_float")
+def rt_fmt_float(bits: i64, fill: i64, align: i64, width: i64, prec: i64, flags: i64) -> ptr:
+    typ = (flags >> 8) & 255
+    b: u64 = u64(bits)
+    neg = (b >> 63) != 0
+    mag: u64 = b & 0x7FFFFFFFFFFFFFFF
+    p = prec
+    if p > 1000000:
+        p = 1000000
+    cap = 400 + p
+    if p < 0:
+        cap = 400 + 6
+    buf = rt_alloc(2 * cap + 64)                   # the text, then room for the thousands separators
+    n = 0
+    if typ == 0 and prec < 0:
+        n = rt_float_text(i64(mag), buf)           # Seto's default text, e.g. 0.1 or 1e16
+    else:
+        if p < 0:
+            p = 6
+        n = fm_fixed_exp(mag, typ, p, buf)
+    body = buf
+    if (flags & 2) != 0 and n > 0 and sd_digit(i64(load8(buf))):
+        ip = 0
+        while ip < n and sd_digit(i64(load8(buf + ip))):
+            ip += 1
+        out = buf + cap
+        g = fm_group(buf, ip, out)
+        memcpy(out + g, buf + ip, n - ip)
+        body = out
+        n = g + n - ip
+    sign = 0
+    if neg:
+        sign = 45
+    elif (flags & 4) != 0:
+        sign = 43
+    s = fm_compose(fm_mode(sign, (flags & 1) != 0 and align == 0, 62), body, n, fill, align, width)
+    rt_free(buf)
+    return s
+
+@export("rt_fmt_str")
+def rt_fmt_str(s: ptr, fill: i64, align: i64, width: i64, prec: i64) -> ptr:
+    n = i64(load64(s + 16))
+    p = s + 24
+    if prec >= 0:                                  # truncate to prec characters
+        c = 0
+        i = 0
+        while i < n:
+            if (load8(p + i) & 0xC0) != 0x80:
+                if c == prec:
+                    break
+                c += 1
+            i += 1
+        n = i
+    return fm_compose(fm_mode(0, False, 60), p, n, fill, align, width)
+
+# Concatenate n strings that are laid out in REVERSE on the machine stack.
+@export("rt_fstr_join")
+def rt_fstr_join(n: i64, rev: ptr) -> ptr:
+    total = 0
+    i = 0
+    while i < n:
+        total += i64(load64(load64(rev + 8 * i) + 16))
+        i += 1
+    r = rt_str_alloc(total)
+    at = r + 24
+    i = n - 1
+    while i >= 0:
+        part = load64(rev + 8 * i)
+        plen = i64(load64(part + 16))
+        memcpy(at, part + 24, plen)
+        at += plen
+        i -= 1
+    return r
+
+# print(a, b, ..., sep=..., end=...): n strings in reverse order, then the separator and the end.
+@export("rt_print_args")
+def rt_print_args(n: i64, rev: ptr, sep: ptr, end: ptr):
+    seplen = i64(load64(sep + 16))
+    endlen = i64(load64(end + 16))
+    total = endlen
+    i = 0
+    while i < n:
+        total += i64(load64(load64(rev + 8 * i) + 16))
+        i += 1
+    if n > 1:
+        total += seplen * (n - 1)
+    out = rt_alloc(total + 1)
+    at = out
+    i = n - 1
+    while i >= 0:
+        part = load64(rev + 8 * i)
+        plen = i64(load64(part + 16))
+        memcpy(at, part + 24, plen)
+        at += plen
+        if i > 0:
+            memcpy(at, sep + 24, seplen)
+            at += seplen
+        i -= 1
+    memcpy(at, end + 24, endlen)
+    rt_write(1, out, total)
+    rt_free(out)
