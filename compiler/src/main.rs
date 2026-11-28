@@ -19,6 +19,8 @@ const RT_SETO: &[(&str, &str)] = &[
     ("runtime/core/mem.seto", include_str!("../../runtime/core/mem.seto")),
     ("runtime/core/sys.seto", include_str!("../../runtime/core/sys.seto")),
     ("runtime/core/print.seto", include_str!("../../runtime/core/print.seto")),
+    ("runtime/core/io.seto", include_str!("../../runtime/core/io.seto")),
+    ("runtime/core/net.seto", include_str!("../../runtime/core/net.seto")),
 ];
 /// `_start` for programs linked without libc (the only hand-written assembly of the runtime).
 const RT_START: &str = include_str!("../../runtime/start.s");
