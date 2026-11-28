@@ -1,4 +1,4 @@
-# Seto Script runtime: the process entry point, for programs linked without libc (setoc --no-libc).
+# Seto Script runtime: the process entry point, (every program is linked without libc).
 # This is the only hand-written assembly of the runtime; everything else is Seto (runtime/core/*.seto).
 #
 # The kernel enters here with the stack holding argc, the argv pointers, a NULL, the envp pointers and

@@ -1,4 +1,4 @@
-# Sourced by tests/run.sh and tests/asan.sh: start the local test servers (tests/net/server.py) and give
+# Sourced by tests/run.sh: start the local test servers (tests/net/server.py) and give
 # the tests that need them their environment.
 #
 #   net_start <dir>     start the servers (state in <dir>); sets NET_SKIP=1 when python3 is missing

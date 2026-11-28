@@ -25,5 +25,3 @@ jobs:
         run: tests/pkg/run.sh
       - name: Documentation examples
         run: tests/check_docs.sh
-      - name: AddressSanitizer and UBSan
-        run: tests/asan.sh

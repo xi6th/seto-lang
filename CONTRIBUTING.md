@@ -9,7 +9,8 @@ cargo build            # builds setoc (compiler/) and seto (tools/seto/)
 ./x help               # the other commands
 ```
 
-You need a Rust toolchain, `as` and `g++` (binutils and GCC), and Python 3 for the fuzzers.
+You need a Rust toolchain, `as` and `ld` (GNU binutils), and Python 3 for the fuzzers. Programs are linked
+statically with no libc, so no C compiler is needed.
 
 ## Where things live
 
@@ -37,4 +38,4 @@ You need a Rust toolchain, `as` and `g++` (binutils and GCC), and Python 3 for t
 
 - Python syntax, not Python semantics. Compile to machine code; no VM and no garbage collector.
 - Every test must be leak-free (`SETO_DEBUG_LEAKS=1`) and the suite must pass with the optimizer on and off.
-- Clippy stays clean, `./x asan` stays clean, and tests/run.sh stays green before a change is merged.
+- Clippy stays clean and tests/run.sh stays green (every program also runs in leak-check debug mode) before a change is merged.

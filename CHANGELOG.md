@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **The runtime is machine code now.** Everything the C++ runtime did is written in Seto (`runtime/core/*.seto`,
+  compiled by `setoc` itself) plus four small hand-written assembly files; programs are linked statically by
+  `ld` with no libc, no C++ and no `g++`. AddressSanitizer is gone with libc: the allocator's block tags,
+  debug-mode poisoning and the leak counter replace it.
 - Package manager `seto`: `seto.toml` and `seto.lock`, semver resolution, path, git and registry
   dependencies, `publish`, `install`. See docs/PACKAGES.md.
 - Module system: `--package NAME=DIR`, dotted imports, unique module names per package.

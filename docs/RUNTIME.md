@@ -2,13 +2,9 @@
 
 A Seto program is machine code from the first instruction to the last. The compiler writes x86-64
 assembly for your program; the **runtime** is the library of functions that code calls: memory,
-strings, lists, printing, the process, threads. The goal is that the runtime is written in Seto too,
-compiled by the same compiler, and linked with nothing but `ld`: no libc, no C++, no `g++`.
-
-This is half done. The foundation is in place and the core services are ported; the rest of the runtime
-is still C++ (see the [porting guide](#porting-guide)). Until it is ported, programs are linked with
-`g++` as before, and the Seto part sits next to the C++ part. Both parts are one runtime with one
-ABI, so a function can move from C++ to Seto without anything else noticing.
+strings, lists, printing, the process, threads. The runtime is written in Seto too, compiled by the same compiler, and linked with nothing but `ld`:
+no libc, no C++, no `g++`. The only hand-written assembly is `start.s` (`_start`), `thread.s` (`rt_clone`
+and the per-thread register), `mem.s` (the memory routines) and `fast.s` (the hot list paths).
 
 ## Layout
 
@@ -47,16 +43,13 @@ into `rtseto.o` and caches the object, so a normal compile only assembles the pr
 
 ```text
 program.seto  --setoc-->  program.s  --as-->  prog.o ─┐
-runtime/core/*.seto --setoc (runtime mode)--> rtseto.o ┼─ g++ ──> executable        (today)
-runtime/*.cpp ---------------------g++ -c--> rt.o ... ─┘
-runtime/thread.s -------------------as--> thread.o ───┘
-
-prog.o + rtseto.o + thread.o + start.o ─ ld -static ──> executable                  (--no-libc)
+runtime/core/*.seto --setoc (runtime mode)--> rtseto.o ┤
+runtime/{start,thread,mem,fast}.s ------------as--> ... ┴─ ld -static -nostdlib ──> executable
 ```
 
-* `setoc --no-libc` (or `SETO_NOLIBC=1`) links with `ld -static -nostdlib`. It only works when no
-  C++ is left in what the program uses; today that is true of runtime-mode programs (below), not yet of
-  ordinary ones, whose first `print(1.5)` needs `rt_print_float`.
+There is no libc and no `g++`: the program is a static executable that starts in `start.s`.
+(`setoc --no-libc` is still accepted and does nothing.)
+
 * `setoc --runtime file.seto` compiles a file as a *runtime-mode program*: low-level layer on, no
   prelude, no standard library. Its `main` is `@export("main")`. The programs in `tests/runtime/` are
   built this way.
@@ -220,8 +213,7 @@ A class or enum descriptor (`.LD_name`, emitted by the compiler):
   programs take no lock at all, which is what makes the allocator about as fast as glibc's for them.
 * **Debug mode** (`SETO_DEBUG_LEAKS` set): freed memory is filled with `0xDD`, so a use after free reads
   garbage instead of stale data, and `rt_alloc_live_blocks()` / `rt_alloc_live_bytes()` count what is
-  allocated. There is no AddressSanitizer without libc; this and the leak counter are what is left.
-  (`tests/asan.sh` still runs under ASan today by swapping the four allocator entry points for `malloc`.)
+  allocated. There is no AddressSanitizer (it needs libc); this and the leak counter are what replaces it.
 
 Measured against glibc malloc on `bench/` (best of five, release): `class_calls` 0.99x, `fib` 0.97x,
 `float_math` 0.99x, `list_ops` 1.05x, `loop_sum` 1.19x (no allocation: noise), `match_heavy` 1.04x,
@@ -235,15 +227,12 @@ blocks above 32 KiB it was 13x slower.
 * `rt_start(argc, argv, envp)` is the entry (called from `_start` in `start.s`): it saves them, looks at
   `SETO_DEBUG_LEAKS` (leak report and debug mode), runs the program's `main` (`@extern("main")`) and
   exits with its result. `rt_argc()`, `rt_argv()`, `rt_getenv(name)` read them.
-* With libc, the C runtime starts the program instead and the C++ static constructor calls
-  `rt_init_c(environ)`.
 * `rt_write(fd, p, n)` writes all `n` bytes (EINTR and short writes handled); `rt_sys_write` is one
   `write(2)`; `rt_read`, `rt_open`, `rt_close`.
 * `rt_exit(code)` runs the leak report when `SETO_DEBUG_LEAKS` asked for it, then `exit_group`.
   `rt_fatal(cstring)` prints `seto: message` to stderr and exits with status 1; `rt_fatal_at(line, msg)`
   adds `line N: `; `rt_die(Str*)` and `rt_panic(Str*)` are the compiler's and the language's stops.
-* `rt_leak_report()` prints `seto: leaked N object(s)` when `seto_g_LIVE` plus the optional hook
-  (`rt_set_leak_hook(f)`: the concurrency runtime's own live count) is not zero.
+* `rt_leak_report()` prints `seto: leaked N object(s)` when `seto_g_LIVE` is not zero.
 
 ### Strings and printing (`core/print.seto`)
 
@@ -351,8 +340,7 @@ had; the two steps are not atomic across threads).
 * **`rt_strerror(errno)`**: the table is a copy of glibc's texts for errno 0..133 (`tools/gen_strerror.py`
   regenerates it from the C library; an unassigned number is `Unknown error N`).
 * **`rt_env_get(name)`** looks in the environment block (`rt_getenv`); an empty name is never found.
-  **`rt_args()`** builds the list of `argv[1..]`. With libc, `rt_set_args` is called from a C++ constructor
-  (glibc hands `argc`/`argv` to constructors); it disappears with the C++.
+  **`rt_args()`** builds the list of `argv[1..]`.
 * **`rt_write_int`, `_uint`, `_bool`, `_str`**: the pieces of `print(a, b, sep=..., end=...)`, one write
   each. (`rt_write_float`, `_list`, `_obj` and `_dict` need the number and object printing and are still C++.)
 
@@ -494,10 +482,6 @@ call: when the thread has exited the kernel stores 0 there and wakes a futex on 
 without the private flag), which is how a thread is joined. `ctid` is ignored unless the flags ask for
 it, so callers that pass four arguments (`tests/runtime/allocator_threads.seto`) are unaffected.
 
-`rt_clone` is a **weak** symbol: under AddressSanitizer a thread made by raw `clone(2)` shares its
-parent's libc thread block, which ASan's per-thread state cannot cope with, so `tests/asan_alloc.cpp`
-substitutes a pthread-based `rt_clone` with the same behaviour (including zeroing and waking `ctid`).
-
 `rt_tls_install(block)`, `rt_tls_load(offset)` and `rt_tls_store(offset, v)` are the **per-thread
 storage**: each thread points its `GS` base at a small block of its own (glibc and the kernel leave `GS`
 alone on x86-64 Linux, so this works with and without libc) and reads and writes words in it. The main
@@ -566,7 +550,7 @@ tasks: 0.30 s (0.68 s); 20000 spawn-and-join rounds: 0.39 s (0.46 s).
    the C++ definition of the same name: two definitions of one symbol do not link.
 4. Test it from a runtime-mode program in `tests/runtime/` (below) and through a normal program in
    `tests/run-pass/`.
-5. `./x test` and `./x asan` must stay green, with the optimizer on and off (`./x modes`).
+5. `./x test` must stay green, with the optimizer on and off (`./x modes`).
 
 ## Testing
 
@@ -600,7 +584,7 @@ tasks: 0.30 s (0.68 s); 20000 spawn-and-join rounds: 0.39 s (0.46 s).
   `SETO_TEST_VAR`, `SETO_TEST_VAR2`, `SETO_TEST_EMPTY`, `SETO_TEST_EQ` and, as root, `SETO_TEST_ROOT`
   (the permission-denied checks are skipped then).
 * **The network** (`tests/net/`): `tests/run.sh` starts `tests/net/server.py` once (through
-  `tests/net/env.sh`, which `tests/asan.sh` shares) and stops it at the end; it is skipped without
+  `tests/net/env.sh`) and stops it at the end; it is skipped without
   python3. The server is local only: an open port, the same on `::1`, a closed port, a port whose accept
   queue is full (a connect just hangs), a hosts file, and two fake nameservers (UDP and TCP) with a zone of
   deliberately awkward names: CNAME chains, a CNAME-only answer, NXDOMAIN, NODATA, truncation, a dropped
@@ -641,8 +625,7 @@ Objects, tuples, lists, strings and the dict (`core/objects.seto`, `strings.seto
 
 Done: see [Concurrency](#concurrency-coreconcseto). `rt_sleep_ms` went with it (it lived in `rt.cpp`).
 What the other ports must know: `rt_alloc_set_threaded()` is called by `rt_spawn` before the first
-clone; `rt_conc_live` is kept only because `rt.cpp`'s `LeakInit` still registers it with
-`rt_set_leak_hook` (delete both together); channels call `rt_drop` for heap words, so `rt_drop` must stay
+clone; channels call `rt_drop` for heap words, so `rt_drop` must stay
 exported under that name; and any code a task runs may use the per-thread storage but must not install
 its own `GS` block.
 
@@ -651,13 +634,13 @@ its own `GS` block.
 Done: see *Numbers* above (`core/num.seto`, `dtoa`, `strtod`, `fmt`, `math`). `fmt.cpp` is gone. What remains of the
 C++ calls into them through `rt_float_text`, `rt_int_text` and `rt_uint_text`.
 
-### The last step
+### The last step: done
 
-When no C++ is left: delete `rt.cpp` (the libc start-up glue) and the
-`g++` branch of `link` in `compiler/src/main.rs`, make `--no-libc` the only mode, remove
-`rt_init_c`/`rt_set_leak_hook` and the allocator shim of `tests/asan.sh` (there is no ASan without libc:
-drop `tests/asan.sh` or keep only a UBSan-free variant; the debug mode and the leak counter replace
-it), and run `./x all`.
+`rt.cpp`, the `g++` branch of `link`, `rt_init_c`, `rt_set_leak_hook`, `rt_set_args` and `tests/asan.sh`
+are gone. Every program is linked statically by `ld` against the Seto runtime. What replaced
+AddressSanitizer: the allocator's block tags (a double free or a wild pointer stops with a message),
+debug mode (`SETO_DEBUG_LEAKS`: freed memory is filled with 0xDD and the live count is checked at
+exit), which `tests/run.sh` turns on for every program, and the runtime tests' bounds checks.
 
 ### Suggested split between forks
 

@@ -228,13 +228,6 @@ def rt_env_get(name: ptr) -> i64:
     io_append_cstr(v)
     return 1
 
-# A program linked with libc learns argc and argv from the C++ side's start-up code.
-@export("rt_set_args")
-def rt_set_args(argc: i64, argv: ptr):
-    global ARGC, ARGV
-    ARGC = argc
-    ARGV = argv
-
 # The program's arguments after its own name, as a new list of strings: the list object is
 # {rc: +0, kind: +8 (2), len: +16, cap: +24, tag: +32 (4: strings), data: +40}.
 @export("rt_args")

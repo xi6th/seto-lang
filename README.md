@@ -43,9 +43,9 @@ by the test suite.
 
 ## Building and running
 
-You need a Rust toolchain, the GNU assembler (`as`) and `g++`. The runtime is being moved from C++ to
-Seto itself (compiled by this compiler, no libc): the core is done, the rest is still C++ and is linked
-into every program with `g++` for now. See [docs/RUNTIME.md](docs/RUNTIME.md).
+You need a Rust toolchain and the GNU binutils (`as` and `ld`). No C compiler and no libc: the runtime
+is written in Seto itself, compiled by this compiler, and every program is a static executable linked by
+`ld`. See [docs/RUNTIME.md](docs/RUNTIME.md).
 
 ```sh
 cargo build --release
@@ -116,7 +116,6 @@ library/             the language's own library, written in Seto
 runtime/             what every program links with
   core/*.seto               the runtime written in Seto: allocator, process, objects, strings, lists, dicts, numbers, I/O, tasks
   *.s                       hand-written assembly: `_start`, `rt_clone`, the SSE2 memory routines, list fast paths
-  rt.cpp                    start-up glue for a program linked with libc: the only C++ left
 tools/
   seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
   fuzz/                     test generators and fuzzers (Rust oracle, ownership, optimizer)
@@ -126,18 +125,17 @@ tests/
   run-fail/                 must compile and then fail at run time with the expected message
   modules/  pkg/            module/package tests and the package-manager integration tests
   runtime/                  tests of the low-level layer and the runtime, linked without libc
-  run.sh asan.sh check_docs.sh run_modes.sh
+  run.sh check_docs.sh run_modes.sh
 docs/                TOUR.md (the language), PACKAGES.md (the package manager), RUNTIME.md (the runtime)
 examples/            small programs to read and run
 bench/               benchmarks against C and Python (bench/RESULTS.md)
-x                    one entry point: ./x build | test | asan | docs | bench | fuzz | all
+x                    one entry point: ./x build | test | modes | docs | bench | fuzz | all
 ```
 
 ## Tests
 
 ```sh
 tests/run.sh          # compiles and runs every program in tests/, checking output and leaks
-tests/asan.sh         # the same programs under AddressSanitizer and UBSan
 tests/check_docs.sh   # the examples in the documentation
 tests/pkg/run.sh      # the package manager (fake setoc for most checks, the real one when it supports packages)
 cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
@@ -149,8 +147,8 @@ does not need Rust beyond building the compiler.
 
 ## Status
 
-Early but working: roughly 370 test programs run on every change, all of them under AddressSanitizer
-and a leak counter, plus random-program fuzzers and generators checked against Rust and Python.
+Early but working: roughly 430 test programs run on every change, all of them with the allocator in leak-check debug mode
+(freed memory poisoned, live count checked at exit), plus random-program fuzzers and generators checked against Rust and Python.
 The optimizer speeds integer-heavy code up by 2-5x (see `bench/RESULTS.md`); it is still a stack-machine
 code generator, so expect it to be slower than `gcc -O2` on tight loops.
 

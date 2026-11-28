@@ -1,9 +1,7 @@
 # Seto runtime: the process. System calls, start-up, exit, fatal errors and the leak report.
 #
 # Everything here talks to the kernel directly (the `syscall` intrinsic); there is no libc. A program
-# linked with `--no-libc` starts in runtime/start.s, which calls rt_start; a program linked with
-# libc (while some of the runtime is still C++) starts in the C runtime and its static constructor
-# calls rt_init_c instead.
+# starts in runtime/start.s, which calls rt_start.
 
 ARGC: u64 = 0
 ARGV: ptr = 0
@@ -150,19 +148,6 @@ def init_env(envp: ptr):
     if rt_getenv(ENV_LEAKS) != 0:
         LEAK_MODE = 1
         rt_alloc_set_poison(1)
-
-# Start-up for a program linked with libc: called from the C++ runtime's static constructor.
-# Returns 1 when the leak report must be registered with atexit.
-@export("rt_init_c")
-def rt_init_c(envp: ptr) -> i64:
-    init_env(envp)
-    return LEAK_MODE
-
-# Another part of the runtime has live objects of its own to add to the leak count.
-@export("rt_set_leak_hook")
-def rt_set_leak_hook(f: ptr):
-    global LEAK_HOOK
-    LEAK_HOOK = f
 
 # The process entry (from start.s): save argc, argv and envp, run the program, exit.
 @export("rt_start")

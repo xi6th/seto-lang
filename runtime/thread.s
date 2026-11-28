@@ -11,11 +11,8 @@
 # in it when the thread has exited and wakes a futex waiting on it (FUTEX_WAIT without the PRIVATE
 # flag), which is how a thread is joined. `ctid` is ignored unless the flags ask for it.
 #
-# rt_clone is a weak symbol so that the AddressSanitizer test build (tests/asan_alloc.cpp) can
-# substitute a pthread-based one: ASan needs to know every thread.
-#
 # Per-thread storage ("thread local"): each thread points its GS base at a small block of its own
-# (glibc and the kernel leave GS alone on x86-64 Linux, so this works with and without libc):
+# (the kernel leaves GS alone on x86-64 Linux):
 #
 #   void rt_tls_install(void *block)         make `block` this thread's block
 #   long rt_tls_load(long offset)            read the word at block + offset
