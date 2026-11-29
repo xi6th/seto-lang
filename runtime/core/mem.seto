@@ -222,10 +222,6 @@ def rt_realloc(p: ptr, n: i64) -> ptr:
             if m < 0:
                 out_of_memory()
             store64(m, want + 1)
-            if want > total:
-                # a growing buffer gets filled: fault the new pages in with one call instead of one trap each
-                # (MADV_POPULATE_WRITE; an older kernel answers EINVAL and nothing changes)
-                syscall(28, m + total, want - total, 23)
             if POISON != 0:
                 atomic_add(global_addr(LIVE_BYTES), want - total)
             return m + 16
