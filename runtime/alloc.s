@@ -42,4 +42,78 @@ rt_live_dec:
     ret
 .size rt_live_dec, . - rt_live_dec
 
+# void *rt_alloc(long n): a block of at least n bytes, 16-byte aligned, with the 16-byte header the Seto code
+# describes (runtime/core/mem.seto). The fast path takes: n <= 1024, one thread (no lock), a block waiting on
+# the class's free list. It pops the block, stamps the allocated tag, and counts it in debug mode (POISON).
+# Everything else (a bigger request, several threads, an empty free list, a negative n) is rt_alloc_slow, the Seto
+# version, entered with the same argument and nothing changed yet. Clobbers rax, rcx, rdx, rsi and flags.
+.globl rt_alloc
+.type rt_alloc, @function
+rt_alloc:
+    cmp rdi, 1024                       # unsigned: a negative n goes the slow way too
+    ja .Lalloc_slow
+    cmp qword ptr [rip + seto_g_THREADED], 0
+    jne .Lalloc_slow
+    lea rcx, [rdi + 15]
+    shr rcx, 4
+    cmp rcx, 1
+    adc rcx, -1                         # class = max((n + 15) / 16 - 1, 0)
+    mov rdx, [rip + seto_g_FREE_LISTS]
+    lea rdx, [rdx + rcx*8]              # the class's free-list slot
+    mov rax, [rdx]
+    test rax, rax
+    jz .Lalloc_slow                     # empty: carve a fresh block (the Seto code)
+    mov rsi, [rax]                      # the link word of the free block is the next block
+    mov [rdx], rsi
+    movabs rsi, 0xA110C8ED00000000      # TAG_ALLOC | class
+    or rsi, rcx
+    mov [rax - 8], rsi
+    cmp qword ptr [rip + seto_g_POISON], 0
+    jne .Lalloc_count
+    ret
+.Lalloc_count:                          # debug mode: the leak counters of rt_alloc_live_blocks / _bytes
+    lock add qword ptr [rip + seto_g_LIVE_BLOCKS], 1
+    mov rcx, [rax - 16]
+    and rcx, -2
+    lock add qword ptr [rip + seto_g_LIVE_BYTES], rcx
+    ret
+.Lalloc_slow:
+    jmp rt_alloc_slow
+.size rt_alloc, . - rt_alloc
+
+# void rt_free(void *p): the fast path takes a small block (not a mapping of its own), one thread, no debug
+# mode, and a valid allocated tag: it stamps the freed tag and pushes the block on its class's free list.
+# A null pointer returns at once. Everything else, including the double-free and bad-pointer errors, is
+# rt_free_slow (the Seto version), entered with nothing changed. Clobbers rax, rcx, rdx and flags.
+.globl rt_free
+.type rt_free, @function
+rt_free:
+    test rdi, rdi
+    jz .Lfree_ret
+    mov rax, [rdi - 8]                  # TAG | class
+    mov rdx, rax
+    shr rdx, 32
+    cmp edx, 0xA110C8ED
+    jne .Lfree_slow                     # not an allocated block: the Seto code stops with the message
+    test byte ptr [rdi - 16], 1
+    jnz .Lfree_slow                     # a block mapped on its own (munmap)
+    cmp qword ptr [rip + seto_g_POISON], 0
+    jne .Lfree_slow                     # debug mode: poison the memory and count it
+    cmp qword ptr [rip + seto_g_THREADED], 0
+    jne .Lfree_slow                     # several threads: the free list is locked
+    movzx eax, ax                       # class = the low 16 bits of the tag
+    movabs rdx, 0xF4EEF4EE00000000      # TAG_FREE | class
+    or rdx, rax
+    mov [rdi - 8], rdx
+    mov rdx, [rip + seto_g_FREE_LISTS]
+    lea rdx, [rdx + rax*8]
+    mov rcx, [rdx]                      # push: the block's first word links to the old head
+    mov [rdi], rcx
+    mov [rdx], rdi
+.Lfree_ret:
+    ret
+.Lfree_slow:
+    jmp rt_free_slow
+.size rt_free, . - rt_free
+
 .section .note.GNU-stack,"",@progbits

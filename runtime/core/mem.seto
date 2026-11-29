@@ -141,8 +141,20 @@ def big_alloc(n: i64) -> ptr:
         count_alloc(m + 16)
     return m + 16
 
-@export("rt_alloc")
+# rt_alloc and rt_free are assembly (runtime/alloc.s): the common case (a small block, one thread, a block
+# waiting on the free list, no debug mode) in a dozen instructions, and a jump to the functions below
+# (rt_alloc_slow, rt_free_slow) for everything else. These Seto versions are the complete logic and the reference
+# that tests/runtime/asm_alloc.seto compares the assembly with.
+@extern("rt_alloc")
 def rt_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_free")
+def rt_free(p: ptr):
+    pass
+
+@export("rt_alloc_slow")
+def alloc_entry(n: i64) -> ptr:
     if n > 1024:
         if n > 262144:
             return big_alloc(n)
@@ -173,8 +185,8 @@ def rt_calloc(count: i64, size: i64) -> ptr:
 def bad_free():
     rt_fatal(lit("free of a pointer that is not an allocated block (double free?)") + 24)
 
-@export("rt_free")
-def rt_free(p: ptr):
+@export("rt_free_slow")
+def free_entry(p: ptr):
     if p == 0:
         return
     hdr = load64(p - 16)
