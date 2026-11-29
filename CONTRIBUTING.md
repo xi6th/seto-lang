@@ -3,7 +3,7 @@
 ## Getting started
 
 ```text
-cargo build            # builds setoc (compiler/) and seto (tools/seto/)
+./x build              # builds setoc (compiler/) and seto (tools/seto/)
 ./x test               # compile and run every test program
 ./x all                # everything CI runs
 ./x help               # the other commands
@@ -92,7 +92,7 @@ x                    one entry point: ./x build | test | modes | docs | bench | 
 tests/run.sh          # compiles and runs every program in tests/, checking output and leaks
 tests/check_docs.sh   # the examples in the documentation
 tests/pkg/run.sh      # the package manager (fake setoc for most checks, the real one when it supports packages)
-cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
+./x unit              # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
 ```
 
 `tools/testgen/gen_numeric.py` and `tools/testgen/gen_match.py` generate large test programs whose expected output
