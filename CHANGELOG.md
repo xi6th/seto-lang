@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Prebuilt releases: `tools/release/package.sh` builds static (musl) `seto` and `setoc`; the `release` workflow
+  publishes them on a `v*` tag; `get.sh` installs the latest release without Rust.
 - IR back end: value-range analysis (overflow checks and comparisons proved away), memory promotion in loops,
   borrowed heap values (class fields, enum `match`, list index and append, methods), strength reduction,
   unsigned magic division, divisibility tests, copy coalescing, load hoisting, cold-block layout and deeper

@@ -2,17 +2,26 @@
 
 ## Install
 
-Seto is built from source. You need a Rust toolchain (to build the compiler) and the GNU binutils
-(`as` and `ld`). Programs are linked statically with no libc, so no C compiler is needed to *use* Seto.
+**Prebuilt** (no Rust needed). You need only the GNU binutils (`as` and `ld`) and `curl`:
+
+```sh
+curl -fsSL https://github.com/xi6th/seto-lang/releases/latest/download/get.sh | sh
+```
+
+This downloads the latest release for x86-64 Linux, checks its SHA-256, puts `seto` and `setoc` in
+`~/.local/bin` (`PREFIX=/usr/local` for another place, `SETO_VERSION=v0.1.0` for a specific release), and
+installs the VS Code extension if VS Code is found (`NO_EDITOR=1` skips it).
+
+**From source** (needs a Rust toolchain to build the compiler):
 
 ```sh
 git clone https://github.com/xi6th/seto-lang && cd seto-lang
 ./install.sh
 ```
 
-`install.sh` builds the compiler and puts one command, `seto`, in `~/.local/bin` (`PREFIX=/usr/local
-./install.sh` for another place). The compiler `setoc` is installed next to it and `seto` calls it, so
-`seto` is the only command you type. Nothing needs the repository afterwards.
+Either way, `seto` is the only command you type: the compiler `setoc` is installed next to it and `seto`
+calls it. Nothing needs the repository or Rust afterwards, because programs link with no libc and the
+runtime is built into the compiler.
 
 ## Run a program
 
@@ -47,7 +56,7 @@ See [PACKAGES.md](PACKAGES.md) for the manifest, registries, the lock file and e
 
 ## Editor
 
-`./install.sh` also installs the Seto extension into VS Code (or VSCodium, or Cursor) when it finds one:
+Both installers also install the Seto extension into VS Code (or VSCodium, or Cursor) when it finds one:
 syntax highlighting, snippets, error squiggles and a Run button. Reload the editor window afterwards.
 Use `./install.sh --no-editor` to skip it. To install the extension alone, run
 `code --install-extension editors/vscode/seto-0.1.0.vsix`, and `editors/vscode/build-vsix.py` rebuilds

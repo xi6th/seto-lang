@@ -12,9 +12,11 @@ runtime dependencies.
 Install the `seto` command (see [docs/INSTALL.md](docs/INSTALL.md) for the details):
 
 ```sh
-git clone https://github.com/xi6th/seto-lang && cd seto-lang
-./install.sh
+curl -fsSL https://github.com/xi6th/seto-lang/releases/latest/download/get.sh | sh
 ```
+
+This installs a prebuilt `seto` for x86-64 Linux; it needs only the GNU binutils (`as`, `ld`). To build from
+source instead, clone the repository and run `./install.sh`.
 
 Write `hello.seto`, then run it:
 

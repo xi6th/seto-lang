@@ -98,3 +98,11 @@ tests/pkg/run.sh      # the package manager (fake setoc for most checks, the rea
 `tools/testgen/gen_numeric.py` and `tools/testgen/gen_match.py` generate large test programs whose expected output
 comes from equivalent Rust (run with `rustc`); the generated files are committed, so running the suite
 does not need Rust beyond building the compiler.
+
+## Making a release
+
+1. Bump `version` in `compiler/Cargo.toml` and `tools/seto/Cargo.toml`, and write the CHANGELOG entry.
+2. `tools/release/package.sh` builds the tarball locally (static musl binaries, the VS Code extension, a
+   checksum) in `dist/`, so you can try it before tagging.
+3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow builds the tarball again,
+   smoke-tests it, and publishes it, with `get.sh`, as a GitHub release.

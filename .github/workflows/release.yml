@@ -1,0 +1,32 @@
+name: release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the release tarball (static, musl)
+        run: tools/release/package.sh dist
+      - name: Smoke test the tarball
+        run: |
+          tmp=$(mktemp -d)
+          tar -xzf dist/seto-x86_64-linux.tar.gz -C "$tmp"
+          echo 'print("hello")' > "$tmp/hello.seto"
+          test "$("$tmp/seto/bin/seto" "$tmp/hello.seto")" = hello
+      - uses: actions/upload-artifact@v4
+        with:
+          name: seto-x86_64-linux
+          path: dist/*
+      - name: Publish the release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cp get.sh dist/get.sh
+          gh release create "$GITHUB_REF_NAME" dist/* --title "Seto $GITHUB_REF_NAME" \
+            --notes "Prebuilt Seto for x86-64 Linux. Install: curl -fsSL https://github.com/${{ github.repository }}/releases/latest/download/get.sh | sh"
