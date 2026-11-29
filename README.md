@@ -31,7 +31,7 @@ for a in [Animal("generic"), Dog("rex")]:
     print(a.name + " says " + a.speak())
 ```
 
-Run it with `setoc run hello.seto`. See [Getting started](docs/INSTALL.md) to install the tools.
+Run it with `seto hello.seto`. Install with `./install.sh`; see [Getting started](docs/INSTALL.md).
 
 ## Python syntax, not Python semantics
 

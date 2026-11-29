@@ -7,32 +7,32 @@ Seto is built from source. You need a Rust toolchain (to build the compiler) and
 
 ```sh
 git clone https://github.com/xi6th/seto-lang && cd seto-lang
-cargo build --release          # builds setoc (the compiler) and seto (the package manager)
+./install.sh
 ```
 
-The binaries are `target/release/setoc` and `target/release/seto`. Put them on your PATH, for example:
-
-```sh
-ln -s "$PWD"/target/release/setoc ~/.local/bin/setoc
-ln -s "$PWD"/target/release/seto  ~/.local/bin/seto
-```
+`install.sh` builds the compiler and puts one command, `seto`, in `~/.local/bin` (`PREFIX=/usr/local
+./install.sh` for another place). The compiler `setoc` is installed next to it and `seto` calls it, so
+`seto` is the only command you type. Nothing needs the repository afterwards.
 
 ## Run a program
 
 ```sh
-setoc run hello.seto                   # compile to a temporary binary and run it, like python3 hello.py
-setoc build hello.seto -o hello        # a standalone native executable
+seto hello.seto                 # compile to a temporary binary and run it, like python3 hello.py
+seto hello.seto arg1 arg2       # arguments go to your program
+seto build hello.seto -o hello  # a standalone native executable
 ./hello
+seto check hello.seto           # report errors without linking
+seto asm hello.seto             # write the generated assembly to hello.s
 ```
 
 | Option | Effect |
 |---|---|
 | `--release`, `-O` | wrap on integer overflow instead of stopping with an error |
-| `--emit-asm` | write the generated assembly instead of an executable |
 | `--no-opt`, `-O0` | skip the assembly optimizer |
 | `--package NAME=DIR` | declare a package for `import NAME` |
 
 `SETO_DEBUG_LEAKS=1 ./hello` makes a program report any heap object it failed to free.
+`setoc` (the compiler on its own) accepts the same options if you prefer to call it directly.
 
 ## Projects
 

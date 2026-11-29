@@ -15,11 +15,21 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const HELP: &str = "\
-seto: the Seto package manager
+seto: the Seto compiler and package manager
 
-usage: seto <command> [options]
+usage: seto <file.seto> [args]       compile a file and run it, like `python3 file.py`
+       seto run|build|check|asm <file.seto> [options]
+       seto <command> [options]      package commands, below
 
-commands:
+single files:
+  <file.seto> [args]     compile to a temporary program and run it
+  run <file.seto> [args] the same
+  build <file.seto> [-o out] [--release]   write a native executable
+  check <file.seto>      type-check a file without linking
+  asm <file.seto>        write the generated assembly (file.s)
+  version                print the version
+
+package commands:
   new <name> [--lib]     create a package in a new directory
   init [--lib]           create a package in the current directory
   build                  compile the package and its dependencies
@@ -81,6 +91,13 @@ pub fn dispatch(argv: &[String]) -> Result<i32, String> {
             println!("{h}");
             return Ok(0);
         }
+    }
+    // Single-file mode: `seto prog.seto`, `seto run prog.seto`, `seto build prog.seto -o out`, ...
+    if cmd.ends_with(".seto") {
+        return single_file("run", argv);
+    }
+    if matches!(cmd.as_str(), "run" | "build" | "check" | "asm") && rest.first().is_some_and(|a| a.ends_with(".seto")) {
+        return single_file(cmd, rest);
     }
     match cmd.as_str() {
         "help" | "-h" | "--help" => {
@@ -196,6 +213,31 @@ fn setoc() -> PathBuf {
         }
     }
     PathBuf::from("setoc")
+}
+
+/// Run the compiler on one source file. `args[0]` is the file; the rest go to setoc (or to the program for `run`).
+fn single_file(cmd: &str, args: &[String]) -> Result<i32, String> {
+    let mut c = Command::new(setoc());
+    let tmp;
+    match cmd {
+        "check" => {
+            tmp = std::env::temp_dir().join(format!("seto-check-{}.s", std::process::id()));
+            c.arg("build").args(args).arg("--emit-asm").arg("-o").arg(&tmp);
+        }
+        "asm" => {
+            c.arg("build").args(args).arg("--emit-asm");
+            tmp = PathBuf::new();
+        }
+        _ => {
+            c.arg(cmd).args(args);
+            tmp = PathBuf::new();
+        }
+    }
+    let st = c.status().map_err(|e| format!("could not run `{}`: {e} (is setoc installed next to seto, or in PATH?)", setoc().display()))?;
+    if cmd == "check" {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    Ok(st.code().unwrap_or(1))
 }
 
 fn mkdirs(p: &Path) -> Result<(), String> {

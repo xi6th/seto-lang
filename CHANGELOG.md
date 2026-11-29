@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- One command: `seto prog.seto` compiles and runs a file, `seto build|check|asm prog.seto` do the rest, and the
+  package commands are unchanged. `./install.sh` builds and installs `seto` with `setoc` next to it.
+- VS Code extension in `editors/vscode`; the README now describes the language and the build/layout notes
+  moved to `docs/INSTALL.md` and `CONTRIBUTING.md`.
 - libm fast paths: exp, log, log2, log10, pow, sin, cos, tan, atan, atan2, asin and acos first try a short
   table-driven computation in plain doubles and use it when Ziv's rounding test proves it is the correctly
   rounded result (otherwise the double-double code runs as before), so no output changes; 4 to 15 times
