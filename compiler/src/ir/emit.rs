@@ -40,6 +40,8 @@ struct E<'a> {
     defs: Vec<usize>,
     /// The block that ends in a test whose flags the branch uses directly: the condition for `yes`.
     fused: Option<&'static str>,
+    /// How many loops enclose each block.
+    depth: Vec<u32>,
 }
 
 pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
@@ -58,7 +60,7 @@ pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
             reads[u] += 1;
         }
     }
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None };
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None, depth: super::range::loop_depth(f) };
     e.function();
     Compiled { text: e.out, msgs: f.msgs.clone(), needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
@@ -1086,6 +1088,11 @@ impl E<'_> {
                 let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
                 if *yes == next {
                     self.line(&format!("j{inv} {ln}"));
+                } else if *no != next && self.depth[*no] > self.depth[*yes] {
+                    // neither follows: the conditional jump goes to the one in the deeper loop (the loop's own
+                    // header, normally), so that an iteration costs one taken branch
+                    self.line(&format!("j{inv} {ln}"));
+                    self.line(&format!("jmp {ly}"));
                 } else {
                     self.line(&format!("j{sfx} {ly}"));
                     if *no != next {

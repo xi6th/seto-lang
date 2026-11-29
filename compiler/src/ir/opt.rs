@@ -63,6 +63,10 @@ pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
     if rotate_loops(f) {
         simplify_cfg(f);
     }
+    if super::versioning::run(f) {
+        simplify_cfg(f);
+        fixpoint(f);
+    }
     if hoist_invariants(f) {
         simplify_cfg(f);
     }
