@@ -17,7 +17,8 @@ export const viewport: Viewport = { themeColor: '#ecebe8' };
 // Applies the saved reading preferences before first paint, so the page never flashes the wrong theme.
 const prefs = `try{var p=JSON.parse(localStorage.getItem('seto-reading')||'{}');var d=document.documentElement;
 if(p.theme)d.dataset.theme=p.theme;else if(matchMedia('(prefers-color-scheme: dark)').matches)d.dataset.theme='night';
-if(p.size)d.dataset.size=p.size}catch(e){}`;
+if(p.size)d.dataset.size=p.size}catch(e){}
+try{var s=localStorage.getItem('seto-sidebar');if(s)document.documentElement.dataset.sidebar=s}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   const nav = getNav();

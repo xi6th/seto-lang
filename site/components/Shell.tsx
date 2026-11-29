@@ -19,15 +19,45 @@ function Mark() {
 
 export default function Shell({ nav, children }: { nav: NavItem[]; children: React.ReactNode }) {
   const pathname = usePathname() || '/';
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(false); // the drawer on small screens
+  const [collapsed, setCollapsed] = useState(false); // the sidebar on large screens
   const current = pathname.replace(/\/$/, '').replace(/^\//, '');
 
   useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => setCollapsed(document.documentElement.dataset.sidebar === 'collapsed'), []);
+
+  const [isWide, setIsWide] = useState(true);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1024px)');
+    const update = () => setIsWide(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+  const expanded = isWide ? !collapsed : open;
+  const wide = () => window.matchMedia('(min-width: 1024px)').matches;
+  function toggleSidebar() {
+    if (!wide()) return setOpen((o) => !o);
+    const next = !collapsed;
+    setCollapsed(next);
+    document.documentElement.dataset.sidebar = next ? 'collapsed' : 'expanded';
+    try {
+      localStorage.setItem('seto-sidebar', next ? 'collapsed' : 'expanded');
+    } catch {
+      /* the choice still applies to this visit */
+    }
+  }
   useEffect(() => {
     document.body.style.overflow = open ? 'hidden' : '';
   }, [open]);
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
+        e.preventDefault();
+        document.getElementById('sidebar-toggle')?.click();
+      }
+    };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
@@ -36,7 +66,7 @@ export default function Shell({ nav, children }: { nav: NavItem[]; children: Rea
     <div className="shell">
       <a className="skip" href="#content">Skip to content</a>
       <header className="topbar">
-        <button className="icon-btn menu-btn" aria-label="Open the chapter list" aria-expanded={open} aria-controls="sidebar" onClick={() => setOpen(true)}>
+        <button id="sidebar-toggle" className="icon-btn menu-btn" aria-label={`${expanded ? 'Hide' : 'Show'} the chapter list`} title="Toggle the chapter list (Ctrl B)" aria-expanded={expanded} aria-controls="sidebar" onClick={toggleSidebar}>
           <svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
         </button>
         <Link href="/" className="brand"><Mark /> Seto</Link>
