@@ -255,6 +255,9 @@ pub struct IrFunc {
     pub checked: bool,
     /// The texts of the `Term::Trap` messages.
     pub msgs: Vec<String>,
+    /// Registers that always hold the address of a live object (never null): a load through one cannot fault,
+    /// so it may be moved out of a loop.
+    pub nonnull: std::collections::HashSet<V>,
 }
 
 /// What the program declares that the heap part of the IR needs to know (see `lower.rs`).
@@ -280,7 +283,8 @@ pub struct World {
 pub fn heap_ok(t: &Ty, w: &World) -> bool {
     match t {
         Ty::Named(n) => w.structs.contains_key(n) || w.enums.contains_key(n),
-        Ty::List(e) => to_t(e).is_some(),
+        // a list of words, or of objects (whose items can be borrowed but not replaced)
+        Ty::List(e) => to_t(e).is_some() || matches!(&**e, Ty::Named(n) if w.structs.contains_key(n) || w.enums.contains_key(n)),
         _ => false,
     }
 }

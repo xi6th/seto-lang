@@ -23,6 +23,7 @@ fn fixpoint(f: &mut IrFunc) {
         changed |= cse(f);
         changed |= simplify_cfg(f);
         changed |= coalesce(f);
+        changed |= coalesce_copies(f);
         changed |= dce(f);
         if !changed {
             break;
@@ -272,6 +273,119 @@ fn if_convert(f: &mut IrFunc) -> bool {
     changed
 }
 
+/// Copy coalescing: `d = s` where `d` and `s` are never live at the same time with different values is a
+/// no-op once the two are one register. This is what turns the copies that inlining and the join of
+/// several `return`s leave (`p = acc` for a parameter, `acc = result` after a `match`) into nothing.
+/// Interference is computed from per-instruction liveness: a register that is defined interferes with
+/// everything live right after the definition, except with the source of the move that defines it.
+fn coalesce_copies(f: &mut IrFunc) -> bool {
+    let nv = f.nvregs;
+    let live = liveness(f);
+    let mut adj: Vec<std::collections::HashSet<V>> = vec![Default::default(); nv];
+    let mut moves: Vec<(V, V)> = Vec::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        let mut alive = live.live_out[bi].clone();
+        for u in term_uses(&b.term) {
+            alive[u] = true;
+        }
+        for i in b.insts.iter().rev() {
+            if let Some(d) = def(i) {
+                let src = match i {
+                    Inst::Mov(_, Val::V(s)) => Some(*s),
+                    _ => None,
+                };
+                for v in 0..nv {
+                    if alive[v] && v != d && Some(v) != src {
+                        adj[d].insert(v);
+                        adj[v].insert(d);
+                    }
+                }
+                alive[d] = false;
+            }
+            for u in uses(i) {
+                alive[u] = true;
+            }
+            if let Inst::Mov(d, Val::V(s)) = i {
+                if d != s {
+                    moves.push((*d, *s));
+                }
+            }
+        }
+    }
+    // the parameters are all live (defined) together at the entry
+    for p in 0..f.nparams {
+        for q in 0..p {
+            adj[p].insert(q);
+            adj[q].insert(p);
+        }
+    }
+    let mut rename: Vec<V> = (0..nv).collect();
+    fn find(r: &mut [V], mut x: V) -> V {
+        while r[x] != x {
+            r[x] = r[r[x]];
+            x = r[x];
+        }
+        x
+    }
+    let mut changed = false;
+    for (d, s) in moves {
+        let (a, b) = (find(&mut rename, d), find(&mut rename, s));
+        if a == b || f.vt[a] != f.vt[b] || adj[a].contains(&b) {
+            continue;
+        }
+        // keep a parameter's number: the entry defines it
+        let (keep, gone) = if b < f.nparams && a >= f.nparams {
+            (b, a)
+        } else if a < f.nparams && b >= f.nparams {
+            (a, b)
+        } else if a < f.nparams && b < f.nparams {
+            continue;
+        } else {
+            (a.min(b), a.max(b))
+        };
+        rename[gone] = keep;
+        let moved: Vec<V> = adj[gone].drain().collect();
+        for c in moved {
+            adj[c].remove(&gone);
+            adj[c].insert(keep);
+            adj[keep].insert(c);
+        }
+        changed = true;
+    }
+    if !changed {
+        return false;
+    }
+    let map: Vec<V> = (0..nv).map(|v| find(&mut rename, v)).collect();
+    // a merged register holds a non-null pointer only when every register merged into it does
+    let mut total = vec![0usize; nv];
+    let mut nn = vec![0usize; nv];
+    for v in 0..nv {
+        total[map[v]] += 1;
+        nn[map[v]] += usize::from(f.nonnull.contains(&v));
+    }
+    f.nonnull = (0..nv).filter(|&r| map[r] == r && total[r] > 0 && nn[r] == total[r]).collect();
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            map_uses(i, &mut |u| *u = map[*u]);
+            map_def(i, &mut |d| *d = map[*d]);
+        }
+        let fix = |v: &mut Val| {
+            if let Val::V(x) = v {
+                *x = map[*x];
+            }
+        };
+        match &mut b.term {
+            Term::Ret(v) => fix(v),
+            Term::Br(_, a, c, ..) | Term::FBr(_, a, c, ..) => {
+                fix(a);
+                fix(c);
+            }
+            Term::Jmp(_) | Term::Trap(_) => {}
+        }
+    }
+    true
+}
+
 /// The expression an instruction computes, as a hashable key (its result register left out), or `None`
 /// for anything that is not a pure operation on registers and constants.
 fn expr_key(i: &Inst) -> Option<String> {
@@ -356,6 +470,15 @@ fn hoist_invariants(f: &mut IrFunc) -> bool {
                 }
             }
         }
+        // does anything in the loop write memory (a store, or a call that may)? Then a load cannot move
+        let clobbers = (0..n).any(|b| {
+            in_loop[b]
+                && f.blocks[b].insts.iter().any(|i| match i {
+                    Inst::Store(..) => true,
+                    Inst::Call(_, s, _) => !PURE_CALLS.contains(&s.as_str()),
+                    _ => false,
+                })
+        });
         let mut hoisted: Vec<Inst> = Vec::new();
         let mut moved = vec![false; f.nvregs];
         loop {
@@ -367,7 +490,8 @@ fn hoist_invariants(f: &mut IrFunc) -> bool {
                 let mut k = 0;
                 while k < f.blocks[b].insts.len() {
                     let inst = &f.blocks[b].insts[k];
-                    let pure = expr_key(inst).is_some() && !can_trap(inst, checked);
+                    let pure = (expr_key(inst).is_some() && !can_trap(inst, checked))
+                        || (!clobbers && matches!(inst, Inst::Load(_, Val::V(b), _, _) if f.nonnull.contains(b)));
                     let ok = pure
                         && def(inst).is_some_and(|d| ndefs[d] == 1 && d >= f.nparams)
                         && uses(inst).iter().all(|&u| !written_in_loop[u] || moved[u]);
@@ -442,18 +566,19 @@ fn rotate_loops(f: &mut IrFunc) -> bool {
 /// Order the blocks so that a block's likelier successor follows it (a trace through the CFG:
 /// loop bodies before their exits), which lets the emitter fall through instead of jumping. The
 /// entry stays first.
+/// A block that is rarely entered: it stops the program, or calls the slow path of a runtime routine.
+fn is_cold(b: &Block) -> bool {
+    matches!(b.term, Term::Trap(_)) || b.insts.iter().any(|i| matches!(i, Inst::Call(_, s, _) if COLD_CALLS.contains(&s.as_str())))
+}
+
+/// Runtime routines that read memory but never write what the program's loads read.
+const PURE_CALLS: [&str; 4] = ["rt_list_get_slow", "rt_f2i", "rt_pow", "rt_float_rem"];
+
+const COLD_CALLS: [&str; 3] = ["rt_list_get_slow", "rt_list_set", "rt_list_grow"];
+
 fn layout(f: &mut IrFunc) {
     let n = f.blocks.len();
-    let mut depth = vec![0u32; n];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        for s in succs(&blk.term) {
-            if s <= b {
-                for d in &mut depth[s..=b] {
-                    *d += 1;
-                }
-            }
-        }
-    }
+    let depth = super::range::loop_depth(f);
     let mut placed = vec![false; n];
     let mut order = Vec::with_capacity(n);
     let mut pending = vec![0usize];
@@ -466,7 +591,7 @@ fn layout(f: &mut IrFunc) {
                 Term::Jmp(t) => Some(*t),
                 t @ (Term::Br(..) | Term::FBr(..)) => {
                     let (y, nn) = br_targets(t).unwrap();
-                    let cold = |x: usize| matches!(f.blocks[x].term, Term::Trap(_));
+                    let cold = |x: usize| is_cold(&f.blocks[x]);
                     let pick = match (placed[y], placed[nn]) {
                         (true, true) => None,
                         (true, false) => Some(nn),
@@ -1011,7 +1136,7 @@ mod tests {
     use super::*;
 
     fn func(checked: bool, nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked, msgs: vec![] }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked, msgs: vec![], nonnull: Default::default() }
     }
 
     #[test]
@@ -1073,7 +1198,7 @@ mod tests {
         let f0 = Block { insts: vec![], term: Term::Br(Cc::Lt, Val::Imm(1), Val::Imm(2), 1, 2) };
         let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
         let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
-        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true, msgs: vec![] };
+        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true, msgs: vec![], nonnull: Default::default() };
         optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));
@@ -1136,7 +1261,7 @@ mod tests {
                 term: Term::Br(Cc::Lt, Val::V(3), Val::V(2), 1, 2),
             };
             let b2 = Block { insts: vec![], term: Term::Ret(Val::V(4)) };
-            IrFunc { sym: "f".into(), nparams: 3, blocks: vec![b0, b1, b2], nvregs: 5, vt: vec![T::I64; 5], wrap: None, checked: true, msgs: vec![] }
+            IrFunc { sym: "f".into(), nparams: 3, blocks: vec![b0, b1, b2], nvregs: 5, vt: vec![T::I64; 5], wrap: None, checked: true, msgs: vec![], nonnull: Default::default() }
         };
         let in_loop = |f: &IrFunc, op: BinOp| {
             // the blocks on the cycle: the ones that can reach themselves

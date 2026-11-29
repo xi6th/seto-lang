@@ -247,6 +247,10 @@ impl E<'_> {
                         self.line(&format!("{} {target}, -1", if *op == BinOp::AddW { "sbb" } else { "adc" }));
                         k += 1;
                     }
+                    // `t = [mem]; d = x op t` (t used once): the operation reads memory itself
+                    (_, Inst::Load(t, base, idx, off)) if k + 1 < n && self.reads[*t] == 1 && self.defs[*t] == 1 && !self.is_f(*t) && self.fuse_load(&blk.insts[k + 1], *t, *base, *idx, *off) => {
+                        k += 1;
+                    }
                     _ => self.inst(i),
                 }
                 k += 1;
@@ -720,6 +724,48 @@ impl E<'_> {
         }
         self.line(&format!("mov rcx, {}", limit as i64));
         self.line("cmp rcx, rax");
+    }
+
+    /// When `next` is an arithmetic instruction reading `t`, the value just loaded from memory, emit it with the
+    /// memory operand in place of `t` and return true.
+    fn fuse_load(&mut self, next: &Inst, t: V, base: Val, idx: Option<Val>, off: i64) -> bool {
+        let Inst::Bin(d, op, x, y) = next else { return false };
+        if !matches!(op, BinOp::Add | BinOp::AddW | BinOp::Sub | BinOp::SubW | BinOp::Mul | BinOp::MulW | BinOp::And | BinOp::Or | BinOp::Xor) || self.is_f(*d) {
+            return false;
+        }
+        let a = if *y == Val::V(t) && *x != Val::V(t) {
+            *x
+        } else if *x == Val::V(t) && *y != Val::V(t) && op.commutative() {
+            *y
+        } else {
+            return false;
+        };
+        let tr = self.target(*d);
+        if tr == "rax" {
+            return false;
+        }
+        // the address must not use the register the result is built in (the first operand is loaded there first)
+        let uses_tr = |v: Val| matches!(self.src(v), Src::Reg(r) if r == tr);
+        if uses_tr(base) || idx.is_some_and(uses_tr) {
+            return false;
+        }
+        let m = self.addr(base, idx, off);
+        let sa = self.src(a);
+        self.load(tr, sa);
+        let mnem = match op {
+            BinOp::Add | BinOp::AddW => "add",
+            BinOp::Sub | BinOp::SubW => "sub",
+            BinOp::Mul | BinOp::MulW => "imul",
+            BinOp::And => "and",
+            BinOp::Or => "or",
+            _ => "xor",
+        };
+        self.line(&format!("{mnem} {tr}, qword ptr {m}"));
+        if self.f.checked && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+            self.trap("o");
+        }
+        self.store(*d, tr);
+        true
     }
 
     /// Is `i` the instruction `v = v + t` or `v = v - t` (wrapping)?

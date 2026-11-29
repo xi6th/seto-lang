@@ -44,6 +44,7 @@ struct L<'a> {
     void: bool,
     /// An outlined loop's heap-typed top-level variables loaded so far: the register holding the pointer.
     hg: HashMap<String, V>,
+    nonnull: std::collections::HashSet<V>,
 }
 
 /// An inlined callee may add this many instructions (a self-call unrolled once may add more).
@@ -78,6 +79,7 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         l.vars.insert(name.clone(), (i, t));
         if let Some(p) = pty {
             l.ptys.insert(name.clone(), p);
+            l.nonnull.insert(i); // a borrowed parameter is never null: its caller checked it
         }
     }
     l.stmts(&f.body)?;
@@ -87,7 +89,7 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
         .map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }) // only unreachable blocks end without one
         .collect();
     l.vt.resize(l.nv, T::I64);
-    Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, vt: l.vt, wrap: None, checked: env.checked, msgs: l.msgs })
+    Some(IrFunc { sym: env.sym.to_string(), nparams: f.params.len(), blocks, nvregs: l.nv, vt: l.vt, wrap: None, checked: env.checked, msgs: l.msgs, nonnull: l.nonnull })
 }
 
 /// A top-level loop of `main` as a function with no parameters (see `compile_loop`).
@@ -108,7 +110,7 @@ pub fn lower_loop(s: &Stmt, env: &Env) -> Option<(IrFunc, Vec<String>)> {
     touched.sort();
     let blocks = l.blocks.into_iter().map(|b| Block { insts: b.insts, term: b.term.unwrap_or(Term::Ret(Val::Imm(0))) }).collect();
     l.vt.resize(l.nv, T::I64);
-    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, vt: l.vt, wrap: None, checked: env.checked, msgs: l.msgs }, touched))
+    Some((IrFunc { sym: env.sym.to_string(), nparams: 0, blocks, nvregs: l.nv, vt: l.vt, wrap: None, checked: env.checked, msgs: l.msgs, nonnull: l.nonnull }, touched))
 }
 
 fn new_l<'a>(env: &'a Env<'a>, nv: usize, ret: T, top: String, outlined: bool) -> L<'a> {
@@ -132,6 +134,7 @@ fn new_l<'a>(env: &'a Env<'a>, nv: usize, ret: T, top: String, outlined: bool) -
         msgs: Vec::new(),
         void: false,
         hg: HashMap::new(),
+        nonnull: Default::default(),
     }
 }
 
@@ -454,6 +457,9 @@ impl L<'_> {
             vars.insert(pname.clone(), (pv, t));
             if let Some(p) = pp {
                 ptys.insert(pname.clone(), p);
+                if matches!(v, Val::V(x) if self.nonnull.contains(x)) {
+                    self.nonnull.insert(pv);
+                }
             }
         }
         let old_vars = std::mem::replace(&mut self.vars, vars);
@@ -777,7 +783,9 @@ impl L<'_> {
                         v
                     }
                 };
-                if !self.env.world.assigned.contains(name) {
+                if self.env.world.assigned.contains(name) {
+                    self.nonnull.insert(v);
+                } else {
                     // not known to be assigned: null, and the program stops the way the stack machine does
                     let trap = self.trap_block(&format!("variable '{name}' used before assignment"));
                     let ok = self.new_block();
@@ -797,6 +805,7 @@ impl L<'_> {
                     return None;
                 }
                 let d = self.list_get(p, iv, *line, T::I64);
+                self.nonnull.insert(d); // the items of a list of objects are never null
                 Some((Val::V(d), (**elem).clone()))
             }
             _ => None,
@@ -888,6 +897,8 @@ impl L<'_> {
         let tag = self.fresh();
         self.emit(Inst::Load(tag, p, None, 24));
         let end = self.new_block();
+        // the variants matched by the arms so far: the arm that completes the set needs no test
+        let mut seen: std::collections::HashSet<usize> = Default::default();
         for arm in arms {
             let (body, next) = (self.new_block(), self.new_block());
             let mut binds: Vec<(String, T, i64)> = Vec::new();
@@ -909,7 +920,14 @@ impl L<'_> {
                             _ => return None,
                         }
                     }
-                    self.terminate(Term::Br(Cc::Eq, Val::V(tag), Val::Imm(vi as i64), body, next));
+                    if arm.guard.is_none() {
+                        seen.insert(vi);
+                    }
+                    if arm.guard.is_none() && seen.len() == variants.len() {
+                        self.terminate(Term::Jmp(body)); // every other variant went to an earlier arm
+                    } else {
+                        self.terminate(Term::Br(Cc::Eq, Val::V(tag), Val::Imm(vi as i64), body, next));
+                    }
                 }
                 _ => return None,
             }

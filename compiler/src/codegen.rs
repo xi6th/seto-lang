@@ -118,6 +118,8 @@ struct Outline {
     call: String,
     func: String,
     globals: Vec<String>,
+    /// Heap-typed variables the loop only reads (the pointer): another loop may read them too.
+    read_only: Vec<String>,
 }
 
 /// Does `text` mention the symbol `sym` (and not a longer name that starts with it)?
@@ -568,7 +570,8 @@ impl Gen {
         let others = text[main_len..].to_string(); // everything but main
         for (k, o) in outlines.into_iter().enumerate() {
             let marker = format!("    #OUTLINE{k}#\n");
-            let shared = o.globals.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)) || mentions_symbol(&extra, &Self::global_sym(g)));
+            let shared = o.globals.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)) || mentions_symbol(&extra, &Self::global_sym(g)))
+                || o.read_only.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)));
             if shared {
                 text = text.replace(&marker, &o.orig);
             } else {
@@ -1343,7 +1346,8 @@ impl Gen {
         let orig = self.body.split_off(start);
         let k = self.outlines.len();
         self.body.push_str(&format!("    #OUTLINE{k}#\n"));
-        self.outlines.push(Outline { orig, call: format!("    call {sym}\n"), func, globals });
+        let (read_only, globals): (Vec<String>, Vec<String>) = globals.into_iter().partition(|g| world.hglobals.contains_key(g));
+        self.outlines.push(Outline { orig, call: format!("    call {sym}\n"), func, globals, read_only });
     }
 
     fn stmt_inner(&mut self, s: &Stmt) -> R<()> {

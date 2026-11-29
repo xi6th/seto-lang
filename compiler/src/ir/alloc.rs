@@ -199,16 +199,7 @@ pub fn allocate(f: &IrFunc) -> Alloc {
     let live = liveness(f);
     debug_assert_eq!(f.vt.len(), nv);
     // loop depth of each block: a backward edge (to a block at or before this one) encloses the range
-    let mut depth = vec![0u32; f.blocks.len()];
-    for (b, blk) in f.blocks.iter().enumerate() {
-        for s in succs(&blk.term) {
-            if s <= b {
-                for d in &mut depth[s..=b] {
-                    *d += 1;
-                }
-            }
-        }
-    }
+    let depth = super::range::loop_depth(f);
     // Positions: instruction number `p` reads its operands at 2p and writes its result at 2p+1, so a value
     // read by an instruction may share a register with the value that instruction defines. The
     // parameters are all defined at 1 (the entry); the first instruction is number 1.
@@ -260,6 +251,30 @@ pub fn allocate(f: &IrFunc) -> Alloc {
         *w += 1;
     }
 
+    // The registers whose value is still needed after some call: only those must survive it. (The interval
+    // of a register may span a call it is not live across, e.g. a value defined after the call on the slow path.)
+    let mut crossing = vec![false; nv];
+    for (bi, blk) in f.blocks.iter().enumerate() {
+        let mut alive = live.live_out[bi].clone();
+        for u in term_uses(&blk.term) {
+            alive[u] = true;
+        }
+        for i in blk.insts.iter().rev() {
+            if matches!(i, Inst::Call(..)) {
+                for (v, &a) in alive.iter().enumerate() {
+                    if a && def(i) != Some(v) {
+                        crossing[v] = true;
+                    }
+                }
+            }
+            if let Some(d) = def(i) {
+                alive[d] = false;
+            }
+            for u in uses(i) {
+                alive[u] = true;
+            }
+        }
+    }
     let mut loc = vec![Loc::Unused; nv];
     // a parameter nothing reads needs no register (its only touch is the entry definition)
     let mut order: Vec<V> = (0..nv).filter(|&v| start[v] != usize::MAX && !(v < f.nparams && end[v] == 1)).collect();
@@ -278,7 +293,7 @@ pub fn allocate(f: &IrFunc) -> Alloc {
             }
         });
         // live across a call: defined at or before its read point and still live after it
-        let crosses = calls.iter().any(|&p| start[v] <= p && end[v] > p);
+        let crosses = crossing[v];
         let fl = f.vt[v] == T::F64;
         if fl && crosses {
             loc[v] = Loc::Spill(0); // every SSE register is clobbered by a call
@@ -324,7 +339,7 @@ mod tests {
     use super::*;
 
     fn func(nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true, msgs: vec![] }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true, msgs: vec![], nonnull: Default::default() }
     }
 
     #[test]

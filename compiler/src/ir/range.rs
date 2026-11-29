@@ -490,7 +490,7 @@ pub fn analyze(f: &IrFunc, init: &HashMap<String, i64>, bounds: &HashMap<V, Iv>)
 
 // ---- loops, trip counts, accumulators ----------------------------------------------------------------
 
-fn dominators(f: &IrFunc) -> Vec<Vec<bool>> {
+pub(super) fn dominators(f: &IrFunc) -> Vec<Vec<bool>> {
     let n = f.blocks.len();
     let mut preds: Vec<Vec<usize>> = vec![vec![]; n];
     for (b, blk) in f.blocks.iter().enumerate() {
@@ -526,13 +526,27 @@ fn dominators(f: &IrFunc) -> Vec<Vec<bool>> {
     dom
 }
 
-struct Loop {
-    header: usize,
-    body: Vec<bool>,
-    latches: Vec<usize>,
+pub(super) struct Loop {
+    pub header: usize,
+    pub body: Vec<bool>,
+    pub latches: Vec<usize>,
 }
 
-fn find_loops(f: &IrFunc, dom: &[Vec<bool>]) -> Vec<Loop> {
+/// How many loops enclose each block (natural loops, found with the dominators).
+pub fn loop_depth(f: &IrFunc) -> Vec<u32> {
+    let dom = dominators(f);
+    let mut depth = vec![0u32; f.blocks.len()];
+    for l in find_loops(f, &dom) {
+        for (b, d) in depth.iter_mut().enumerate() {
+            if l.body[b] {
+                *d += 1;
+            }
+        }
+    }
+    depth
+}
+
+pub(super) fn find_loops(f: &IrFunc, dom: &[Vec<bool>]) -> Vec<Loop> {
     let n = f.blocks.len();
     let mut preds: Vec<Vec<usize>> = vec![vec![]; n];
     for (b, blk) in f.blocks.iter().enumerate() {
@@ -777,7 +791,7 @@ mod tests {
     use super::*;
 
     fn func(blocks: Vec<Block>, nparams: usize, nvregs: usize) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks, nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true, msgs: vec![] }
+        IrFunc { sym: "f".into(), nparams, blocks, nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true, msgs: vec![], nonnull: Default::default() }
     }
 
     /// `i = 0; while i < 100: s = s + i ...` with the counter bounded by the loop test.
