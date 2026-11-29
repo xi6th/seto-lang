@@ -1,0 +1,10 @@
+word = "the quick brown fox jumps over the lazy dog "
+text = word
+for i in range(7):
+    text = text + text
+text = text + "needle in the haystack"
+hits = 0
+for i in range(30000):
+    hits += text.find("haystack")
+    hits += text.find("zebra stripes")
+print(hits)

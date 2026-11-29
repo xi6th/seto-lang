@@ -1,0 +1,3 @@
+ok    rt_mem_find: edge cases
+ok    rt_mem_find: random haystacks and needles against the Seto version
+ok    rt_mem_find: never reads past the end of the haystack

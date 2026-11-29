@@ -316,8 +316,15 @@ def rt_str_index(s: ptr, i: i64, line: i64) -> ptr:
     store8(r + 24, load8(s + 24 + i))
     return r
 
-# The index of the first occurrence of the n bytes at nd in the hn bytes at h, or -1.
+# The index of the first occurrence of the n bytes at nd in the hn bytes at h, or -1. Assembly (runtime/text.s:
+# rt_mem_find, SSE2, sixteen start positions at a time); the Seto version is the reference that
+# tests/runtime/asm_find.seto compares it with.
+@extern("rt_mem_find")
 def mem_find(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
+    pass
+
+@export("rt_mem_find_ref")
+def mem_find_ref(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
     if nn == 0:
         return 0
     if nn > hn:
