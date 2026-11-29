@@ -137,7 +137,7 @@ fn shrink_wrap(f: &mut IrFunc) {
                     rename(p);
                     rename(q);
                 }
-                Term::Jmp(_) => {}
+                Term::Jmp(_) | Term::Trap(_) => {}
             }
         }
         let movs: Vec<Inst> = copies.iter().map(|&(v, nv)| Inst::Mov(nv, Val::V(v))).collect();
@@ -466,10 +466,12 @@ fn layout(f: &mut IrFunc) {
                 Term::Jmp(t) => Some(*t),
                 t @ (Term::Br(..) | Term::FBr(..)) => {
                     let (y, nn) = br_targets(t).unwrap();
+                    let cold = |x: usize| matches!(f.blocks[x].term, Term::Trap(_));
                     let pick = match (placed[y], placed[nn]) {
                         (true, true) => None,
                         (true, false) => Some(nn),
                         (false, true) => Some(y),
+                        (false, false) if cold(y) != cold(nn) => Some(if cold(y) { nn } else { y }),
                         (false, false) => Some(if depth[y] > depth[nn] { y } else { nn }),
                     };
                     if let Some(p) = pick {
@@ -480,7 +482,7 @@ fn layout(f: &mut IrFunc) {
                     }
                     pick
                 }
-                Term::Ret(_) => None,
+                Term::Ret(_) | Term::Trap(_) => None,
             };
             match next {
                 Some(t) => b = t,
@@ -596,6 +598,19 @@ fn gprop(f: &mut IrFunc) -> bool {
                 Inst::Call(_, _, args) => args.iter_mut().for_each(&mut fix),
                 Inst::GStore(_, a) => fix(a),
                 Inst::GLoad(..) => {}
+                Inst::Load(_, bs, ix, _) => {
+                    fix(bs);
+                    if let Some(ix) = ix {
+                        fix(ix);
+                    }
+                }
+                Inst::Store(bs, ix, _, v) => {
+                    fix(bs);
+                    if let Some(ix) = ix {
+                        fix(ix);
+                    }
+                    fix(v);
+                }
             }
         }
         match &mut b.term {
@@ -604,7 +619,7 @@ fn gprop(f: &mut IrFunc) -> bool {
                 fix(a);
                 fix(c);
             }
-            Term::Jmp(_) => {}
+            Term::Jmp(_) | Term::Trap(_) => {}
         }
     }
     changed
@@ -713,6 +728,19 @@ fn propagate(f: &mut IrFunc) -> bool {
                 Inst::Call(_, _, args) => args.iter_mut().for_each(|a| *a = sub(&map, *a)),
                 Inst::GStore(_, a) => *a = sub(&map, *a),
                 Inst::GLoad(..) => {}
+                Inst::Load(_, bs, ix, _) => {
+                    *bs = sub(&map, *bs);
+                    if let Some(ix) = ix {
+                        *ix = sub(&map, *ix);
+                    }
+                }
+                Inst::Store(bs, ix, _, v) => {
+                    *bs = sub(&map, *bs);
+                    if let Some(ix) = ix {
+                        *ix = sub(&map, *ix);
+                    }
+                    *v = sub(&map, *v);
+                }
             }
             fold(inst, checked);
             if *inst != before {
@@ -753,7 +781,7 @@ fn propagate(f: &mut IrFunc) -> bool {
                     b.term = Term::Jmp(*t);
                 }
             }
-            Term::Jmp(_) => {}
+            Term::Jmp(_) | Term::Trap(_) => {}
         }
         if b.term != before {
             changed = true;
@@ -769,7 +797,7 @@ fn retarget(t: &mut Term, map: &impl Fn(usize) -> usize) {
             *a = map(*a);
             *c = map(*c);
         }
-        Term::Ret(_) => {}
+        Term::Ret(_) | Term::Trap(_) => {}
     }
 }
 
@@ -903,8 +931,8 @@ fn coalesce(f: &mut IrFunc) -> bool {
                         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => *d = v,
                         Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::DivTest(d, ..) => *d = v,
                         Inst::Call(d, ..) => *d = Some(v),
-                        Inst::GLoad(d, _) => *d = v,
-                        Inst::GStore(..) => unreachable!(),
+                        Inst::GLoad(d, _) | Inst::Load(d, ..) => *d = v,
+                        Inst::GStore(..) | Inst::Store(..) => unreachable!(),
                     }
                     b.insts.remove(i + 1);
                     changed = true;
@@ -927,9 +955,9 @@ fn can_trap(i: &Inst, checked: bool) -> bool {
         },
         Inst::Neg(..) => checked,
         Inst::Call(..) => true,
-        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::GLoad(..) => false,
+        Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::GLoad(..) | Inst::Load(..) => false,
         Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..) | Inst::DivTest(..) => false,
-        Inst::GStore(..) => true,
+        Inst::GStore(..) | Inst::Store(..) => true,
     }
 }
 
@@ -983,7 +1011,7 @@ mod tests {
     use super::*;
 
     fn func(checked: bool, nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked, msgs: vec![] }
     }
 
     #[test]
@@ -1045,7 +1073,7 @@ mod tests {
         let f0 = Block { insts: vec![], term: Term::Br(Cc::Lt, Val::Imm(1), Val::Imm(2), 1, 2) };
         let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
         let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
-        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true };
+        let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true, msgs: vec![] };
         optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));
@@ -1108,7 +1136,7 @@ mod tests {
                 term: Term::Br(Cc::Lt, Val::V(3), Val::V(2), 1, 2),
             };
             let b2 = Block { insts: vec![], term: Term::Ret(Val::V(4)) };
-            IrFunc { sym: "f".into(), nparams: 3, blocks: vec![b0, b1, b2], nvregs: 5, vt: vec![T::I64; 5], wrap: None, checked: true }
+            IrFunc { sym: "f".into(), nparams: 3, blocks: vec![b0, b1, b2], nvregs: 5, vt: vec![T::I64; 5], wrap: None, checked: true, msgs: vec![] }
         };
         let in_loop = |f: &IrFunc, op: BinOp| {
             // the blocks on the cycle: the ones that can reach themselves

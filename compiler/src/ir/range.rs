@@ -185,6 +185,8 @@ fn transfer(st: &mut St, inst: &Inst, checked: bool, init: &HashMap<String, i64>
             }))
         }
         Inst::GLoad(d, name) => Some((*d, init.get(name).map_or(TOP, |&c| Iv::one(c)))),
+        // offsets 16 and 24 of a string, list, dict or enum are a length, a capacity or a variant number: never negative
+        Inst::Load(d, _, None, 16 | 24) => Some((*d, Iv { lo: 0, hi: 1 << 56 })),
         other => def(other).map(|d| (d, TOP)),
     };
     if let Some((d, iv)) = r {
@@ -194,6 +196,10 @@ fn transfer(st: &mut St, inst: &Inst, checked: bool, init: &HashMap<String, i64>
 
 /// Is `a cc b` the same for every pair of values in the two intervals?
 pub fn decide(cc: Cc, a: Iv, b: Iv) -> Option<bool> {
+    let cc = match signed_equiv(cc, a, b) {
+        Some(c) => c,
+        None => return None,
+    };
     let always = match cc {
         Cc::Lt => a.hi < b.lo,
         Cc::Le => a.hi <= b.lo,
@@ -201,6 +207,7 @@ pub fn decide(cc: Cc, a: Iv, b: Iv) -> Option<bool> {
         Cc::Ge => a.lo >= b.hi,
         Cc::Eq => a.lo == a.hi && b.lo == b.hi && a.lo == b.lo,
         Cc::Ne => a.hi < b.lo || a.lo > b.hi,
+        _ => return None,
     };
     if always {
         return Some(true);
@@ -212,13 +219,40 @@ pub fn decide(cc: Cc, a: Iv, b: Iv) -> Option<bool> {
         Cc::Ge => a.hi < b.lo,
         Cc::Eq => a.hi < b.lo || a.lo > b.hi,
         Cc::Ne => a.lo == a.hi && b.lo == b.hi && a.lo == b.lo,
+        _ => return None,
     };
     never.then_some(false)
+}
+
+/// An unsigned comparison of two non-negative values is the signed one; a signed one stays as it is.
+fn signed_equiv(cc: Cc, a: Iv, b: Iv) -> Option<Cc> {
+    let s = match cc {
+        Cc::Ult => Cc::Lt,
+        Cc::Ule => Cc::Le,
+        Cc::Ugt => Cc::Gt,
+        Cc::Uge => Cc::Ge,
+        c => return Some(c),
+    };
+    (a.lo >= 0 && b.lo >= 0).then_some(s)
 }
 
 /// The state on the edge where `a cc b` holds, or `None` when no value can take that edge.
 fn refine(st: &St, cc: Cc, a: Val, b: Val) -> Option<St> {
     let (ia, ib) = (val(st, a), val(st, b));
+    let Some(cc) = signed_equiv(cc, ia, ib) else {
+        // `a <u b` with `b` non-negative leaves `a` in 0..b: that is what a passed bounds check says
+        if cc == Cc::Ult && ib.lo >= 0 {
+            if let Val::V(x) = a {
+                let mut out = st.clone();
+                out[x] = Iv { lo: 0, hi: ib.hi.saturating_sub(1).max(0) };
+                if let Some(m) = st[x].meet(out[x]) {
+                    out[x] = m;
+                    return Some(out);
+                }
+            }
+        }
+        return Some(st.clone());
+    };
     let (mut na, mut nb) = (ia, ib);
     let tighten = |x: &mut Iv, lo: i128, hi: i128| -> bool {
         let lo = lo.clamp(i64::MIN as i128, i64::MAX as i128) as i64;
@@ -257,6 +291,7 @@ fn refine(st: &St, cc: Cc, a: Val, b: Val) -> Option<St> {
             }
             na.lo <= na.hi && nb.lo <= nb.hi
         }
+        _ => unreachable!("signed_equiv returns a signed comparison"),
     };
     if !ok {
         return None;
@@ -287,7 +322,7 @@ fn edges(t: &Term, st: &St) -> Vec<(usize, St)> {
             v
         }
         Term::FBr(_, _, _, yes, no) => vec![(*yes, st.clone()), (*no, st.clone())],
-        Term::Ret(_) => vec![],
+        Term::Ret(_) | Term::Trap(_) => vec![],
     }
 }
 
@@ -742,7 +777,7 @@ mod tests {
     use super::*;
 
     fn func(blocks: Vec<Block>, nparams: usize, nvregs: usize) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks, nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true }
+        IrFunc { sym: "f".into(), nparams, blocks, nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true, msgs: vec![] }
     }
 
     /// `i = 0; while i < 100: s = s + i ...` with the counter bounded by the loop test.

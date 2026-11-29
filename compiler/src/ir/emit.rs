@@ -53,7 +53,7 @@ pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
     }
     let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, reads, defs, fused: None };
     e.function();
-    Compiled { text: e.out, needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
+    Compiled { text: e.out, msgs: f.msgs.clone(), needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
 
 fn fits32(n: i64) -> bool {
@@ -396,8 +396,7 @@ impl E<'_> {
                 self.fload("xmm1", sb);
                 match cc {
                     // operands ordered so that NaN (unordered: CF=1) makes the comparison false
-                    Cc::Lt => self.line("ucomisd xmm1, xmm0"),
-                    Cc::Le => self.line("ucomisd xmm1, xmm0"),
+                    Cc::Lt | Cc::Le => self.line("ucomisd xmm1, xmm0"),
                     _ => self.line("ucomisd xmm0, xmm1"),
                 }
                 match cc {
@@ -411,6 +410,7 @@ impl E<'_> {
                             self.line("xor al, 1");
                         }
                     }
+                    Cc::Ult | Cc::Ule | Cc::Ugt | Cc::Uge => unreachable!("no unsigned float comparison"),
                 }
                 self.line("movzx eax, al");
                 self.store(*d, "rax");
@@ -484,6 +484,32 @@ impl E<'_> {
                 self.line(&format!("set{} al", cc.suffix()));
                 self.line("movzx eax, al");
                 self.store(*d, "rax");
+            }
+            Inst::Load(d, base, idx, off) => {
+                let a = self.addr(*base, *idx, *off);
+                if self.is_f(*d) {
+                    let tr = self.ftarget(*d);
+                    self.line(&format!("movsd {tr}, qword ptr {a}"));
+                    self.fstore(*d, tr);
+                } else {
+                    let tr = self.target(*d);
+                    self.line(&format!("mov {tr}, qword ptr {a}"));
+                    self.store(*d, tr);
+                }
+            }
+            Inst::Store(base, idx, off, v) => {
+                let a = self.addr(*base, *idx, *off);
+                let sv = self.src(*v);
+                let is_f = matches!(v, Val::V(x) if self.is_f(*x));
+                match sv {
+                    Src::Reg(r) if is_f => self.line(&format!("movsd qword ptr {a}, {r}")),
+                    Src::Reg(r) => self.line(&format!("mov qword ptr {a}, {r}")),
+                    Src::Imm(n) if fits32(n) => self.line(&format!("mov qword ptr {a}, {n}")),
+                    s => {
+                        self.load("rdx", s);
+                        self.line(&format!("mov qword ptr {a}, rdx"));
+                    }
+                }
             }
             Inst::GLoad(d, name) if self.is_f(*d) => {
                 let tr = self.ftarget(*d);
@@ -701,6 +727,29 @@ impl E<'_> {
         matches!(i, Inst::Bin(v, BinOp::AddW | BinOp::SubW, Val::V(x), Val::V(c)) if v == x && *c == t && *v != t && !self.is_f(*v))
     }
 
+    /// The memory operand `[base + idx*8 + off]`; a spilled base goes through rax and a spilled index through rcx.
+    fn addr(&mut self, base: Val, idx: Option<Val>, off: i64) -> String {
+        let b = match self.src(base) {
+            Src::Reg(r) => r.to_string(),
+            s => {
+                self.load("rax", s);
+                "rax".to_string()
+            }
+        };
+        let sign = |n: i64| if n < 0 { format!("- {}", -n) } else { format!("+ {n}") };
+        match idx {
+            None => format!("[{b} {}]", sign(off)),
+            Some(i) => match self.src(i) {
+                Src::Imm(k) => format!("[{b} {}]", sign(off + 8 * k)),
+                Src::Reg(r) => format!("[{b} + {r}*8 {}]", sign(off)),
+                s => {
+                    self.load("rcx", s);
+                    format!("[{b} + rcx*8 {}]", sign(off))
+                }
+            },
+        }
+    }
+
     fn shift(&mut self, d: V, left: bool, a: Val, b: Val) {
         let mnem = if left { "shl" } else { "sar" };
         match self.src(b) {
@@ -823,7 +872,13 @@ impl E<'_> {
                             self.line(&format!("jmp {ln}"));
                         }
                     }
+                    Cc::Ult | Cc::Ule | Cc::Ugt | Cc::Uge => unreachable!("no unsigned float comparison"),
                 }
+            }
+            Term::Trap(k) => {
+                self.line("and rsp, -16");
+                self.line(&format!("lea rdi, [rip + .LCMSG_{k}_]"));
+                self.line("call rt_die");
             }
             Term::Ret(v) => {
                 let s = self.src(*v);

@@ -34,8 +34,8 @@ pub fn def(i: &Inst) -> Option<V> {
         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => Some(*d),
         Inst::Call(d, ..) => *d,
         Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::DivTest(d, ..) => Some(*d),
-        Inst::GLoad(d, _) => Some(*d),
-        Inst::GStore(..) => None,
+        Inst::GLoad(d, _) | Inst::Load(d, ..) => Some(*d),
+        Inst::GStore(..) | Inst::Store(..) => None,
     }
 }
 
@@ -56,6 +56,19 @@ pub fn uses(i: &Inst) -> Vec<V> {
         Inst::Call(_, _, args) => args.iter().for_each(|a| push_val(a, &mut out)),
         Inst::GLoad(..) => {}
         Inst::GStore(_, a) => push_val(a, &mut out),
+        Inst::Load(_, b, i, _) => {
+            push_val(b, &mut out);
+            if let Some(i) = i {
+                push_val(i, &mut out);
+            }
+        }
+        Inst::Store(b, i, _, v) => {
+            push_val(b, &mut out);
+            if let Some(i) = i {
+                push_val(i, &mut out);
+            }
+            push_val(v, &mut out);
+        }
     }
     out
 }
@@ -76,6 +89,19 @@ pub fn map_uses(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
         Inst::Call(_, _, args) => args.iter_mut().for_each(val),
         Inst::GLoad(..) => {}
         Inst::GStore(_, a) => val(a),
+        Inst::Load(_, b, i, _) => {
+            val(b);
+            if let Some(i) = i {
+                val(i);
+            }
+        }
+        Inst::Store(b, i, _, v) => {
+            val(b);
+            if let Some(i) = i {
+                val(i);
+            }
+            val(v);
+        }
     }
 }
 
@@ -83,13 +109,13 @@ pub fn map_uses(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
 pub fn map_def(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
     match i {
         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => f(d),
-        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::GLoad(d, _) | Inst::DivTest(d, ..) => f(d),
+        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::GLoad(d, _) | Inst::DivTest(d, ..) | Inst::Load(d, ..) => f(d),
         Inst::Call(d, ..) => {
             if let Some(d) = d {
                 f(d)
             }
         }
-        Inst::GStore(..) => {}
+        Inst::GStore(..) | Inst::Store(..) => {}
     }
 }
 
@@ -102,6 +128,7 @@ pub fn term_uses(t: &Term) -> Vec<V> {
             push_val(b, &mut out);
         }
         Term::Ret(v) => push_val(v, &mut out),
+        Term::Trap(_) => {}
     }
     out
 }
@@ -110,7 +137,7 @@ pub fn succs(t: &Term) -> Vec<usize> {
     match t {
         Term::Jmp(b) => vec![*b],
         Term::Br(_, _, _, a, b) | Term::FBr(_, _, _, a, b) => vec![*a, *b],
-        Term::Ret(_) => vec![],
+        Term::Ret(_) | Term::Trap(_) => vec![],
     }
 }
 
@@ -297,7 +324,7 @@ mod tests {
     use super::*;
 
     fn func(nparams: usize, nvregs: usize, insts: Vec<Inst>, term: Term) -> IrFunc {
-        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true }
+        IrFunc { sym: "f".into(), nparams, blocks: vec![Block { insts, term }], nvregs, vt: vec![T::I64; nvregs], wrap: None, checked: true, msgs: vec![] }
     }
 
     #[test]

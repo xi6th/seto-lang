@@ -26,7 +26,7 @@ mod stdlib;
 mod tuples;
 mod types;
 
-use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty, TypeDef};
+use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty, TypeDef, TypeKind};
 use numeric::{is_literal_expr, op_symbol};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
@@ -146,6 +146,7 @@ pub struct Gen {
     sigs: HashMap<String, Sig>,
     ir_bodies: HashMap<String, std::rc::Rc<Func>>, // plain functions the IR back end may inline
     main_consts: HashMap<String, i64>, // top-level variables of main that hold a known integer right now (see `stmt`)
+    main_assigned: HashSet<String>,    // top-level variables of main that have certainly been assigned by now (see `stmt`)
     outlines: Vec<Outline>,            // top-level loops of main that the IR back end compiled as functions of their own
     types: HashMap<String, TypeDef>,   // classes and enums
     prop_getters: HashSet<String>,     // "Type.name" of every @property
@@ -280,6 +281,7 @@ impl Gen {
             sigs: HashMap::new(),
             ir_bodies: HashMap::new(),
             main_consts: HashMap::new(),
+            main_assigned: HashSet::new(),
             outlines: Vec::new(),
             types: HashMap::new(),
             prop_getters: HashSet::new(),
@@ -702,10 +704,11 @@ impl Gen {
         if self.closure_info.contains_key(&f.name) || self.sigs.get(&f.name).map(|s| s.sym.as_str()) != Some(sym) {
             return None;
         }
-        let calls = self.ir_calls();
+        let world = self.ir_world(false);
+        let calls = self.ir_calls(&world);
         let outer = HashMap::new();
         let init = HashMap::new();
-        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls, outer: &outer, init: &init };
+        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls, outer: &outer, init: &init, world: &world };
         let c = crate::ir::compile(f, &env)?;
         Some(self.finish_ir(c))
     }
@@ -713,6 +716,10 @@ impl Gen {
     /// Fill in the trap-message literals of IR text.
     fn finish_ir(&mut self, c: crate::ir::Compiled) -> String {
         let mut text = c.text;
+        for (k, m) in c.msgs.iter().enumerate() {
+            let lit = self.str_lit(m);
+            text = text.replace(&format!(".LCMSG_{k}_"), &format!(".LC{lit}"));
+        }
         if c.needs_ovf {
             let m = match self.ovf_msg {
                 Some(m) => m,
@@ -734,9 +741,11 @@ impl Gen {
     /// The functions the IR back end may call directly: plain functions whose parameters and result
     /// are `i64` or `bool`, under a name that no special form of the language claims first (see
     /// `call_named`).
-    fn ir_calls(&self) -> HashMap<String, crate::ir::CallSig> {
+    fn ir_calls(&self, world: &crate::ir::World) -> HashMap<String, crate::ir::CallSig> {
         let mut calls = HashMap::new();
+        let method_keys: HashSet<&String> = world.methods.values().collect();
         for (name, sig) in &self.sigs {
+            let is_method = method_keys.contains(name);
             let special = matches!(
                 name.as_str(),
                 "isinstance" | "spawn" | "move" | "Some" | "Ok" | "Err" | "cls" | "abs" | "max" | "min" | "sum" | "sorted" | "reversed" | "print" | "range" | "defer" | "panic" | "exit"
@@ -746,7 +755,7 @@ impl Gen {
                 || sig.islot.is_some()
                 || sig.init_call
                 || sig.defaults.iter().any(|d| d.is_some())
-                || name.contains('.')
+                || (name.contains('.') && !is_method)
                 || name.contains('[')
                 || name.starts_with("__")
                 || is_conversion(name)
@@ -757,17 +766,77 @@ impl Gen {
             {
                 continue;
             }
-            let params: Option<Vec<crate::ir::T>> = sig.params.iter().map(crate::ir::to_t).collect();
+            let ps: Option<Vec<(crate::ir::T, Option<Ty>)>> = sig.params.iter().map(|t| crate::ir::param_t(t, world)).collect();
             let ret = match &sig.ret {
                 Some(t) => crate::ir::to_t(t).map(Some),
                 None => Some(None),
             };
-            if let (Some(params), Some(ret)) = (params, ret) {
+            if let (Some(ps), Some(ret)) = (ps, ret) {
                 let body = self.ir_bodies.get(name).cloned();
-                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ret, body });
+                let (params, ptys) = ps.into_iter().unzip();
+                calls.insert(name.clone(), crate::ir::CallSig { sym: sig.sym.clone(), params, ptys, ret, body, method: is_method });
             }
         }
         calls
+    }
+
+    /// What the heap part of the IR needs to know about the program's types and, for an outlined loop,
+    /// about the heap-typed top-level variables of `main`.
+    fn ir_world(&self, for_loop: bool) -> crate::ir::World {
+        let mut w = crate::ir::World::default();
+        for (name, td) in &self.types {
+            match &td.kind {
+                TypeKind::Struct(fields) if td.generics.is_empty() => {
+                    w.structs.insert(name.clone(), fields.clone());
+                }
+                TypeKind::Enum(vs) if td.generics.is_empty() => {
+                    w.enums.insert(name.clone(), vs.clone());
+                }
+                _ => {}
+            }
+        }
+        let tnames: Vec<String> = w.structs.keys().chain(w.enums.keys()).cloned().collect();
+        // the plain methods: `Owner.name` with no `[` (a generic class) and no more dots
+        let mnames: HashSet<&str> = self.sigs.keys().filter(|k| !k.contains('[')).filter_map(|k| k.split_once('.')).map(|(_, m)| m).filter(|m| !m.contains('.') && !m.starts_with("__")).collect();
+        for tn in &tnames {
+            if self.has_children.contains(tn) || self.is_protocol(tn) {
+                continue;
+            }
+            for m in &mnames {
+                let Some(key) = self.find_method(tn, m) else { continue };
+                let Some(sig) = self.sigs.get(&key) else { continue };
+                if key.contains('[')
+                    || sig.vslot.is_some()
+                    || sig.islot.is_some()
+                    || sig.init_call
+                    || sig.names.first().is_none_or(|n| n != "self")
+                    || self.prop_getters.contains(&key)
+                    || self.generic_funcs.contains_key(&key)
+                    || !self.ir_bodies.contains_key(&key)
+                {
+                    continue;
+                }
+                w.methods.insert((tn.clone(), m.to_string()), key);
+            }
+            if let Some(fields) = w.structs.get(tn) {
+                for (f, _) in fields {
+                    if self.find_prop(tn, f, false).is_some() || self.find_prop(tn, f, true).is_some() {
+                        w.props.insert((tn.clone(), f.clone()));
+                    }
+                }
+            }
+        }
+        if for_loop {
+            for (name, ty) in &self.globals {
+                if crate::ir::heap_ok(ty, &w) {
+                    w.hglobals.insert(name.clone(), ty.clone());
+                    if self.main_assigned.contains(name) {
+                        w.assigned.insert(name.clone());
+                    }
+                }
+            }
+        }
+        w
     }
 
     // ---- emission helpers ------------------------------------------------------------------
@@ -1243,6 +1312,9 @@ impl Gen {
         if top {
             // What the IR may assume about a top-level variable when a later loop starts: only a plain
             // `x = <integer literal>` is tracked, and any other statement forgets everything.
+            if let Stmt::Assign(name, ..) | Stmt::AnnAssign(name, ..) = s {
+                self.main_assigned.insert(name.clone());
+            }
             match s {
                 Stmt::Assign(name, Expr::Int(n), _) | Stmt::AnnAssign(name, _, Expr::Int(n), _)
                     if i64::try_from(*n).is_ok() && matches!(self.globals.get(name), Some(Ty::Int(IntTy::I64))) =>
@@ -1262,9 +1334,10 @@ impl Gen {
             return;
         }
         let outer: HashMap<String, crate::ir::T> = self.globals.iter().filter_map(|(n, t)| crate::ir::to_t(t).map(|t| (n.clone(), t))).collect();
-        let calls = self.ir_calls();
+        let world = self.ir_world(true);
+        let calls = self.ir_calls(&world);
         let sym = format!("seto_loop_{}", self.outlines.len());
-        let env = crate::ir::Env { checked: self.checked, sym: &sym, calls: &calls, outer: &outer, init: &self.main_consts };
+        let env = crate::ir::Env { checked: self.checked, sym: &sym, calls: &calls, outer: &outer, init: &self.main_consts, world: &world };
         let Some((c, globals)) = crate::ir::compile_loop(s, &env) else { return };
         let func = self.finish_ir(c);
         let orig = self.body.split_off(start);

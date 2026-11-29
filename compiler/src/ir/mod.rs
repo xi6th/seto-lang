@@ -114,6 +114,11 @@ pub enum Cc {
     Gt,
     Le,
     Ge,
+    /// Unsigned comparisons (`below`, `above`): the bounds check of an index.
+    Ult,
+    Ule,
+    Ugt,
+    Uge,
 }
 
 impl Cc {
@@ -125,6 +130,10 @@ impl Cc {
             Cc::Ge => Cc::Lt,
             Cc::Gt => Cc::Le,
             Cc::Le => Cc::Gt,
+            Cc::Ult => Cc::Uge,
+            Cc::Uge => Cc::Ult,
+            Cc::Ugt => Cc::Ule,
+            Cc::Ule => Cc::Ugt,
         }
     }
     /// The comparison with its operands swapped: `a < b` is `b > a`.
@@ -134,6 +143,10 @@ impl Cc {
             Cc::Gt => Cc::Lt,
             Cc::Le => Cc::Ge,
             Cc::Ge => Cc::Le,
+            Cc::Ult => Cc::Ugt,
+            Cc::Ugt => Cc::Ult,
+            Cc::Ule => Cc::Uge,
+            Cc::Uge => Cc::Ule,
             c => c,
         }
     }
@@ -145,6 +158,10 @@ impl Cc {
             Cc::Gt => a > b,
             Cc::Le => a <= b,
             Cc::Ge => a >= b,
+            Cc::Ult => (a as u64) < (b as u64),
+            Cc::Ule => (a as u64) <= (b as u64),
+            Cc::Ugt => (a as u64) > (b as u64),
+            Cc::Uge => (a as u64) >= (b as u64),
         }
     }
     pub fn suffix(self) -> &'static str {
@@ -155,6 +172,10 @@ impl Cc {
             Cc::Gt => "g",
             Cc::Le => "le",
             Cc::Ge => "ge",
+            Cc::Ult => "b",
+            Cc::Ule => "be",
+            Cc::Ugt => "a",
+            Cc::Uge => "ae",
         }
     }
 }
@@ -183,6 +204,11 @@ pub enum Inst {
     /// `d = (a % c == 0)` as 0 or 1, for a constant `c` that is not 0 or 1 (a multiply by the inverse of `c` and a
     /// compare, instead of a division).
     DivTest(V, Val, i64),
+    /// `d = [base + idx*8 + off]`: a 64-bit word of an object, a string or a list (an `f64` destination is
+    /// read with `movsd`). The pointer has been checked, so this cannot fault.
+    Load(V, Val, Option<Val>, i64),
+    /// `[base + idx*8 + off] = v`.
+    Store(Val, Option<Val>, i64, Val),
     /// Read the 8-byte global `seto_g_<name>` (a top-level variable of `main`; only in outlined loops).
     GLoad(V, String),
     /// Write it.
@@ -197,6 +223,8 @@ pub enum Term {
     /// The same on `f64` values, with the NaN rules of `FCmp`.
     FBr(Cc, Val, Val, usize, usize),
     Ret(Val),
+    /// Stop the program with this message (an index into `IrFunc::msgs`), like `rt_die`.
+    Trap(usize),
 }
 
 /// The two targets of a conditional branch.
@@ -225,6 +253,44 @@ pub struct IrFunc {
     /// from it restores them before returning); `None` saves them in the prologue.
     pub wrap: Option<usize>,
     pub checked: bool,
+    /// The texts of the `Term::Trap` messages.
+    pub msgs: Vec<String>,
+}
+
+/// What the program declares that the heap part of the IR needs to know (see `lower.rs`).
+#[derive(Default)]
+pub struct World {
+    /// Class name -> fields; field `i` is the word at byte offset `32 + 8*i` of the object.
+    pub structs: HashMap<String, Vec<(String, Ty)>>,
+    /// Enum name -> variants and their payload types; the variant number is the word at offset 24 and
+    /// payload `i` the word at `32 + 8*i`.
+    pub enums: HashMap<String, Vec<(String, Vec<Ty>)>>,
+    /// (class, method name) -> the key of the method in `Env::calls`; only methods called directly
+    /// (no subclass can override them).
+    pub methods: HashMap<(String, String), String>,
+    /// (class, name): reading it runs a `@property`, so it is not a field.
+    pub props: std::collections::HashSet<(String, String)>,
+    /// For an outlined loop: the heap-typed top-level variables of `main` (read through their globals).
+    pub hglobals: HashMap<String, Ty>,
+    /// Those of them known to be assigned when the loop starts (so no check for "used before assignment").
+    pub assigned: std::collections::HashSet<String>,
+}
+
+/// Can the IR hold a pointer to a value of this (borrowed) type?
+pub fn heap_ok(t: &Ty, w: &World) -> bool {
+    match t {
+        Ty::Named(n) => w.structs.contains_key(n) || w.enums.contains_key(n),
+        Ty::List(e) => to_t(e).is_some(),
+        _ => false,
+    }
+}
+
+/// The register class of a parameter and, for a borrowed heap value, the type it points to.
+pub fn param_t(t: &Ty, w: &World) -> Option<(T, Option<Ty>)> {
+    match t {
+        Ty::Ref(inner) | Ty::MutRef(inner) if heap_ok(inner, w) => Some((T::I64, Some((**inner).clone()))),
+        _ => to_t(t).map(|t| (t, None)),
+    }
 }
 
 /// What a callable function looks like to the IR.
@@ -232,6 +298,10 @@ pub struct IrFunc {
 pub struct CallSig {
     pub sym: String,
     pub params: Vec<T>,
+    /// For a borrowed heap parameter, the type it points to.
+    pub ptys: Vec<Option<Ty>>,
+    /// A method (called as `recv.name(...)`, never as a plain function).
+    pub method: bool,
     pub ret: Option<T>,
     /// The checked body of the function, when the IR may inline it at a call site.
     pub body: Option<std::rc::Rc<Func>>,
@@ -246,10 +316,13 @@ pub struct Env<'a> {
     pub outer: &'a HashMap<String, T>,
     /// For an outlined loop: top-level variables of `main` that are known to hold this integer when the loop starts.
     pub init: &'a HashMap<String, i64>,
+    pub world: &'a World,
 }
 
 pub struct Compiled {
     pub text: String,
+    /// The messages of the `Trap` terminators: the text refers to them as `.LCMSG_<k>_`.
+    pub msgs: Vec<String>,
     pub needs_ovf: bool,
     pub needs_div0: bool,
 }
