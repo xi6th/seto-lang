@@ -1,0 +1,18 @@
+# expect: use of moved value 'r' (moved at line 13)
+def f() -> str:
+    r: Result[str, str] = Ok("fine")
+    match move(r):
+        case Ok(s):
+            return s
+        case Err(e):
+            return e
+    return "unreachable"
+
+def g():
+    r: Result[str, str] = Ok("again")
+    match move(r):
+        case Ok(s):
+            print(s)
+        case Err(e):
+            print(e)
+    print(r)

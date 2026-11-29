@@ -1,0 +1,8 @@
+# expect: use of moved value 'x' (moved at line 3)
+x = Some("hi")
+match move(x):
+    case Some(s):
+        print(s)
+    case Nothing:
+        print("none")
+print(x)

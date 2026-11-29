@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Fixes: `try_()` inside a `for`/`while` loop no longer leaks the empty `Ok`/`Some` shell once per iteration;
+  `.clone()` of a function value copies it like an object (it copied the pointer and freed it twice);
+  `match move(x):` records the move at compile time, so a later use of `x` is a compile error (it was a run-time
+  stop); `n += 1` / `n = n + 1` in a function where `n` is only a global is a compile error that asks for
+  `global n` (it silently changed a new local); calling a `@staticmethod` on an instance says to call it on the class.
 - Prebuilt releases: `tools/release/package.sh` builds static (musl) `seto` and `setoc`; the `release` workflow
   publishes them on a `v*` tag; `get.sh` installs the latest release without Rust.
 - IR back end: value-range analysis (overflow checks and comparisons proved away), memory promotion in loops,

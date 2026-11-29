@@ -1,0 +1,65 @@
+# .clone() of a function value copies the code pointer and what the closure captured, so both can be used
+# and dropped independently (it used to copy only the pointer and free the same object twice).
+
+def double(x: i64) -> i64:
+    return x * 2
+
+def make_adder(n: i64) -> Callable[[i64], i64]:
+    return lambda x: x + n
+
+def make_greeter(greeting: str) -> Callable[[str], str]:
+    return lambda name: greeting + ", " + name
+
+def make_counter() -> Callable[[], i64]:
+    count = 0
+    def next() -> i64:
+        nonlocal count
+        count += 1
+        return count
+    return next
+
+def make_summer(items: list[i64]) -> Callable[[], i64]:
+    return lambda: sum(items)
+
+def apply(f: ref[Callable[[i64], i64]], v: i64) -> i64:
+    return f(v)
+
+add3 = make_adder(3)
+add3b = add3.clone()
+print(add3(10))
+print(add3b(20))
+print(apply(add3, 1) + apply(add3b, 2))
+
+hello = make_greeter("hello")
+hello2 = hello.clone()
+print(hello("ada"))
+print(hello2("grace"))
+
+# the clone has its own copy of the captured state
+counter = make_counter()
+print(counter())
+print(counter())
+counter2 = counter.clone()
+print(counter())
+print(counter2())
+print(counter2())
+
+summer = make_summer([1, 2, 3])
+summer2 = summer.clone()
+print(summer())
+print(summer2())
+
+# a top-level function used as a value
+d: Callable[[i64], i64] = double
+d2 = d.clone()
+print(d(21))
+print(d2(4))
+
+# clones in a list, dropped with it
+fs: list[Callable[[i64], i64]] = []
+for i in range(5):
+    fs.append(make_adder(i).clone())
+total = 0
+for f in fs:
+    total += f(100)
+print(total)

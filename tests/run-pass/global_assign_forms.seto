@@ -1,0 +1,24 @@
+# The accepted ways to change a global from a function, and a new local that merely has the same name as a
+# global but does not read it (the rejected forms are in tests/compile-fail/global_*).
+count = 0
+label = "global"
+
+def bump():
+    global count
+    count += 1
+
+def shadow() -> str:
+    label = "local"
+    return label
+
+def own_copy() -> i64:
+    value = count + 100
+    return value
+
+bump()
+bump()
+print(count)
+print(shadow())
+print(label)
+print(own_copy())
+print(count)
