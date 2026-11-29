@@ -1,0 +1,12 @@
+text = "abcdefghijklmnopqrstuvwxyz0123456789"
+for i in range(11):
+    text = text + text
+total = 0
+n = 8
+while n <= 65536:
+    reps = 40000000 // (n + 64)
+    for r in range(reps):
+        s = text[0:n]
+        total += len(s)
+    n = n * 8
+print(total)

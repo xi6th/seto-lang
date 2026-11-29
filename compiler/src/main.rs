@@ -37,8 +37,13 @@ const RT_SETO: &[(&str, &str)] = &[
 /// `_start` for programs linked without libc (the only hand-written assembly of the runtime).
 const RT_START: &str = include_str!("../../runtime/start.s");
 /// Hand-written assembly appended to the runtime's own: `rt_mem_copy` and friends, the SSE2 routines under
-/// the memory intrinsics (mem.s), and the fast paths of the list accessors (fast.s). Always linked.
-const RT_HAND: [&str; 2] = [include_str!("../../runtime/mem.s"), include_str!("../../runtime/fast.s")];
+/// the memory intrinsics (mem.s), the fast paths of the list accessors (fast.s), and the other hot routines
+/// (text.s: integer to decimal). Always linked.
+const RT_HAND: &[&str] = &[
+    include_str!("../../runtime/mem.s"),
+    include_str!("../../runtime/fast.s"),
+    include_str!("../../runtime/text.s"),
+];
 /// `rt_clone`: the one way to start a thread (hand-written; always linked).
 const RT_THREAD: &str = include_str!("../../runtime/thread.s");
 const PRELUDE: &str = include_str!("../../library/core/prelude.seto");

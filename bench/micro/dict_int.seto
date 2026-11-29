@@ -1,0 +1,8 @@
+d: dict[i64, i64] = {}
+for i in range(1000000):
+    d[i * 7] = i
+total = 0
+for r in range(3):
+    for i in range(1000000):
+        total += d[i * 7]
+print(total)

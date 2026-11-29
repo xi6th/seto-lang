@@ -1,0 +1,64 @@
+# Seto runtime: integer to decimal text. Hand-written, because the Seto version divides by ten once per digit
+# (a 64-bit `div` takes 25 to 40 cycles) and every `print(i)`, `str(i)` and f-string with a number runs it.
+# This one divides by 100 with a multiplication (the reciprocal of 100, two shifts and a multiply-subtract)
+# and writes two digits at a time from a 200-byte table: about a third of the work per digit.
+#
+# A leaf routine with the ordinary System V convention; it clobbers rax, rcx, rdx, rsi, rdi, r8 and r9 only,
+# uses no stack and needs no alignment. The Seto version is kept as the reference
+# (u64_to_buf_ref in runtime/core/print.seto) and tests/runtime/asm_text.seto compares them.
+#
+#   char *rt_u64_to_buf(char *end rdi, unsigned long v rsi) -> rax
+#       writes the decimal digits of v so that they end just before `end` (no NUL, no sign) and returns the
+#       address of the first digit. v == 0 gives "0".
+.intel_syntax noprefix
+.text
+
+.globl rt_u64_to_buf
+.type rt_u64_to_buf, @function
+rt_u64_to_buf:
+    lea r8, [rip + .Ldigit_pairs]
+    movabs r9, 0x28F5C28F5C28F5C3       # ceil(2^66 / 100): (v >> 2) * r9 >> 64 >> 2 == v / 100 for every u64
+.Lu64_loop:
+    cmp rsi, 100
+    jb .Lu64_tail
+    mov rax, rsi
+    shr rax, 2
+    mul r9                              # rdx = high half of (v >> 2) * r9
+    shr rdx, 2                          # rdx = v / 100
+    imul rcx, rdx, 100
+    sub rsi, rcx                        # rsi = v % 100
+    sub rdi, 2
+    movzx eax, word ptr [r8 + rsi*2]
+    mov [rdi], ax
+    mov rsi, rdx
+    jmp .Lu64_loop
+.Lu64_tail:
+    cmp rsi, 10
+    jb .Lu64_one
+    sub rdi, 2                          # 10..99: both digits from the table
+    movzx eax, word ptr [r8 + rsi*2]
+    mov [rdi], ax
+    mov rax, rdi
+    ret
+.Lu64_one:
+    dec rdi                             # 0..9: one digit
+    add esi, 48
+    mov [rdi], sil
+    mov rax, rdi
+    ret
+.size rt_u64_to_buf, . - rt_u64_to_buf
+
+.section .rodata
+.Ldigit_pairs:
+    .ascii "00010203040506070809"
+    .ascii "10111213141516171819"
+    .ascii "20212223242526272829"
+    .ascii "30313233343536373839"
+    .ascii "40414243444546474849"
+    .ascii "50515253545556575859"
+    .ascii "60616263646566676869"
+    .ascii "70717273747576777879"
+    .ascii "80818283848586878889"
+    .ascii "90919293949596979899"
+
+.section .note.GNU-stack,"",@progbits

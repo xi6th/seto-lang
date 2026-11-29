@@ -1,0 +1,6 @@
+text = "the quick brown fox jumps over the lazy dog and keeps running through the green forest until the end"
+hits = 0
+for i in range(1500000):
+    hits += text.find("forest")
+    hits += text.find("zebra")
+print(hits)

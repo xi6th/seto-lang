@@ -4,8 +4,15 @@
 # then the bytes and a NUL: {rc: +0, kind: +8, len: +16, data: +24}. The offsets are hard-coded
 # in the code generator and in the C++ runtime that remains: keep them in step.
 
-# Write the decimal digits of v so that they end just before `end`; returns the first digit.
+# Write the decimal digits of v so that they end just before `end`; returns the first digit. The assembly
+# routine in runtime/text.s (two digits per step, division by multiplication) does the work; the Seto
+# version below is the reference that tests/runtime/asm_text.seto compares it with.
+@extern("rt_u64_to_buf")
 def u64_to_buf(end: ptr, v: u64) -> ptr:
+    pass
+
+@export("rt_u64_to_buf_ref")
+def u64_to_buf_ref(end: ptr, v: u64) -> ptr:
     p = end
     if v == 0:
         p -= 1

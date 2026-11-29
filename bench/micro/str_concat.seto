@@ -1,0 +1,7 @@
+total = 0
+for i in range(2000000):
+    a = "alpha"
+    b = "beta-gamma"
+    c = a + "-" + b + "-" + a
+    total += len(c)
+print(total)
