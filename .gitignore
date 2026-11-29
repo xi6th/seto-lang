@@ -5,3 +5,6 @@
 !/runtime/*.s
 /.claude/
 __pycache__/
+/.vercel
+.vercel
+.env*

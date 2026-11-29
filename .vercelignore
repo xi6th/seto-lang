@@ -1,0 +1,15 @@
+# The documentation site needs only site/, book/ and docs/. Everything else stays out of the upload.
+/target
+/.claude
+/.git
+/compiler
+/runtime
+/library
+/tests
+/bench
+/tools
+/editors
+/examples
+site/node_modules
+site/.next
+site/out
