@@ -72,7 +72,7 @@ lines.append("# Double-double constants are (hi, lo) pairs, 16 bytes each: value
 lines.append("")
 
 for name, v, comment in [
-    ("lm_ln2", LN2, "ln 2"), ("lm_ln10", LN10, "ln 10"), ("lm_inv_ln2", 1 / LN2, "1 / ln 2"),
+    ("lm_ln2", LN2, "ln 2"), ("lm_inv_ln2", 1 / LN2, "1 / ln 2"),
     ("lm_inv_ln10", 1 / LN10, "1 / ln 10"), ("lm_pi", PI, "pi"), ("lm_pio2", PI / 2, "pi / 2"),
 ]:
     hi, lo = dd(v)

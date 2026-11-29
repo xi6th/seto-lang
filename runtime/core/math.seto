@@ -193,9 +193,6 @@ def lm_scale_dd(hi: f64, lo: f64, k: i64) -> f64:
         n0 = n0 - 1.0
     return n0 * lm_pow2(-537) * lm_pow2(-537)
 
-def lm_is_nan(bits: i64) -> bool:
-    return (u64(bits) & 0x7FFFFFFFFFFFFFFF) > 0x7FF0000000000000
-
 def lm_quiet(bits: i64) -> i64:                # a NaN input propagates, as a quiet NaN
     return bits | 0x0008000000000000
 

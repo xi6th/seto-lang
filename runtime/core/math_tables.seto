@@ -8,12 +8,6 @@ def lm_ln2_hi() -> f64:                      # ln 2, high part
 def lm_ln2_lo() -> f64:                      # ln 2, low part
     return f64_from_bits(0x3C7ABC9E3B39803F)
 
-def lm_ln10_hi() -> f64:                      # ln 10, high part
-    return f64_from_bits(0x40026BB1BBB55516)
-
-def lm_ln10_lo() -> f64:                      # ln 10, low part
-    return f64_from_bits(0xBCAF48AD494EA3E9)
-
 def lm_inv_ln2_hi() -> f64:                      # 1 / ln 2, high part
     return f64_from_bits(0x3FF71547652B82FE)
 

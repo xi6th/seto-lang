@@ -260,17 +260,6 @@ def rt_args() -> ptr:
 # ---- print without a newline ------------------------------------------------------------------------------
 
 # print(a, b, sep=..., end=...) writes its pieces one by one: one write per piece.
-@export("rt_write_str")
-def rt_write_str(s: ptr):
-    rt_write(1, s + 24, load64(s + 16))
-
-@export("rt_write_bool")
-def rt_write_bool(v: i64):
-    if v != 0:
-        rt_write(1, lit("true") + 24, 4)
-    else:
-        rt_write(1, lit("false") + 24, 5)
-
 @export("rt_write_int")
 def rt_write_int(v: i64):
     buf = rt_alloc(32)
