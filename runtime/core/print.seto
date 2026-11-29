@@ -32,7 +32,7 @@ def rt_str_alloc(n: i64) -> ptr:
     store64(s + 8, 1)
     store64(s + 16, n)
     store8(s + 24 + n, 0)
-    atomic_add(global_addr(LIVE), 1)
+    live_inc()
     return s
 
 # One write for the whole line, so lines from different threads do not mix.

@@ -43,7 +43,7 @@ def rt_str_from_uint(v: i64) -> ptr:
 # and the C++ use rt_drop; this is for code that has none (the runtime-mode tests in tests/runtime).
 @export("rt_num_release")
 def rt_num_release(s: ptr):
-    atomic_add(global_addr(LIVE), -1)
+    live_dec()
     rt_free(s)
 
 # (rt_write_int and rt_write_uint, the print() pieces, live in core/io.seto.)

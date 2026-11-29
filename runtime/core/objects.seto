@@ -28,11 +28,15 @@
 def float_text(bits: i64) -> ptr:
     pass
 
+# Count one more / one fewer live object. Assembly (runtime/alloc.s): a plain add while the program has one
+# thread, a locked one once there are more (an atomic add costs about 20 cycles and every object pays two).
+@extern("rt_live_inc")
 def live_inc():
-    atomic_add(global_addr(LIVE), 1)
+    pass
 
+@extern("rt_live_dec")
 def live_dec():
-    atomic_add(global_addr(LIVE), -1)
+    pass
 
 # ---- lists --------------------------------------------------------------------------------------------
 

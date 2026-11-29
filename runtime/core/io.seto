@@ -246,7 +246,7 @@ def rt_args() -> ptr:
     store64(l + 32, 4)
     data = rt_alloc(cap * 8)
     store64(l + 40, data)
-    atomic_add(global_addr(LIVE), 1)
+    live_inc()
     i = 0
     while i < n:
         a = load64(ARGV + (i + 1) * 8)
