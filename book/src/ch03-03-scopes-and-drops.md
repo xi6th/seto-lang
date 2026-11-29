@@ -1,5 +1,9 @@
 # Scopes, Drops and Destructors
 
+Watch the closing edge of a block as carefully as the lines inside it. A local owner can go
+out of scope there even while the rest of the function keeps running. A destructor that prints
+a message gives you a way to see that moment.
+
 The ownership rules say that a value is dropped when its owner goes out of scope. This page makes that
 precise: exactly *when* each kind of value is dropped, in *what order*, what dropping does, and how to run
 your own code at that moment with a destructor. It ends with the tool Seto gives you to check that no
@@ -217,6 +221,10 @@ as printing, recording a statistic, or releasing something that is not memory. W
 dropped and the memory is still freed.
 
 ## Temporaries
+
+A value can need cleanup even when you never assign it a name. Look for the point where the
+expression creates the value, then follow its result. If another owner takes it, that owner is
+responsible for cleanup.
 
 A value that is never stored in a variable is a *temporary*. It lives until the end of the statement that made it
 and is then dropped:
@@ -620,6 +628,11 @@ since `exit` skips the drop. If you see a leak report from a program that ends n
 compiler or the runtime and worth reporting.
 
 The test suite of Seto itself runs every test program with leak checking on, and fails any program that leaks.
+
+## Check your understanding
+
+Trace the destructor example through a normal exit and an early return. Predict which owner
+goes out of scope first, then use the printed messages to check the order.
 
 ## Summary
 

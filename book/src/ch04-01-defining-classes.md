@@ -1,5 +1,9 @@
 # Defining Classes
 
+Walk through the constructor as if you were making the first object by hand. What has been
+assigned by the time the constructor finishes? That mental check makes a missing
+initialization easier to spot when you add a field later.
+
 There are two ways to say what an object contains. You can *declare its fields* and let the compiler
 write the constructor, or you can *write `__init__`* yourself and let the compiler work out the fields
 from what the constructor assigns. Both produce the same kind of object. This page covers both, and
@@ -513,6 +517,11 @@ prog.seto: error: line 1: 'list' is a built-in name and cannot be used for a cla
      1 | class list:
        | ^^^^^^^^^^^
 ```
+
+## Check your understanding
+
+Add a field to the constructor example and initialize it along every path through the
+constructor. Print the field after creating an object to verify the initial value.
 
 ## Summary
 

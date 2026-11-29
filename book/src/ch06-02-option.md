@@ -1,5 +1,9 @@
 # Option
 
+An `Option` makes the missing case visible at the call site. If a lookup returns `None`,
+decide what would help the person using the program, such as skipping an optional field or
+explaining which key was missing.
+
 Many operations may have no answer. The first element of an empty list, the position of a name that is not
 in the list, the value of a setting that was never set: in each case "no value" is a perfectly normal
 outcome and not an error. `Option[T]` is the type for it.
@@ -374,6 +378,11 @@ Option[i64].Nothing
 `try_()` needs the enclosing function to return an `Option`, because that is what it returns on failure.
 It works the same way for `Result`, where it is explained properly in
 [Result and the try_ Method](ch06-03-result-and-try.md).
+
+## Check your understanding
+
+Write down which inputs to a lookup produce `Some` and which produce `None`. Run one of each
+and check that both arms lead to a useful outcome.
 
 ## Summary
 

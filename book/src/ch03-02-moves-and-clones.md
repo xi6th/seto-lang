@@ -1,5 +1,9 @@
 # Moves and Clones
 
+Imagine you sort a set of scores for display and still need their arrival order later. An
+independent copy gives you both orders. If the receiver is the only part of the program that
+will need the scores afterward, handing over the original avoids a copy.
+
 The previous page showed how to *lend* a value. This page is about the other two things you can do with one:
 *hand it over* (a move) and *duplicate it* (a clone). Between them they cover every way a value gets from one
 owner to another.
@@ -50,6 +54,10 @@ If it were allowed, `a` and `b` would both own the block, and both would free it
 single-owner rule is what rules that out.
 
 ### The places where a move happens
+
+To read the error above, start at the line the compiler points to, then go back to the earlier
+line it names. The earlier assignment handed the list to `b`. If this line only needs to print
+the list, `b` is the name that can do it now.
 
 A move happens whenever an owned value is *used by value*. Assignment is the most visible case, but the list is
 longer:
@@ -492,6 +500,11 @@ The first note is dropped as soon as the variable is given a new value. Dropping
 
 When the compiler says a value was moved, ask whether the *use* that moved it needed ownership. Often a
 function should take `ref[T]` instead, and then the original is never lost.
+
+## Check your understanding
+
+For each use of an owned value, ask whether the caller needs the value again and whether the
+receiver needs to keep it. Use those answers to choose a borrow, a move or an explicit clone.
 
 ## Summary
 

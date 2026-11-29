@@ -11,11 +11,16 @@ npm run build      # writes ./out: any static host can serve it
 ```
 
 What it has: a chapter sidebar, a reading card with a serif title, an "On this page" list, previous/next links,
-syntax-highlighted code with a copy button, search (`Ctrl K`), and a floating bar for text size and colour theme
+syntax-highlighted code with a copy button, search (`Ctrl K`), and header controls for text size and colour theme
 (Paper, Sepia, Night) that is remembered between visits.
 
 Environment: `SITE_BASE_PATH=/sub-path` for a site that is not at the root of its host; `BOOK_SRC=/dir` to render a
 different copy of the book's `src` folder.
+
+In a production build served over HTTPS or localhost, the docs save automatically while you
+are online. Once the header shows **Book saved**, reopen the same URL to read without a
+connection. Dexie stores chapters, search, and site assets in IndexedDB. Clearing the site's
+browser data removes the saved copy.
 
 | Path | What |
 |---|---|

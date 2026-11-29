@@ -1,5 +1,9 @@
 # Protocol Values and Dynamic Dispatch
 
+Picture a list of objects that all know how to describe themselves. As the loop visits each
+item, the concrete object determines which implementation runs. The caller only needs the
+common protocol.
+
 A **protocol value** is a value whose type is a protocol: `Speaker`, `ref[Speaker]`, `mut[Counter]`,
 `list[Speaker]`. It holds an object of *some* class that satisfies the protocol, and which class it is
 can differ from one run of the program to the next, even from one moment to the next.
@@ -38,6 +42,10 @@ The variable `s` has the type `Speaker` throughout. The first call finds `Dog.sp
 `Cat.speak`. The compiler cannot know which, so the choice is made at run time.
 
 ## Mixed collections
+
+The list still has one element type, `Shape`, so each item promises the same area method. The
+rectangle and circle supply their own implementations. Read the loop with that distinction in
+mind and notice how it can sum the areas without checking each class.
 
 The main use of protocol values is a collection of different classes. A plain list holds one type, but a
 `list[Speaker]` can hold anything that speaks:
@@ -321,6 +329,11 @@ serves many classes without being compiled again for each. When all you need is 
 class that satisfies the protocol", and the objects in a call are all of one class, a
 [generic bound](ch07-04-generic-bounds.md) avoids the run-time lookup. The two are compared at the end of
 that page.
+
+## Check your understanding
+
+Put two implementations in a collection of protocol values. Predict the order of the calls and
+which implementation each element selects.
 
 ## Summary
 

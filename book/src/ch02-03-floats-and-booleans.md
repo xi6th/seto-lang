@@ -1,5 +1,9 @@
 # Floating-Point Numbers and Booleans
 
+A comparison can make a tiny rounding difference visible. If two calculations give answers
+that look the same when printed, inspect how each result was produced before depending on
+`==`. The examples below show both the rounding and the boolean value it leads to.
+
 This page covers two more basic types. The first, `f64`, holds numbers with a fractional part: prices,
 measurements, averages. The second, `bool`, holds the two truth values, and it is what every decision in a
 program is based on.
@@ -594,6 +598,12 @@ true
 
 You have now seen how a program asks a question. How it *acts* on the answer, with `if`, `while` and `for`,
 is the subject of [Control Flow](ch02-07-control-flow.md).
+
+## Check your understanding
+
+Compare two decimal calculations that should agree in exact arithmetic. Print the intermediate
+values and explain why a tolerance is more appropriate than exact equality for this
+comparison.
 
 ## Summary
 

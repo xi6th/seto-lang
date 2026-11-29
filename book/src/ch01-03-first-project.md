@@ -1,5 +1,9 @@
 # Your First Project
 
+Imagine you're going to send your greeter to a friend. A package gives your friend one
+directory to open and one command, `seto run`, to start with. The files you create here also
+give you a place to put the greeting logic and test it independently.
+
 A single file is perfect for experiments, but a real program grows. It wants several files, tests, a name
 and a version, and eventually other people's code. In Seto the unit that holds all of that is a *package*,
 and the `seto` command creates and manages packages. This page builds a small one from start to finish.
@@ -84,8 +88,8 @@ folder:
   month uses the same code. With no dependencies yet it contains only a header. You should keep it with
   your source, and you should not edit it by hand.
 
-The default build is a *debug* build: arithmetic is checked for overflow, and the compiler spends no time
-on extra optimisation. For the fastest program, build in release mode:
+The default package build checks integer arithmetic for overflow. To build with wrapping
+integer arithmetic and put the executable in the release output directory, run:
 
 ```sh
 seto run --release
@@ -290,6 +294,12 @@ seto run
 ```text
 seto: error: could not find `seto.toml` in `/tmp` or any parent directory
 ```
+
+## Check your understanding
+
+Add a second assertion for a different input to the greeter test. Run the package tests,
+change the expected value to see the failure, then restore it. Compare that workflow with
+running the greeter from the terminal.
 
 ## Summary
 

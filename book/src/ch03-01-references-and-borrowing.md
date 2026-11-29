@@ -1,5 +1,9 @@
 # References and Borrowing
 
+If you see a move error right after a function call, open the function signature. The calling
+line may look the same whether the parameter takes the value or borrows it. The parameter type
+tells you what happened to the original name.
+
 If passing a value to a function always moved it, even the simplest helper would be painful to use. Imagine a
 function that only wants to count the items of a list:
 
@@ -562,6 +566,10 @@ instead, are on the page [Ownership in Branches and Loops](ch03-04-ownership-in-
 
 ## Choosing between value, ref and mut
 
+Draft the signature with a real call site next to it. After the call, list what the caller
+still needs to do with the argument. That usually makes the choice clearer than starting with
+the function body alone.
+
 | The function should... | Parameter type | The caller afterwards... |
 |---|---|---|
 | use up the value, keep it, or hand it on | `T` | has lost the value (moved) |
@@ -571,6 +579,11 @@ instead, are on the page [Ownership in Branches and Loops](ch03-04-ownership-in-
 Prefer `ref[T]` for parameters that are only read: it costs nothing, and the caller keeps its value. Use `mut[T]`
 when the change to the caller's value is the whole point of the function. Take a plain `T` only when the
 function really needs to own the value, because it stores it in a structure or returns it.
+
+## Check your understanding
+
+Change the counting function's parameter from an owned list to a shared borrow. Add a second
+call with the same list and explain why it works after the signature changes.
 
 ## Summary
 

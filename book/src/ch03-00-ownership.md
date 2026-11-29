@@ -1,5 +1,9 @@
 # Understanding Ownership
 
+When you see an owned value, ask who is responsible for cleaning it up. A list can change
+owners as it passes through a program, and each handoff changes which scope will eventually
+release it. Follow a single list through the examples before tracking several at once.
+
 Ownership is the idea that lets Seto programs manage memory without a garbage collector and without you ever
 writing `free`. Every program needs memory for the strings, lists and objects it creates, and every program has
 to give that memory back when it is finished with it. Doing this by hand is a notorious source of bugs: memory
@@ -249,6 +253,11 @@ Because the compiler decides where every block is freed, Seto can check its own 
 `SETO_DEBUG_LEAKS=1` makes the allocator poison freed memory and count the objects that are still alive when
 the program ends. A correct program prints nothing extra. [Scopes, Drops and Destructors](ch03-03-scopes-and-drops.md)
 shows what the report looks like. The test suite of Seto itself runs every example in this mode.
+
+## Check your understanding
+
+In an example that passes an owned list to a function, mark the owner immediately before the
+call and inside the function. Then identify which scope is responsible for dropping the list.
 
 ## Summary
 

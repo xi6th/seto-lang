@@ -1,5 +1,9 @@
 # Concurrency
 
+Before adding threads, draw the work each part can do independently and the information it
+needs to pass back. This gives you a place to decide when to hand off a value and when to
+share it.
+
 A modern computer has several processor cores, and a program that uses only one of them leaves most of the
 machine idle. **Concurrency** means doing several things at once: reading from the network while computing,
 splitting a large calculation across cores, or serving many clients together.
@@ -90,3 +94,8 @@ is using the value, the value belongs to that thread.
 * [Mutex and Atomic](ch08-03-mutex-and-atomic.md): shared state and shared counters.
 * [defer and with](ch08-04-defer-and-with.md): guaranteed cleanup, which matters most when something
   can fail halfway.
+
+## Check your understanding
+
+Sketch the values one worker creates, receives and returns. Mark each point where ownership
+crosses a thread boundary.

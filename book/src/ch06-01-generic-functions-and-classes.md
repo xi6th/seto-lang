@@ -1,5 +1,9 @@
 # Generic Functions and Classes
 
+Read `T` as a place to put a concrete type. When a helper receives a list of integers, follow
+that integer type through its parameters and result. The same reading works when you call the
+helper with strings.
+
 A **generic** definition has *type parameters*: placeholders for types that are filled in later, where the
 definition is used. This page covers generic functions, generic classes, how the compiler turns them into
 ordinary code, and the rules that follow from that.
@@ -602,6 +606,11 @@ main.seto: error: line 2: cannot move a borrowed str value out of its owner; use
      2 |     return xs[0]
        |     ^^^^^^^^^^^^
 ```
+
+## Check your understanding
+
+Call the same generic helper with two concrete types. At each call site, write out the
+concrete parameter and result types the compiler uses.
 
 ## Summary
 

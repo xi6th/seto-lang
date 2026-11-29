@@ -61,7 +61,7 @@ export default function Search() {
     <>
       <button className="search-btn" onClick={() => setOpen(true)} aria-label="Search the book">
         <svg viewBox="0 0 20 20" width="16" height="16" aria-hidden="true"><circle cx="9" cy="9" r="5.5" fill="none" stroke="currentColor" strokeWidth="1.6" /><path d="m13.5 13.5 3.5 3.5" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-        <span className="search-label">Search</span>
+        <span className="search-label">Search documentation</span>
         <kbd>Ctrl K</kbd>
       </button>
       <dialog ref={dialog} className="search-dialog" onClose={() => { setOpen(false); setQ(''); }} onClick={(e) => e.target === dialog.current && setOpen(false)} aria-label="Search">

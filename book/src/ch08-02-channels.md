@@ -1,5 +1,8 @@
 # Channels
 
+A message can have a new owner after a send. Follow it through the queue and into the
+receiver, then consider what should happen when the last message has already been read.
+
 A **channel** is a queue that connects threads. One thread puts values in with `send`, another takes them
 out with `recv`. Values are *moved* through the channel: after `send` the sender no longer has the value,
 and `recv` gives the receiver sole ownership of it. That is why no two threads can ever hold the same value
@@ -54,6 +57,10 @@ Option[i64].Nothing
 call, `try_recv`, is the non-waiting version: it returns `None` straight away when the channel is empty.
 
 ## The operations
+
+Picture a sender that sends two values and closes the channel before the receiver wakes up.
+The receiver can still take both queued values. It sees the end of the stream only after it
+has drained them.
 
 | Call | Meaning |
 |---|---|
@@ -272,6 +279,11 @@ Output:
 Which worker takes which number varies from run to run, so the program prints only the sum, 91, which does
 not. That is a good habit in concurrent code: print results that do not depend on which thread was faster.
 Closing `jobs` after the last job is what lets every worker leave its loop.
+
+## Check your understanding
+
+Trace one message from the sender to the receiver in the pipeline example. Then trace what the
+receiver does when there is no more work and the channel closes.
 
 ## Summary
 

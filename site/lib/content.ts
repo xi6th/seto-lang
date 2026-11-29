@@ -7,6 +7,7 @@ import remarkRehype from 'remark-rehype';
 import rehypeSlug from 'rehype-slug';
 import rehypeHighlight from 'rehype-highlight';
 import rehypeStringify from 'rehype-stringify';
+import { href } from './paths';
 
 // The book's source: ../book/src (SUMMARY.md lists the pages in order, indented by chapter).
 const SRC = process.env.BOOK_SRC || path.join(process.cwd(), '..', 'book', 'src');
@@ -66,12 +67,18 @@ let cache: Page[] | null = null;
 export async function getPages(): Promise<Page[]> {
   if (cache) return cache;
   const nav = getNav();
+  const pathsByFile = new Map(nav.map(({ file, slug }) => [file, href(slug)]));
+  const basePath = process.env.NEXT_PUBLIC_BASE_PATH || '';
   const pages: Page[] = [];
   for (const [index, item] of nav.entries()) {
     const raw = resolveIncludes(fs.readFileSync(path.join(SRC, item.file), 'utf8'), item.file);
     // the page title is the file's first heading; the layout renders it separately
     const body = raw.replace(/^#\s+.+\n+/, '');
-    const html = String(await processor.process(body));
+    const html = String(await processor.process(body)).replace(/(<a href=")([^"#]+\.md)(#[^"]*)?"/g,
+      (anchor, prefix: string, file: string, fragment = '') => {
+        const target = pathsByFile.get(file);
+        return target ? `${prefix}${basePath}${target}${fragment}"` : anchor;
+      });
     const text = body.replace(/```[\s\S]*?```/g, ' ').replace(/[`#*_>\[\]()|-]/g, ' ').replace(/\s+/g, ' ').trim();
     pages.push({ ...item, html, headings: extractHeadings(html), text, index });
   }

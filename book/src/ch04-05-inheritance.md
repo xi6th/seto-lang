@@ -1,5 +1,9 @@
 # Inheritance and Virtual Methods
 
+When a derived object comes into being, its base fields need initial values too. Trace the
+constructor call from the derived class to `super()`, then trace a virtual call in the other
+direction to see where the method implementation comes from.
+
 Sometimes one class is a more specific version of another. A dog is an animal; a savings account is an
 account. *Inheritance* lets you write the general class once and then define the specific class as an
 extension of it. The new class, the *subclass*, gets all the fields and methods of the *base class*
@@ -651,6 +655,12 @@ prog.seto: error: line 11: total expects ref[list[Animal]], got list[Dog]
     11 | print(total(dogs))
        | ^^^^^^^^^^^^^^^^^^
 ```
+
+## Check your understanding
+
+Create an instance of the derived class and trace its constructor into the base constructor.
+For an overridden virtual method, identify the implementation that runs through a base-typed
+value.
 
 ## Summary
 

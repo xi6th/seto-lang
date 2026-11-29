@@ -1,5 +1,9 @@
 # defer and with
 
+When a function acquires a resource, look for every way it can leave the current scope.
+Keeping the cleanup close to acquisition makes it easier to see what happens on an early
+return.
+
 Some actions must happen when a piece of code is finished, however it finishes: close a file, release a
 lock, print a final line, destroy a connection. Putting the action at the end of the function works until
 the function gains a second way out, an early `return` or a failure passed up by `try_()`, and then it is
@@ -376,6 +380,11 @@ There are three ways to tie cleanup to a scope, and they fit different cases.
 
 When a type always needs cleaning up, give it a `__del__` and the cleanup happens automatically. Reach for
 `defer` and `with` when the cleanup is a property of one particular piece of code.
+
+## Check your understanding
+
+Add an early return to a copy of a cleanup example. Predict the order in which cleanup runs
+and verify it with printed messages.
 
 ## Summary
 

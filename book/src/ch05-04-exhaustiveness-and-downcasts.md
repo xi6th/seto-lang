@@ -1,5 +1,9 @@
 # Exhaustiveness and Downcasts
 
+Add a variant and the places that consume the enum suddenly have a new decision to make. An
+exhaustiveness error points to one of those places. A downcast solves a different problem by
+checking whether a value has a more specific concrete type.
+
 This page covers two things that both follow from one idea: a `match` must account for every value it
 can be given. First, the rule itself, **exhaustiveness**, which makes enums safe to change. Second, how the
 same machinery lets you take a class hierarchy apart safely, a **downcast**.
@@ -522,6 +526,11 @@ the arm that proved the class.
 As with enums, matching a borrowed object borrows the fields: they can be read but heap values cannot be
 moved out, and the object itself cannot be moved inside an arm. [Matching and
 ownership](ch05-02-match-patterns.md) has the details.
+
+## Check your understanding
+
+Add a variant to the enum used by the exhaustiveness example. Compile before changing the
+match, then decide how the new variant should be handled and add its arm.
 
 ## Summary
 

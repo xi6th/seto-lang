@@ -1,52 +1,69 @@
 # Variables and Types
 
-A **variable** is a name for a value. You create one by writing the name, an equals sign, and the value:
+Imagine you're writing a program that keeps track of how many tickets are left for a show. It
+starts with 12 tickets. When someone buys three, the program needs to remember that nine are
+left so it can answer the next person who asks.
+
+A **variable** is how your program keeps track of a value it will need again. You give it a name
+that describes what it holds. In this example, `tickets_left` holds the current count. The number
+`12` is the initial value, and `tickets_left` is the name the program uses to read or update that
+count.
 
 ```seto
-age = 30
-print(age)
+tickets_left = 12
+print(tickets_left)
+
+tickets_left = tickets_left - 3
+print(tickets_left)
 ```
+
+Output:
 
 ```text
-30
+12
+9
 ```
 
-Read `age = 30` as "let `age` stand for `30`". The equals sign here is *assignment*, not a claim that two
-things are equal. (Testing for equality is written `==`, which comes up on the
-[booleans page](ch02-03-floats-and-booleans.md).) After the assignment you can use the name anywhere you
-could have used the value:
+## Reading and updating a variable
 
-```seto
-age = 30
-next_year = age + 1
-print(next_year)
-print(age * 2)
-```
+When Seto reaches `tickets_left = 12`, it creates the variable and gives it its first value. This
+first assignment is called *initialization*. The next line reads that value and passes it to
+`print`.
+
+The update uses `tickets_left` on both sides of `=`. Read the right side first. Seto looks up the
+current value, `12`, and subtracts `3`. Then it assigns the result, `9`, to the variable on the
+left. When the last line reads `tickets_left`, it gets `9`. The update is called *reassignment*
+because the variable already exists.
+
+In a Seto program, `=` assigns a value. To ask whether two values are equal, use `==`.
+For example, `tickets_left == 0` answers whether the show is sold out. You'll use that kind of
+test in [conditions and loops](ch02-07-control-flow.md).
+
+## Assign a value before reading it
+
+The order of the lines matters. If you put `print(tickets_left)` above the first assignment, Seto
+has no variable to read there:
 
 ```text
-31
-60
+print(tickets_left)
+tickets_left = 12
 ```
 
-Seto runs a program from the top, one statement after another, so a variable must be assigned before it is
-used. Using a name that has not been given a value is an error that the compiler catches:
-
-```text
-print(year)
-```
-
-The compiler says:
-
-```text
-main.seto: error: line 1: unknown variable 'year'
-     1 | print(year)
-       | ^^^^^^^^^^^
-```
+The compiler reports an unknown variable on the first line. To fix it, put the assignment
+before the read. Later in this chapter you'll see how *scope* also determines where a read
+can find a variable.
 
 ## Types
 
-Every value has a **type**, which says what kind of thing it is and therefore what you can do with it. You
-can add two numbers; you cannot add a number to a piece of text. The basic types are:
+A **type** tells Seto how to treat a value. A ticket count is a whole number, so you can subtract
+the number of tickets sold from it. A customer name is text, so you can join it with other text.
+The compiler checks these uses before your program runs.
+
+For `tickets_left`, Seto infers the whole-number type `i64` from the initial value `12`. That
+type stays with the variable as its count changes. If you need text such as `"Sold out"`, give
+that message its own variable. Keeping the count numeric lets you continue calculating with it.
+
+Here are the types you'll use most often:
 
 | Type | What it holds | Examples |
 |---|---|---|
@@ -533,9 +550,16 @@ time. It is how Seto manages memory without a garbage collector and is the subje
 [Chapter 3](ch03-00-ownership.md). For now, remember: numbers and booleans are copied; strings and lists
 are moved.
 
+## Check your understanding
+
+Extend the ticket example with a second sale. Store the size of that sale in a variable called
+`tickets_sold` and subtract it from `tickets_left`. Predict the final count before you run the
+program. Then try assigning `"Sold out"` to `tickets_left` and read the compiler's type error.
+Keep the message in a separate variable to see how the count and the text can coexist.
+
 ## Summary
 
-- `name = value` creates a variable; the compiler infers its type from the value.
+- The first assignment gives a variable its initial value. Later assignments can update that value.
 - `name: type = value` states the type explicitly. It is required when the value cannot say (an empty list)
   or when you want a non-default type (`u8`).
 - A variable always has a value, and keeps its type for life: only same-type values can be assigned.

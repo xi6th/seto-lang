@@ -1,5 +1,9 @@
 # Protocols
 
+A protocol starts with the work a caller needs done. If two unrelated classes can both
+describe themselves, write down the description method first. Their fields and how they
+compute the result can stay specific to each class.
+
 Different classes often do the same kind of thing. A `Dog` speaks, a `Cat` speaks and a `Robot` speaks; a
 `Circle` and a `Rect` both have an area; a file and a network connection can both be closed. A function that
 only needs "something that speaks" should not care which class it receives.
@@ -101,3 +105,8 @@ accept classes you did not write, or that already extend something else.
   return values, ownership, and checking which class an object is.
 * [Generic Bounds](ch07-04-generic-bounds.md): constraining type parameters, and when to prefer a bound to a
   protocol value.
+
+## Check your understanding
+
+List the operations a caller needs from two unrelated classes. Use that list to decide what a
+protocol should require.

@@ -1,5 +1,8 @@
 # Getting Started
 
+Keep a terminal open as you read this chapter. Once you see your own greeting come back from
+the terminal, you have a working setup and a small file you can keep experimenting with.
+
 Welcome to Seto. This chapter takes you from nothing to a program you wrote, compiled and ran yourself.
 There are four short steps:
 
@@ -125,3 +128,9 @@ seto hello.seto
 Lines starting with `#` inside those blocks are comments for you; you do not type them.
 
 Ready? On to [installation](ch01-01-installation.md).
+
+## Check your understanding
+
+Use the installation page to check that the tools are available, then build the greeting as a
+standalone executable. By the end of the chapter you should be able to tell a source file, an
+executable and a package apart.

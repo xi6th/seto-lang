@@ -1,5 +1,9 @@
 # Default Methods
 
+A default method gives implementers a starting behavior they can share. An override is useful
+when an individual type needs to do the same job differently. Run both types through the same
+caller to see the choice take effect.
+
 Sometimes a protocol can implement part of its own behaviour in terms of the rest. A `Speaker` that knows how
 to `speak` also knows how to shout, because shouting is speaking plus an exclamation mark. Writing `shout`
 once, in the protocol, saves every speaker from repeating it.
@@ -193,6 +197,11 @@ square of area 4.0
 ```
 
 `Rect` writes two small methods and receives three more.
+
+## Check your understanding
+
+Run the default-method example with the default in place, then override it for one class.
+Verify that instances of the other class still use the default.
 
 ## Summary
 

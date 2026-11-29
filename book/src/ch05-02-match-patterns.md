@@ -1,5 +1,9 @@
 # Patterns in match
 
+In a match arm, a name bound by the pattern gives you access to the part of the value that was
+just checked. Read the pattern aloud and follow the names into the body. That works even when
+the case has several pieces.
+
 The `match` statement compares a value against a series of *patterns* and runs the body of the first
 pattern that fits. A pattern describes the shape of a value and can give names to parts of it. This page
 introduces the statement itself, then every kind of pattern, then explains how matching interacts with
@@ -591,6 +595,11 @@ Output:
 ```text
 12
 ```
+
+## Check your understanding
+
+Add a second match arm that binds a payload. Trace which bindings exist in each arm and
+whether the original enum is still available after the match.
 
 ## Summary
 

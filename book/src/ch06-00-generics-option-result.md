@@ -1,5 +1,9 @@
 # Generics, Option and Result
 
+Take a lookup that might return a position and a parser that might return an error. Both have
+more than one outcome, but only the parser has a failure reason to carry. Let that difference
+guide the return type.
+
 Every program ends up asking two questions that have nothing to do with what the program is *for*:
 
 1. **How do I write this once and use it with many types?** A function that finds the largest number in a
@@ -100,3 +104,8 @@ and take apart each layer.
   method that makes passing errors on painless.
 * [Panics and Exit Codes](ch06-04-panic-and-exit.md) covers the failures that stop the program, `assert`,
   and how a program reports success or failure to the shell.
+
+## Check your understanding
+
+For a lookup, choose a type that represents absence. For an operation that can fail for a
+reason the caller needs, choose a type that carries that reason.

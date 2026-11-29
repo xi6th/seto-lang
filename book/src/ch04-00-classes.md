@@ -1,5 +1,9 @@
 # Classes
 
+Start with an object you can describe plainly, such as a counter with a name and a count.
+Those two facts become fields. The jobs you need it to do, such as incrementing the count,
+suggest methods.
+
 A *class* groups pieces of data together with the functions that work on that data. A bank account is
 a good example: it has an owner and a balance (the data), and it can be asked to deposit money, to
 withdraw it, or to describe itself (the behavior). Without classes you would keep the owner and the
@@ -116,6 +120,11 @@ describe data in a Seto program.
 | method | a function defined inside a class; it receives the object as `self` |
 | constructor | the `__init__` method, or the one the compiler writes for you |
 | special method | a method whose name starts and ends with two underscores, such as `__init__` or `__add__`, that the language calls for you |
+
+## Check your understanding
+
+Read the first class and separate the data each instance stores from the operations callers
+can perform. Then mark any method that needs to change that data.
 
 ## Summary
 

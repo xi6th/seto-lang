@@ -1,5 +1,9 @@
 # Enums and match
 
+Suppose a parser can return a number or an error message. Each outcome has its own useful
+data. Giving each outcome a variant lets the next part of the program check what happened
+before it tries to use the payload.
+
 A class says "a value has *all* of these fields". An *enum* says the opposite: "a value is *exactly one*
 of these alternatives". A traffic light is red, yellow or green, never two at once. A message is a quit
 request, or some text, or a move to a position. A result is either a success carrying a value or a
@@ -108,6 +112,11 @@ learn, which is also why error handling in Seto needs no special syntax.
 | pattern | the part after `case`, describing the shapes it accepts |
 | arm | one `case` with its body |
 | exhaustive | covering every possible value, which the compiler requires |
+
+## Check your understanding
+
+Model two possible outcomes of one operation as variants. Identify the data specific to each
+outcome before deciding which payloads to attach.
 
 ## Summary
 

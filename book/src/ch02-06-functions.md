@@ -1,5 +1,9 @@
 # Functions
 
+A function gives a name to a piece of work you want to call again. Read the signature as a
+promise from the function to its caller. It names the values you can hand in and, when there
+is a return type, the kind of value you get back.
+
 Functions are the main way to organise a Seto program. You have already used one, `print`, and you have
 seen the `def` keyword that defines new ones. This page covers everything about functions that does not
 involve ownership of strings and lists (that is the subject of [chapter 3](ch03-00-ownership.md)):
@@ -521,6 +525,11 @@ Output:
 `shadow` returns its own local `total`, so the global stays at 10. Globals are convenient for small
 programs, but prefer parameters and return values when a program grows: a function that only uses its
 arguments is easier to understand and to test.
+
+## Check your understanding
+
+Call a function once with its default argument and once with that argument supplied by name.
+Trace how each call binds the parameters before it reaches the body.
 
 ## Summary
 

@@ -1,5 +1,9 @@
 # Reading the Generated Assembly
 
+At first, pick one question for each listing, such as where a result goes or where a function
+call happens. Even a short listing has several jobs mixed together, and one question gives you
+a way to find the instructions that matter.
+
 The most direct way to understand what a program does is to read the machine code the compiler wrote for it.
 It is less hard than it sounds: Seto's output follows a small number of patterns, labels and comments say what
 each part is for, and the compiler has switches that add the information you would otherwise have to
@@ -557,6 +561,11 @@ test because the checker has proved the match covers every case.
 * Add a `Point.scale` method that multiplies a field and find its `imul` and the `mov [rdi + 32], ...` store.
 * Build with `seto build prog.seto --release` and look for the `jo`: none of them remain.
 * Run `SETO_DEBUG_LEAKS=1` on a program of yours; a clean program prints nothing.
+
+## Check your understanding
+
+Choose one small function and emit assembly before and after changing its body. Find the
+corresponding instructions and explain the difference in terms of the source change.
 
 ## Summary
 

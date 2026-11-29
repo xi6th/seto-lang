@@ -1,5 +1,9 @@
 # Threads and I/O
 
+A program reading from a file or waiting on another thread can spend time waiting for the
+operating system. Trace one request and pay attention to the result that causes the runtime to
+keep working, finish normally or report an error.
+
 A program is only useful if it can do two things beyond computing: run several things at once, and talk to
 the world outside the process. On Linux both come down to the kernel. A thread is a task the kernel
 schedules; a file, a terminal and a network connection are file descriptors the kernel owns. Other
@@ -483,6 +487,11 @@ runtime's tests do not depend on the real network. Two environment variables, `S
 test suite starts a fake DNS server on a high port. That server answers with deliberately awkward data:
 CNAME chains, truncated answers, a dropped query, a wrong identifier first. The resolver is checked
 against every one of them.
+
+## Check your understanding
+
+Follow one file read through the runtime. Identify the difference between successfully
+reaching the end of the file and encountering an operating-system error.
 
 ## Summary
 

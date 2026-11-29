@@ -1,5 +1,8 @@
 # Defining and Satisfying Protocols
 
+When a type fails to satisfy a protocol, compare the signatures line by line. The name might
+match while a parameter type, the return type or the receiver still disagrees.
+
 ## Defining a protocol
 
 A protocol is a class whose base is `Protocol`. Its body lists methods. A method that every implementing
@@ -367,6 +370,11 @@ Output:
 10
 8
 ```
+
+## Check your understanding
+
+Add a second class with the same required method and use it with the same caller. Compare the
+signatures, including the receiver, before comparing the method bodies.
 
 ## Summary
 

@@ -1,5 +1,9 @@
 # Guards, Or-Patterns and Nested Patterns
 
+Sometimes two values have the same shape and you only want to handle one of them specially. A
+guard lets the pattern pick the shape and the condition check the extra rule. Keep the broader
+case in mind when you place the guarded arm.
+
 The basic patterns from the previous page cover a lot, but real programs need three more tools:
 
 * a **guard**, an extra condition on an arm (`case n if n > 100:`);
@@ -396,6 +400,10 @@ actually be missed.
 
 ## Putting the pieces together
 
+Read a combined pattern from the outside in. First identify the variant. Then find what the
+inner patterns test or bind. Read the guard last, since it can use the names that have just
+been bound.
+
 All three tools combine. The arm below uses a nested pattern, an or-pattern and a guard at once:
 
 ```seto
@@ -434,6 +442,11 @@ walk
 pause 3
 stop
 ```
+
+## Check your understanding
+
+Use one arm for a pattern with a guard and another for the same shape without the guard. Test
+a value on either side of the guard condition to see which arm runs.
 
 ## Summary
 

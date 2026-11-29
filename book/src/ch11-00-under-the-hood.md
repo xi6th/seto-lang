@@ -1,5 +1,9 @@
 # Under the Hood
 
+Keep a one-line Seto program on hand here. You'll follow that same line through the compiler,
+the executable and the runtime, so each new layer has a familiar piece of source to come back
+to.
+
 Every other chapter of this book treats Seto as a language: what you can write and what it means. This
 chapter opens the box. It explains what the machine actually does when you run `seto hello.seto`, from
 the first byte the compiler reads to the last system call the program makes.
@@ -145,6 +149,11 @@ Everything in this chapter can be reproduced with commands you already have. The
 | `setoc --emit-runtime -o rt.s` | the assembly of the whole runtime |
 | `objdump -d -M intel prog` | the machine code in the finished executable |
 | `readelf -h prog`, `nm prog`, `size prog` | the shape of the executable |
+
+## Check your understanding
+
+Build the same small program once for execution and once for assembly inspection. Identify
+which output the operating system runs and which output you can read as compiler text.
 
 ## Summary
 

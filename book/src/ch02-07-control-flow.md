@@ -1,5 +1,9 @@
 # Control Flow
 
+Try following a loop with a pencil the first time through. Write down the condition and the
+current variable values, then update them after one pass. A few turns are usually enough to
+see why the loop stops or why it keeps going.
+
 Programs become useful when they can decide things and repeat things. This page covers the three tools for
 that: `if` for making decisions, `while` for repeating until a condition changes, and `for` for repeating
 over a range of numbers or over the items of a collection. `match`, which chooses between many shapes of
@@ -559,6 +563,11 @@ Output:
 23
 29
 ```
+
+## Check your understanding
+
+Take the example with a loop and choose inputs that exercise the normal path, a skipped
+iteration and an early break. Trace the condition before each iteration.
 
 ## Summary
 

@@ -1,5 +1,9 @@
 # Mutex and Atomic
 
+If the shared job is incrementing one counter, focus on that single update. If the job is
+moving a value between two fields while preserving their total, protect the whole change with
+the same lock.
+
 Channels move values between threads, but sometimes several threads need to work on one *shared* value: a
 counter, a table of results, a log. Seto has two tools for that.
 
@@ -219,6 +223,11 @@ always 10.
 
 Prefer the first and last: giving each thread its own data and collecting results through a channel needs no
 shared state at all, and is the easiest to reason about.
+
+## Check your understanding
+
+For a counter, identify the shared update that must happen atomically. For a set of related
+fields, identify the whole sequence that needs protection under one lock.
 
 ## Summary
 

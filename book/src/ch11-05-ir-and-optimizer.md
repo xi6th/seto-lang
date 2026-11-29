@@ -1,5 +1,9 @@
 # The IR and the Optimizer
 
+Start with the answer the program must produce, including its behavior at numeric limits. Then
+compare two assembly listings to see how the compiler preserves that behavior with fewer
+instructions or memory accesses.
+
 The code generator of the previous page is simple on purpose, and simple code is slow code. For
 `a + b` it writes fifteen instructions, spills the arguments to memory, and pushes and pops a temporary.
 This page is about the machinery that turns that into the single `add` a person would write, and about how
@@ -502,6 +506,10 @@ the top-level variables of `main`, when no other function mentions them.
 
 ## Staying correct
 
+If you change an optimization, compare the optimized and unoptimized behavior on both ordinary
+inputs and boundaries. For a checked addition, ordinary inputs tell you the result survived
+and the overflow case tells you the check survived.
+
 An optimizer that is fast and wrong is worse than none, so the compiler is checked against itself.
 
 * **Traps are meaning.** No pass may remove, reorder or add an operation that can trap, and constant folding
@@ -523,6 +531,11 @@ they run as stack-machine code with the peephole passes only. The compiler does 
 beyond inlining, no loop vectorization, and no common-subexpression elimination across blocks. The
 single-pass design of the checker (page 4) is why the IR is attached after checking, not in front of it.
 Extending the IR to cover more types is the largest piece of planned work.
+
+## Check your understanding
+
+Compare the output of the same program compiled with optimization enabled and disabled. Check
+the output first, then inspect the assembly to see which instructions changed.
 
 ## Summary
 

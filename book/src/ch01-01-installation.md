@@ -1,5 +1,9 @@
 # Installation
 
+Before downloading anything, run `uname -m` to check the architecture of the Linux environment
+where you plan to run Seto. The prebuilt release in this guide targets `x86_64`. You'll use
+the verification commands below to check the installation from that same environment.
+
 This page installs `seto` and its compiler `setoc`. There are two ways: download a **prebuilt release**
 (the quick way, and the one most people want) or **build from source**. Either way you end up with the
 same two programs in the same place.
@@ -170,6 +174,10 @@ If you installed the editor extension, remove it from the Extensions panel of yo
 
 ## When something goes wrong
 
+If the shell reports that it cannot find the command, start with the installation location and
+your `PATH`. Once `seto` starts, a message about a missing assembler or linker is a different
+problem. You can solve these in order without reinstalling everything.
+
 **`seto: command not found`.** The programs are installed, but the folder is not on your `PATH`. Add this
 line to `~/.bashrc` (or your shell's equivalent) and open a new terminal:
 
@@ -186,6 +194,12 @@ again. If you are behind a proxy, make sure `curl` is configured for it.
 
 **``could not run `setoc` ... (is setoc installed next to seto, or in PATH?)``.** `seto` could not find the
 compiler. Keep `setoc` in the same folder as `seto`, or set the `SETOC` variable to its full path.
+
+## Check your understanding
+
+Before continuing, open a fresh terminal and repeat the verification commands above. This
+checks that a new shell can find the tools, which matters if the installer just changed your
+shell configuration.
 
 ## Summary
 

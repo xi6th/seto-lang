@@ -1,5 +1,8 @@
 # Hello, World!
 
+Type the greeting yourself and make it say something you would actually say. When you run the
+file, your text gives you a quick way to tell that the command found the file you just saved.
+
 With Seto installed, it is time to write a program. The tradition is to start by printing a greeting, and
 there is a good reason: it exercises the whole toolchain (writing, compiling, running) with the least
 possible code.
@@ -339,6 +342,12 @@ main.seto: error: line 2: tabs are not allowed, indent with spaces
 In every case the compiler stopped before producing a program, so nothing ran. The first line of each
 message names the file (here `main.seto`), the line number, and the problem. The next two lines repeat the
 source line with `^` marks under it.
+
+## Check your understanding
+
+Change the greeting, rebuild the saved executable, and run it again. Then change the source a
+second time and run the executable without rebuilding. Predict which greeting each invocation
+prints.
 
 ## Summary
 

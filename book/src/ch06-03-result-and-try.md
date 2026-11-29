@@ -1,5 +1,9 @@
 # Result and the try_ Method
 
+Follow the error path before following the success path. A failing call can return through
+`try_` immediately, so later lines in that function may never run. The caller then receives
+the reason and decides what to do with it.
+
 `Option` says "there may be nothing". Often that is not enough: when something goes wrong, the caller wants
 to know *what*. A file that does not exist is different from a file that cannot be read; text that is not a
 number should say what it was. `Result[T, E]` carries that information.
@@ -432,11 +436,20 @@ loop, the example uses `match` and `return Err(e)` to pass the error up.
 
 ## Choosing between Option and Result
 
+Imagine handling the returned value in the caller. If all you need to decide is whether a
+value is present, `Option` gives you that decision. If the next step depends on why a call
+failed, put that reason in a `Result`.
+
 * Use **`Option`** when "no answer" is the whole story: a search that found nothing, a lookup of a key that
   is not there.
 * Use **`Result`** when the caller will want to know *why*: parsing, reading files, talking to a network.
 * Use **`panic`** (next page) for mistakes in the program itself, where there is nothing sensible for a
   caller to do.
+
+## Check your understanding
+
+Trace a successful value and an error through the example using `try_`. Mark the first
+statement skipped when the operation returns an error.
 
 ## Summary
 

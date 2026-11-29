@@ -1,5 +1,9 @@
 # Methods and self
 
+While reading a method, look at `self` before the other arguments. Its type answers whether
+the call reads the object, changes it, or receives ownership. You can often predict what the
+caller can do next from that one parameter.
+
 A method is a function defined inside a class. You call it with a dot, `account.deposit(50)`, and the
 object in front of the dot is passed to the method as its first parameter, conventionally called `self`.
 
@@ -454,6 +458,11 @@ prog.seto: error: line 10: 'named' is a classmethod: call it on the class, as An
 
 ## Choosing between the kinds of method
 
+A helpful first draft is to write the call the way you would want to read it six months from
+now. If the call describes an operation on one existing object, ask what access it needs to
+that object. If it describes work associated with the class as a whole, consider a static or
+class method.
+
 | You want | Write |
 |---|---|
 | to read the object | `def name(self, ...)` |
@@ -461,6 +470,11 @@ prog.seto: error: line 10: 'named' is a classmethod: call it on the class, as An
 | to consume the object | `def name(self: C, ...)` |
 | a function related to the class, with no object | `@staticmethod def name(...)` |
 | an alternative constructor | `@classmethod def name(cls, ...)` |
+
+## Check your understanding
+
+Write down the receiver type for a method that reports a value, a method that changes a field,
+and a method that takes ownership. Predict which calls leave the original object available.
 
 ## Summary
 

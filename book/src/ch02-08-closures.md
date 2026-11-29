@@ -1,5 +1,9 @@
 # Closures and Functions as Values
 
+Think of a helper that adds an adjustment chosen earlier. Returning a closure lets you hand
+that helper to another part of the program with the adjustment attached. Two closures made by
+the same function can remember different adjustments.
+
 So far a function has been something you define and call. In Seto a function is also a *value*: you can give
 it a name, store it in a list, pass it to another function and return it from one. Functions that take or
 return other functions are called *higher-order*, and they make it possible to separate *what* is done to each
@@ -557,6 +561,11 @@ example.seto: error: line 4: 'peek' takes a ref[...] or mut[...] parameter, so i
 ```
 
 Take the argument by value instead (`s: str`), or wrap the call in a lambda that does the borrowing itself.
+
+## Check your understanding
+
+Build two closures with different captured values and call them with the same argument.
+Predict their results from the values in their separate environments.
 
 ## Summary
 

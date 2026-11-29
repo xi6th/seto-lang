@@ -1,5 +1,9 @@
 # Tuples and Unpacking
 
+A function that computes a width and a height can return both in one tuple. The order gives
+each value its meaning. Unpacking into `width, height` at the call site makes that meaning
+visible in the rest of the program.
+
 A *tuple* groups a fixed number of values into one. Unlike a list, whose items all have the same type and whose
 length can change, a tuple has a fixed length and each position has its own type. A pair of a name and an age, a
 point with three coordinates, a result together with a status: these are the natural uses.
@@ -513,6 +517,11 @@ Option[tuple[str, i64]].Nothing
 ```
 
 The last example uses `Option`, which gets a [page of its own](ch06-02-option.md).
+
+## Check your understanding
+
+Return two numbers from a helper and unpack them at the call site. Name each result for the
+role it plays so you can tell their positions apart when they have the same type.
 
 ## Summary
 

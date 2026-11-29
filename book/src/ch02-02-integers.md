@@ -1,5 +1,9 @@
 # Integer Types
 
+The width of an integer determines how much it can hold. A byte-sized unsigned count has room
+for 0 through 255, so adding one to 255 forces the program to do something specific. That
+boundary is a good input to keep around when you test a numeric choice.
+
 An **integer** is a whole number: no fractional part, positive, negative or zero. Seto has eight integer
 types. They all work the same way; they differ only in how many bits they use, and therefore in the range
 of numbers they can hold, and in whether they can be negative.
@@ -388,6 +392,11 @@ print(f"{value ^ mask:08b} with bit 2 toggled off")
 
 ## No implicit mixing
 
+When two quantities have different integer types, choose the type in which the calculation
+should happen. Convert before the operation if you need a wider range for the intermediate
+result. Converting the final result happens after the arithmetic, which may already have
+overflowed.
+
 Seto never converts between integer types silently. Adding an `i64` and an `i32` is an error even though
 both are whole numbers, because the answer would have to be one type or the other and the compiler will
 not guess:
@@ -584,6 +593,11 @@ print(7 ** 2, 2 ** 0, 0 ** 0)
 - Avoid unsigned types for quantities that you subtract: `a - b` underflows below zero, which is an error,
   whereas a signed type simply goes negative.
 - Convert at the boundaries and compute in one type inside.
+
+## Check your understanding
+
+Try an addition near the upper limit of an unsigned type. Predict whether it fits before
+running it, then compare the default and release builds using the options described above.
 
 ## Summary
 

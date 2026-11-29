@@ -1,5 +1,9 @@
 # Operators and Dunder Methods
 
+Before adding an operator to a class, say what the operation means for two actual instances.
+Should equality include every field or only the identifier? A small example with two objects
+makes that decision visible to the person reading the method.
+
 Built-in types respond to `+`, `==`, `<`, `len(...)`, `x[i]` and `print(...)`. Your own classes can respond
 to them too. You teach a class an operator by defining a *special method* with a fixed name, and from
 then on the expression `a + b` means `a.__add__(b)`.
@@ -511,6 +515,11 @@ prog.seto: error: line 4: the special method __hash__ is not supported
      4 |     def __hash__(self) -> i64:
        |     ^^^^^^^^^^^^^^^^^^^^^^^^^^
 ```
+
+## Check your understanding
+
+Pick one operation your class can support, such as equality. Decide what it means for two
+instances before implementing the special method, then test both equal and unequal inputs.
 
 ## Summary
 

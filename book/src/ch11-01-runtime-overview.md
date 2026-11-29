@@ -1,5 +1,8 @@
 # The Runtime
 
+A call to print is a useful place to begin exploring the runtime. The generated program passes
+it a value, and runtime code handles the work of turning that value into output.
+
 A compiler can turn `a + b` into one instruction, but it cannot turn `print("hello")` into one. Printing
 needs memory for the line, a system call to write it, and a way to give the memory back afterwards. Strings,
 lists, dictionaries, floats that print as text, threads and files all need code like that. The **runtime**
@@ -336,6 +339,11 @@ They cover every intrinsic, the allocator, the memory routines, the string and l
 printer and parser, the math library, the thread primitives, the network resolver (against a fake DNS
 server that the test script starts on a local port) and more. Each runs twice, normally and with
 `SETO_DEBUG_LEAKS=1`, and the whole suite runs with the optimizer on and off.
+
+## Check your understanding
+
+Follow a call to print from generated code into the runtime. Distinguish the implementation
+compiled from Seto from the assembly that brings the process into the program.
 
 ## Summary
 

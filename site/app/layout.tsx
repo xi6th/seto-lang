@@ -12,7 +12,7 @@ export const metadata: Metadata = {
   title: { default: 'The Seto Programming Language', template: '%s · Seto' },
   description: 'The guide to Seto: a statically typed language that compiles straight to x86-64 machine code.',
 };
-export const viewport: Viewport = { themeColor: '#ecebe8' };
+export const viewport: Viewport = { themeColor: '#fbfaf8' };
 
 // Applies the saved reading preferences before first paint, so the page never flashes the wrong theme.
 const prefs = `try{var p=JSON.parse(localStorage.getItem('seto-reading')||'{}');var d=document.documentElement;

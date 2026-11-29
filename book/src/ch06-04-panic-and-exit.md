@@ -1,5 +1,9 @@
 # Panics and Exit Codes
 
+Think about what the caller can do next. A missing file might lead to a different path or a
+message asking for another file. A failed internal assertion tells you to investigate the
+program's assumptions.
+
 `Option` and `Result` are for failures a caller can reasonably deal with. Some failures are not like that:
 an index past the end of a list, an integer that does not fit its type, a `panic` that the programmer wrote
 because "this should never happen". These **stop the program** with a message. This page covers what they
@@ -295,6 +299,11 @@ $ echo $?
 | A mistake in the program, "cannot happen" | `panic`, `assert`, `unwrap` / `expect` |
 | The user gave bad input and the program should stop | print a message and `exit(code)` |
 | A condition that tests should confirm | `assert`, `assert_eq` |
+
+## Check your understanding
+
+Consider a missing input file and an impossible internal state separately. Decide which one a
+caller could recover from and which is evidence of a programming error.
 
 ## Summary
 

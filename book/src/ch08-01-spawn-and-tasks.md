@@ -1,5 +1,9 @@
 # Threads with spawn
 
+A task handle gives you a place to collect the result of work you started earlier. Look for
+something the original thread can do between spawning and joining. If it joins immediately, it
+waits before doing any other work.
+
 `spawn(function, arguments...)` starts the function on a new thread, passing it the arguments, and returns
 immediately with a `Task`. The calling thread carries on while the new one runs. `task.join()` waits until
 the task's function has returned.
@@ -329,6 +333,11 @@ Threads are real operating-system threads with their own stacks, so each one cos
 to start. They are the right tool for a handful to a few hundred concurrent jobs. For a large number of small
 jobs, start a fixed number of worker threads and give them the work through a channel; the
 [next page](ch08-02-channels.md) shows how.
+
+## Check your understanding
+
+Spawn a function that computes a number, then use the task handle to retrieve it. Identify
+which work the main thread can do before waiting for the result.
 
 ## Summary
 

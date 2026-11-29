@@ -1,5 +1,9 @@
 # Printing and Input
 
+When you type a number in a terminal, the program first receives text. A good way to follow an
+interactive example is to write down the line the user types, the value the program parses
+from it, and the text it ultimately prints.
+
 A program that cannot show its results or read what a user types is hard to use. This page covers both
 directions: **output** with `print` and f-strings, and **input** from the keyboard, from files piped into
 the program, from command-line arguments and from the environment.
@@ -558,6 +562,11 @@ seto report.seto | sort              # standard output into another program
 
 There is no separate function for writing to standard error; the runtime's own error messages are the
 only things that use it.
+
+## Check your understanding
+
+Use a custom separator in a call to `print`, then change only its line ending. Look at where
+the second call's output begins.
 
 ## Summary
 

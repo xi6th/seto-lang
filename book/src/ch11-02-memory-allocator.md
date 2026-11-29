@@ -1,5 +1,9 @@
 # Memory and the Allocator
 
+Follow a list and its backing storage separately. A list can own values that need cleanup of
+their own. When the list is dropped, the runtime has to account for those values as well as
+the memory that held them.
+
 Numbers, booleans and floats live in registers and in the function's stack frame; they cost nothing to
 create and nothing to free. Strings, lists, dictionaries, class instances and enum values are different:
 their size is not known when the program is compiled, and they may outlive the function that made them.
@@ -437,6 +441,11 @@ Putting the pieces together, for a program that builds a string in a loop:
    for a block above 256 KiB.
 
 For a typical program the number of memory system calls is tiny compared with the number of allocations.
+
+## Check your understanding
+
+Trace an owned list from allocation to scope exit. Identify when its elements need to be
+dropped and when its backing memory can be returned to the allocator.
 
 ## Summary
 

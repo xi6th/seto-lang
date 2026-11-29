@@ -1,5 +1,9 @@
 # Strings
 
+Picture a program reading a name from a file. The whole name is useful as text, but an index
+into it identifies a byte. This distinction starts to matter as soon as the name contains a
+letter encoded in more than one byte.
+
 A **string** is a piece of text, and its type is `str`. Programs are full of text: names, messages, file
 contents, the words a user types. This page covers writing strings, taking them apart, putting them
 together, and how Seto treats them in memory, which is a little different from numbers.
@@ -455,6 +459,10 @@ Hi
 
 ## Strings and ownership
 
+When a function only needs to read a name, a read-only borrow lets you keep using the same
+string in the caller. If the function needs to keep the name in an object, think about which
+part of the program should own it after the call.
+
 Strings are the first values in this book that can be *large*, and Seto does not copy them behind your
 back. Instead every string has exactly **one owner**: one variable that is responsible for it. Assigning a
 string to another variable, or passing it to a function, **moves** it. The old name can no longer be used:
@@ -526,6 +534,11 @@ print(a + 2, b * 2.0)
 ```text
 42 5.0
 ```
+
+## Check your understanding
+
+Use the slicing examples to extract a prefix of an ASCII string. Repeat with a non-ASCII
+string and compare what the byte length tells you about where character boundaries fall.
 
 ## Summary
 

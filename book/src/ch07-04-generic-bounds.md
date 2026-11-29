@@ -1,5 +1,9 @@
 # Generic Bounds
 
+A bound says what a generic function can assume about its type parameter. Use the requirement
+to explain why the function body can call a particular method even though the concrete type is
+chosen at the call site.
+
 [Generic functions](ch06-01-generic-functions-and-classes.md) accept any type for a type parameter, which is
 too permissive when the body needs the type to *do* something. A **bound** requires a type parameter to
 satisfy a protocol:
@@ -315,6 +319,11 @@ Output:
 A good rule: use a **bound** when the function works on objects of one class at a time, such as a helper
 that is called in a hot loop, and a **protocol value** when the program has to handle several classes side
 by side, as in a collection or a field.
+
+## Check your understanding
+
+Write the same requirement as a generic bound and as a protocol-typed parameter. Identify
+where the concrete type is known in each design.
 
 ## Summary
 

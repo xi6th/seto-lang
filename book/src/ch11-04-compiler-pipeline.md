@@ -1,5 +1,9 @@
 # The Compiler Pipeline
 
+When you get a compiler diagnostic, ask what the compiler had to know to produce it. An
+indentation problem can be spotted early. A move error depends on knowing how a value was used
+along the path to that line.
+
 `setoc` turns a text file into a machine-code executable in about sixteen milliseconds for a small program.
 This page follows the file through every stage, in the order the compiler runs them: what each stage reads,
 what it produces, and where the code lives. The next two pages go deeper into the optimizer and into reading
@@ -365,6 +369,11 @@ Adding a feature touches the same stages in order: the lexer and parser (every w
 a case for a new node: `modules.rs`, `generics.rs` and `closures.rs` among them); the checker and code
 generator; a runtime function if the feature needs one; tests; and a section of this book. The checklist in
 `CONTRIBUTING.md` lists them.
+
+## Check your understanding
+
+Choose one diagnostic, such as an unexpected token or a move error. Identify which stage has
+enough information to detect it and where to start reading the compiler.
 
 ## Summary
 

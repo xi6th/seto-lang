@@ -1,5 +1,9 @@
 # Common Programming Concepts
 
+When a program feels hard to read, pick one expression and ask what value it produces. Then
+ask where that value goes. You can use those two questions to follow everything from a line of
+arithmetic to a loop that fills a list.
+
 This chapter covers the ideas that nearly every program uses: values, variables, numbers, text, decisions,
 repetition and functions. They are the vocabulary of programming, and almost everything later in the book
 is built from them. Each page introduces a few ideas, shows them in small runnable programs, and explains
@@ -116,6 +120,11 @@ main.seto: error: line 3: '*' needs both sides to have the same type, found i64 
 
 The message reads "there are no implicit conversions: convert one side", and the fix is to say what you
 mean, `f64(count) * price`. You will see this message again and know exactly what it asks for.
+
+## Check your understanding
+
+Read one example from top to bottom and label each line as a definition, an assignment or a
+call. Identify the values each expression produces before running it.
 
 ## Summary
 

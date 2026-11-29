@@ -1,5 +1,9 @@
 # Editor Support
 
+If a line is underlined in your editor, run the file in a terminal and compare the message
+with what the editor shows. You can use the terminal output to check which file the compiler
+received and where it first got stuck.
+
 Seto source files are plain text, so any editor can edit them. This page covers two things: the official
 extension for **Visual Studio Code**, which adds colours, snippets, error markers and a Run button, and the
 few settings to make **any other editor** comfortable.
@@ -183,6 +187,11 @@ Any editor works if it handles two things well:
 Because errors are plain text of the form `file: error: line N: message`, followed by the source line,
 most editors can jump to them if you run `seto check file.seto` from their built-in terminal or build
 command.
+
+## Check your understanding
+
+Open your greeting in the editor and verify that it is recognized as Seto. Run the same file
+in a terminal to confirm that the editor and shell are using the intended toolchain.
 
 ## Summary
 

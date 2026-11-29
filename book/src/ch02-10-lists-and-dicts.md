@@ -1,5 +1,9 @@
 # Lists and Dictionaries
 
+If you're storing a queue of songs, position is part of the data. If you're storing a play
+count per song, the song name or ID is the natural way in. That difference helps you decide
+between a list and a dictionary before writing any code.
+
 Two collections cover most of what programs store: a *list*, an ordered sequence of items, and a *dictionary*,
 a table that looks values up by key. This page introduces both and shows how they fit with the rest of the
 language. The complete catalogue of their methods is in [List Methods](ch09-02-lists.md) and
@@ -642,6 +646,12 @@ true
 Dictionaries with heap values, such as strings or lists, can only be read in place: `d["k"]` can be printed,
 measured or compared, but a string or list value cannot be moved out of a dictionary into a variable. Use
 `.clone()` on the value to get one.
+
+## Check your understanding
+
+Represent the same data once as a list and once as a dictionary. Try to retrieve an item by
+position and then by a stable name. Choose the representation that matches the lookup the
+program needs.
 
 ## Summary
 

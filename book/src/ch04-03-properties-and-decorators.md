@@ -1,5 +1,9 @@
 # Properties and Decorators
 
+If a value such as area can be computed from fields you already store, a property gives
+callers a name for it. Change one underlying field and the next read can reflect the change
+without keeping a second stored value in sync.
+
 A *decorator* is a line that starts with `@` and sits directly above a method or class. It tells the
 compiler something about the definition that follows. You have already met two, `@staticmethod` and
 `@classmethod`, in [Methods and self](ch04-02-methods.md). This page covers the rest:
@@ -328,6 +332,11 @@ Derived(id=3, label='named', extra=2.0)
 ```
 
 The constructor of `Derived` takes the base fields first (`id`, `label`) and then its own (`extra`).
+
+## Check your understanding
+
+Use a property for a value derived from two fields. Change one field and read the property
+again to see how it reflects the current object state.
 
 ## Summary
 

@@ -1,5 +1,9 @@
 # Ownership in Branches and Loops
 
+A move inside a branch matters to the code below it. Read the later line from each possible
+path into it. If one path has already transferred the value, that path explains why the
+compiler questions the later use.
+
 Ownership rules are easy to follow in straight-line code: a value moves on one line and is gone on the next.
 Real programs branch and loop, and then one line may or may not run, or may run many times. This page explains
 how the compiler follows ownership through `if`, `while`, `for` and `match`, which programs it accepts, and
@@ -661,6 +665,11 @@ the move. Then ask in turn:
 4. Is the move at the very end of the path? Add `break` or `return` after it so that nothing can follow.
 5. Are you changing a collection while looping over it? Build the result separately, or loop over a clone or the
    indexes.
+
+## Check your understanding
+
+Draw the two paths through an example branch that can move a value. At the join, check whether
+the value is available along each path before trying to use it again.
 
 ## Summary
 

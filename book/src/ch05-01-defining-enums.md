@@ -1,5 +1,8 @@
 # Defining Enums
 
+A variant name tells you the shape of its payload. Read it together with the values you pass
+when constructing it, the same way you read a function name with its arguments.
+
 An enum is declared like a class whose base is `Enum`. The body lists the *variants*, one per line, each
 written `Name: payload`. This page covers the three kinds of payload, how to create enum values, how to add
 methods, and how enums fit together with the rest of the language.
@@ -429,6 +432,11 @@ is freed.
 An enum may take type parameters, written in brackets after its name: `class Option[T](Enum)` is how
 `Option` itself is defined, with `Some: T` and `Nothing: None`. Generics have their own chapter; see
 [Generics, Option and Result](ch06-00-generics-option-result.md).
+
+## Check your understanding
+
+Construct two variants with different payloads and pass them to the same helper. Describe what
+the helper can assume about the enum before it checks the variant.
 
 ## Summary
 
