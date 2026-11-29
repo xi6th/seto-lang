@@ -505,7 +505,9 @@ impl Gen {
             .filter(|n| self.globals[*n].is_heap())
             .map(|n| format!("    mov rdi, [rip + {}]\n    call rt_drop\n", Self::global_sym(n)))
             .collect();
-        let mut text = text.replace("    #GLOBALS#\n", &drops);
+        let marker = "    #GLOBALS#\n";
+        let main_len = if self.runtime { main_len } else { main_len - marker.len() + drops.len() }; // the drops grew main
+        let mut text = text.replace(marker, &drops);
         text.push_str(&self.fn_value_text());
         text = self.place_outlines(text, main_len);
         let mut descriptors = self.descriptor_text();
@@ -573,6 +575,10 @@ impl Gen {
             let shared = o.globals.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)) || mentions_symbol(&extra, &Self::global_sym(g)))
                 || o.read_only.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)));
             if shared {
+                if std::env::var("SETOC_IR_DEBUG").is_ok() {
+                    eprintln!("loop {k} not outlined: shares {:?} / {:?}", o.globals, o.read_only);
+                    for g in o.globals.iter().chain(&o.read_only) { if let Some(i) = others.find(&Self::global_sym(g)) { eprintln!("  others[{i}]: {:?}", &others[i.saturating_sub(200)..(i + 80).min(others.len())]); } }
+                }
                 text = text.replace(&marker, &o.orig);
             } else {
                 text = text.replace(&marker, &o.call);
@@ -1334,6 +1340,9 @@ impl Gen {
     /// end can compile it as a function of its own, leave a marker (see `Outline`).
     fn try_outline(&mut self, s: &Stmt, start: usize) {
         if self.depth != 0 {
+            if std::env::var("SETOC_IR_DEBUG").is_ok() {
+                eprintln!("loop not outlined: depth {}", self.depth);
+            }
             return;
         }
         let outer: HashMap<String, crate::ir::T> = self.globals.iter().filter_map(|(n, t)| crate::ir::to_t(t).map(|t| (n.clone(), t))).collect();
@@ -1341,7 +1350,12 @@ impl Gen {
         let calls = self.ir_calls(&world);
         let sym = format!("seto_loop_{}", self.outlines.len());
         let env = crate::ir::Env { checked: self.checked, sym: &sym, calls: &calls, outer: &outer, init: &self.main_consts, world: &world };
-        let Some((c, globals)) = crate::ir::compile_loop(s, &env) else { return };
+        let Some((c, globals)) = crate::ir::compile_loop(s, &env) else {
+            if std::env::var("SETOC_IR_DEBUG").is_ok() {
+                eprintln!("loop not outlined: IR refused it");
+            }
+            return;
+        };
         let func = self.finish_ir(c);
         let orig = self.body.split_off(start);
         let k = self.outlines.len();
