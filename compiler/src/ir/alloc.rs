@@ -275,6 +275,20 @@ pub fn allocate(f: &IrFunc) -> Alloc {
             }
         }
     }
+    let mut hint: Vec<Option<V>> = vec![None; nv];
+    for blk in &f.blocks {
+        for i in &blk.insts {
+            let src = match i {
+                Inst::Mov(_, Val::V(a)) | Inst::Bin(_, _, Val::V(a), _) | Inst::Neg(_, Val::V(a)) | Inst::Compl(_, Val::V(a)) | Inst::NotB(_, Val::V(a)) => Some(*a),
+                _ => None,
+            };
+            if let (Some(a), Some(d)) = (src, def(i)) {
+                if hint[d].is_none() && a != d {
+                    hint[d] = Some(a);
+                }
+            }
+        }
+    }
     let mut loc = vec![Loc::Unused; nv];
     // a parameter nothing reads needs no register (its only touch is the entry definition)
     let mut order: Vec<V> = (0..nv).filter(|&v| start[v] != usize::MAX && !(v < f.nparams && end[v] == 1)).collect();
@@ -301,7 +315,18 @@ pub fn allocate(f: &IrFunc) -> Alloc {
         }
         // an f64 takes an SSE register, anything else a general one (a callee-saved one when it crosses a call)
         let ok = |r: &str| if fl { r.starts_with("xmm") } else { !r.starts_with("xmm") && (!crosses || is_cs(r)) };
-        let pick = XR.iter().chain(CR.iter()).chain(CS.iter()).find(|&&r| free.contains(&r) && ok(r)).copied();
+        // a parameter prefers the register it arrives in
+        let arg = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"].get(v).copied().filter(|_| v < f.nparams && !fl);
+        // a result prefers the register of the first operand of the instruction that computes it (when that
+        // operand is not needed afterwards): the emitter then needs no move
+        let hinted = hint[v].and_then(|src| match loc[src] {
+            Loc::Reg(r) if free.contains(&r) && ok(r) => Some(r),
+            _ => None,
+        });
+        let pick = arg
+            .filter(|r| free.contains(r) && ok(r))
+            .or(hinted)
+            .or_else(|| XR.iter().chain(CR.iter()).chain(CS.iter()).find(|&&r| free.contains(&r) && ok(r)).copied());
         match pick {
             Some(r) => {
                 free.retain(|&x| x != r);

@@ -28,6 +28,13 @@ struct E<'a> {
     needs_div0: bool,
     /// Shrink-wrapping: the block that saves the callee-saved registers and the blocks that restore them.
     wrap: Option<(usize, Vec<bool>)>,
+    /// 64-bit constants kept in registers the allocator left free (loaded once, in the prologue).
+    consts: HashMap<i64, &'static str>,
+    /// The frame (`push rbp` ...) is only set up behind the wrap block: the early-exit path is a bare `ret`.
+    defer_frame: bool,
+    /// Liveness at the end of each block, and the instruction being emitted (block, index).
+    live_out: Vec<Vec<bool>>,
+    at: (usize, usize),
     /// How often each register is read and written in the whole function.
     reads: Vec<usize>,
     defs: Vec<usize>,
@@ -51,9 +58,54 @@ pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
             reads[u] += 1;
         }
     }
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, reads, defs, fused: None };
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None };
     e.function();
     Compiled { text: e.out, msgs: f.msgs.clone(), needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
+}
+
+/// The wide constants of the multiply-and-compare sequences that sit inside loops, and the free registers to
+/// keep them in. Only for a function without calls (every candidate register is caller-saved).
+fn choose_consts(f: &IrFunc, a: &Alloc) -> HashMap<i64, &'static str> {
+    let mut out = HashMap::new();
+    if f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Call(..)))) {
+        return out;
+    }
+    let depth = super::range::loop_depth(f);
+    let mut weight: HashMap<i64, u64> = HashMap::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        if depth[bi] == 0 {
+            continue;
+        }
+        let w = 10u64.pow(depth[bi].min(4));
+        for i in &b.insts {
+            let wide: Vec<i64> = match i {
+                Inst::DivTest(_, _, c) => {
+                    let (inv, _, limit) = crate::optimize::divisibility_test(*c);
+                    vec![if inv == 1 { 0 } else { inv as i64 }, limit as i64]
+                }
+                Inst::Bin(_, BinOp::UDiv | BinOp::UMod, _, Val::Imm(c)) if *c & (*c - 1) != 0 => vec![crate::optimize::unsigned_magic(*c as u64).0 as i64],
+                _ => vec![],
+            };
+            for k in wide {
+                if !fits32(k) {
+                    *weight.entry(k).or_insert(0) += w;
+                }
+            }
+        }
+    }
+    let used: Vec<&str> = a.loc.iter().filter_map(|l| if let super::alloc::Loc::Reg(r) = l { Some(*r) } else { None }).collect();
+    let mut free: Vec<&'static str> = super::alloc::CR.iter().copied().filter(|r| !used.contains(r)).collect();
+    let mut ks: Vec<(i64, u64)> = weight.into_iter().collect();
+    ks.sort_by_key(|&(k, w)| (std::cmp::Reverse(w), k));
+    for (k, _) in ks {
+        match free.pop() {
+            Some(r) => {
+                out.insert(k, r);
+            }
+            None => break,
+        }
+    }
+    out
 }
 
 fn fits32(n: i64) -> bool {
@@ -194,13 +246,18 @@ impl E<'_> {
         let slots = self.a.nspill + self.a.saved.len();
         let frame = (slots * 8).div_ceil(16) * 16;
         let _ = writeln!(self.out, "{}:", f.sym);
-        self.line("push rbp");
-        self.line("mov rbp, rsp");
-        self.line("# seto-ir");
-        if frame > 0 {
-            self.line(&format!("sub rsp, {frame}"));
-        }
         self.wrap = self.check_wrap();
+        self.defer_frame = self.wrap.is_some() && self.no_spill_outside_wrap();
+        if self.defer_frame {
+            self.line("# seto-ir");
+        } else {
+            self.line("push rbp");
+            self.line("mov rbp, rsp");
+            self.line("# seto-ir");
+            if frame > 0 {
+                self.line(&format!("sub rsp, {frame}"));
+            }
+        }
         if self.wrap.is_none() {
             self.save_regs();
         }
@@ -216,9 +273,21 @@ impl E<'_> {
             }
         }
         self.parallel_move(moves);
+        let mut kept: Vec<(i64, &'static str)> = self.consts.iter().map(|(k, r)| (*k, *r)).collect();
+        kept.sort();
+        for (k, r) in kept {
+            self.line(&format!("mov {r}, {k}"));
+        }
         for (b, blk) in f.blocks.iter().enumerate() {
             let _ = writeln!(self.out, "{}:", self.block_label(b));
             if matches!(&self.wrap, Some((e, _)) if *e == b) {
+                if self.defer_frame {
+                    self.line("push rbp");
+                    self.line("mov rbp, rsp");
+                    if frame > 0 {
+                        self.line(&format!("sub rsp, {frame}"));
+                    }
+                }
                 self.save_regs();
             }
             // a divisibility test that only feeds this block's branch leaves its answer in the flags
@@ -232,6 +301,7 @@ impl E<'_> {
             let mut k = 0;
             while k < n {
                 let i = &blk.insts[k];
+                self.at = (b, k);
                 match (fuse, i) {
                     (Some(_), Inst::DivTest(_, a, c)) if k + 1 == n => self.div_test(*a, *c),
                     // `v += (x % c == 0)`: the test leaves its answer in the carry flag, which add-with-carry consumes
@@ -278,6 +348,30 @@ impl E<'_> {
             let m = mem(self.a.nspill + j);
             self.line(&format!("mov {m}, {r}"));
         }
+    }
+
+    /// Does the code outside the wrap region (the entry and the early exits) keep every value in a register?
+    /// Then it needs no frame, and the frame can be built behind the wrap block.
+    fn no_spill_outside_wrap(&self) -> bool {
+        let Some((_, region)) = &self.wrap else { return false };
+        let spilled = |v: V| matches!(self.a.loc[v], Loc::Spill(_));
+        if (0..self.f.nparams).any(spilled) {
+            return false;
+        }
+        for (b, blk) in self.f.blocks.iter().enumerate() {
+            if region[b] {
+                continue;
+            }
+            for i in &blk.insts {
+                if super::alloc::uses(i).into_iter().chain(super::alloc::def(i)).any(spilled) {
+                    return false;
+                }
+            }
+            if super::alloc::term_uses(&blk.term).into_iter().any(spilled) {
+                return false;
+            }
+        }
+        true
     }
 
     /// Shrink-wrapping (see `opt::shrink_wrap`) is used when no callee-saved register is written outside
@@ -586,6 +680,25 @@ impl E<'_> {
         };
         let (mut a, mut b) = (a, b);
         let mut tr = self.target(d);
+        // `d = a + b` into a register that is neither: one `lea` instead of a move and an add (no flags: only
+        // for the additions that cannot trap)
+        if matches!(op, BinOp::AddW) || (op == BinOp::Add && !self.f.checked) {
+            if let (Loc::Reg(dr), Some(ra)) = (self.a.loc[d], self.reg_of(a)) {
+                if !dr.starts_with("xmm") && dr != ra && self.reg_of(b) != Some(dr) {
+                    match self.src(b) {
+                        Src::Reg(rb) => {
+                            self.line(&format!("lea {dr}, [{ra} + {rb}]"));
+                            return;
+                        }
+                        Src::Imm(n) if fits32(n) => {
+                            self.line(&format!("lea {dr}, [{ra} + {n}]"));
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         // `b` already sits in the register the result is built in
         if self.reg_of(b) == Some(tr) && self.reg_of(a) != Some(tr) {
             if op.commutative() {
@@ -681,7 +794,10 @@ impl E<'_> {
         }
         let (m, shift) = crate::optimize::unsigned_magic(c as u64);
         self.load("rcx", sa);
-        self.line(&format!("mov rax, {}", m as i64));
+        match self.consts.get(&(m as i64)) {
+            Some(r) => self.line(&format!("mov rax, {r}")),
+            None => self.line(&format!("mov rax, {}", m as i64)),
+        }
         self.line("mul rcx");
         if shift > 0 {
             self.line(&format!("shr rdx, {shift}"));
@@ -701,19 +817,52 @@ impl E<'_> {
         self.store(d, "rax");
     }
 
+    /// Is `x` not read again after the instruction being emitted?
+    fn dead_after(&self, x: V) -> bool {
+        let (b, k) = self.at;
+        let blk = &self.f.blocks[b];
+        !self.live_out[b][x] && !blk.insts[k + 1..].iter().any(|i| super::alloc::uses(i).contains(&x)) && !super::alloc::term_uses(&blk.term).contains(&x)
+    }
+
     /// The comparison that decides divisibility by `c` (see `optimize::divisibility_test`): afterwards CF is
     /// set when `a` is NOT divisible (`jae`/`setae` mean divisible).
     fn div_test(&mut self, a: Val, c: i64) {
         let (inv, rot, limit) = crate::optimize::divisibility_test(c);
         let sa = self.src(a);
+        // a register nobody reads afterwards can be multiplied in place
+        let own = match (a, sa) {
+            (Val::V(x), Src::Reg(r)) if !r.starts_with("xmm") && self.dead_after(x) => Some(r),
+            _ => None,
+        };
+        if let (Some(w), Some(r)) = (own, self.consts.get(&(inv as i64)).copied()) {
+            if inv != 1 {
+                self.line(&format!("imul {w}, {r}"));
+                if rot > 0 {
+                    self.line(&format!("ror {w}, {rot}"));
+                }
+                match self.consts.get(&(limit as i64)) {
+                    Some(l) => self.line(&format!("cmp {l}, {w}")),
+                    None => {
+                        self.line(&format!("mov rcx, {}", limit as i64));
+                        self.line(&format!("cmp rcx, {w}"));
+                    }
+                }
+                return;
+            }
+        }
         if inv != 1 {
-            self.line(&format!("mov rax, {}", inv as i64));
-            match sa {
-                Src::Reg(r) => self.line(&format!("imul rax, {r}")),
-                Src::Mem(m) => self.line(&format!("imul rax, {}", mem(m))),
-                Src::Imm(_) => {
-                    self.load("rcx", sa);
-                    self.line("imul rax, rcx");
+            if let Some(r) = self.consts.get(&(inv as i64)).copied() {
+                self.load("rax", sa);
+                self.line(&format!("imul rax, {r}"));
+            } else {
+                self.line(&format!("mov rax, {}", inv as i64));
+                match sa {
+                    Src::Reg(r) => self.line(&format!("imul rax, {r}")),
+                    Src::Mem(m) => self.line(&format!("imul rax, {}", mem(m))),
+                    Src::Imm(_) => {
+                        self.load("rcx", sa);
+                        self.line("imul rax, rcx");
+                    }
                 }
             }
         } else {
@@ -722,8 +871,13 @@ impl E<'_> {
         if rot > 0 {
             self.line(&format!("ror rax, {rot}"));
         }
-        self.line(&format!("mov rcx, {}", limit as i64));
-        self.line("cmp rcx, rax");
+        match self.consts.get(&(limit as i64)) {
+            Some(r) => self.line(&format!("cmp {r}, rax")),
+            None => {
+                self.line(&format!("mov rcx, {}", limit as i64));
+                self.line("cmp rcx, rax");
+            }
+        }
     }
 
     /// When `next` is an arithmetic instruction reading `t`, the value just loaded from memory, emit it with the
@@ -937,8 +1091,10 @@ impl E<'_> {
                         let m = mem(self.a.nspill + j);
                         self.line(&format!("mov {r}, {m}"));
                     }
+                    self.line("leave");
+                } else if !self.defer_frame {
+                    self.line("leave");
                 }
-                self.line("leave");
                 self.line("ret");
             }
         }

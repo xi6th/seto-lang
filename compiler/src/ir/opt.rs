@@ -32,6 +32,21 @@ fn fixpoint(f: &mut IrFunc) {
 }
 
 pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
+    if !f.checked {
+        // nothing traps in a release build: say so, so that every pass treats the arithmetic as plain wrapping
+        for b in &mut f.blocks {
+            for i in &mut b.insts {
+                if let Inst::Bin(_, op, ..) = i {
+                    *op = match *op {
+                        BinOp::Add => BinOp::AddW,
+                        BinOp::Sub => BinOp::SubW,
+                        BinOp::Mul => BinOp::MulW,
+                        o => o,
+                    };
+                }
+            }
+        }
+    }
     fixpoint(f);
     if super::range::narrow(f, init) {
         fixpoint(f);
