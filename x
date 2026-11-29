@@ -8,6 +8,7 @@ case "$cmd" in
     test)   tests/run.sh "$@" ;;
     modes)  tests/run_modes.sh ;;
     docs)   tests/check_docs.sh ;;
+    book)   mdbook build book && echo "open target/book/index.html" ;;
     pkg)    tests/pkg/run.sh ;;
     stress) tests/stress_conc.sh "$@" ;;
     bench)  bench/run.sh "$@" ;;
@@ -19,7 +20,7 @@ case "$cmd" in
 usage: ./x <command>
   build   release build of setoc and seto     test   compile and run every test program
   modes   test suite with the optimizer on/off
-  docs    compile the examples in the docs    pkg    package manager integration tests
+  docs    compile the examples in the docs    book   build the website with mdBook (cargo install mdbook)    pkg    package manager integration tests
   bench   benchmarks against C and Python     fuzz   optimizer and ownership fuzzers
   stress  concurrency tests, many repetitions  (./x stress 200)
   lint    clippy                              all    everything CI runs

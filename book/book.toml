@@ -1,0 +1,23 @@
+[book]
+title = "The Seto Programming Language"
+authors = ["The Seto contributors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "../target/book"
+
+[output.html]
+default-theme = "light"
+preferred-dark-theme = "navy"
+git-repository-url = "https://github.com/xi6th/seto-lang"
+edit-url-template = "https://github.com/xi6th/seto-lang/edit/main/book/{path}"
+additional-js = ["theme/seto.js"]
+additional-css = ["theme/seto.css"]
+
+[output.html.search]
+enable = true
+limit-results = 20
+
+[output.html.playground]
+runnable = false

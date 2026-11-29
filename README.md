@@ -34,8 +34,9 @@ Hello, world!
 
 ## The language
 
-This is a short guide. [docs/TOUR.md](docs/TOUR.md) covers every feature in full, and every example in both
-files is compiled and run by the test suite.
+This is a short guide. [The Seto Programming Language](https://xi6th.github.io/seto-lang/) (the book, in
+[book/](book/src/SUMMARY.md)) covers every feature in full, and every example in both is compiled and run by
+the test suite.
 
 ### Numbers
 
@@ -419,7 +420,7 @@ snippets, error squiggles and a Run button.
 
 | Read | To learn |
 |---|---|
-| [docs/TOUR.md](docs/TOUR.md) | the whole language, one feature at a time |
+| [The book](https://xi6th.github.io/seto-lang/) | the whole language, one chapter per feature (source in [book/src](book/src/SUMMARY.md)) |
 | [docs/INSTALL.md](docs/INSTALL.md) | installing, running programs, the command line |
 | [docs/PACKAGES.md](docs/PACKAGES.md) | `seto` packages: manifests, dependencies, registries |
 | [docs/RUNTIME.md](docs/RUNTIME.md) | the runtime: allocator, threads, I/O, numbers |

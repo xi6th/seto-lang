@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 cargo build -q || exit 1
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 fail=0; n=0
-for doc in README.md docs/*.md; do
+for doc in README.md docs/*.md book/src/*.md; do
     [ -f "$doc" ] || continue
     awk -v dir="$tmp" -v base="$(basename "$doc" .md)" '
         /^```seto/ { inblock = 1; n++; file = sprintf("%s/%s_%02d.seto", dir, base, n); next }

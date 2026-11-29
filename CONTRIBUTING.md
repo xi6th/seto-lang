@@ -33,7 +33,7 @@ statically with no libc, so no C compiler is needed.
    `library/` when it can be written in the language. New runtime code is not written in C++.
 4. Tests in `tests/`: a `run-pass/<name>.seto` with its `.out`, plus a `compile-fail/` or `run-fail/`
    program with the expected message in its first line.
-5. A section in `docs/TOUR.md`. Every `seto` fence there is compiled by `./x docs`.
+5. A chapter or section in the book (`book/src/`). Every `seto` fence there is compiled by `./x docs`.
 
 ## Rules
 
@@ -74,7 +74,8 @@ tests/
   modules/  pkg/            module/package tests and the package-manager integration tests
   runtime/                  tests of the low-level layer and the runtime, linked without libc
   run.sh check_docs.sh run_modes.sh
-docs/                TOUR.md (the language), PACKAGES.md (the package manager), RUNTIME.md (the runtime), COMPILER.md (the compiler's stages and passes)
+book/                the book (mdBook): the language guide, built to a website; docs/ holds the pages it includes
+docs/                INSTALL.md, PACKAGES.md (the package manager), RUNTIME.md (the runtime), COMPILER.md (the compiler's stages and passes)
 examples/            small programs to read and run
 bench/               benchmarks against C and Python (bench/RESULTS.md)
 x                    one entry point: ./x build | test | modes | docs | bench | fuzz | all

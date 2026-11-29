@@ -1,0 +1,4 @@
+:root { --seto-accent: #e8590c; }
+.menu-title { font-weight: 600; }
+#menu-bar .icon-button:hover { color: var(--seto-accent); }
+.sidebar .chapter li.chapter-item a.active { color: var(--seto-accent); }

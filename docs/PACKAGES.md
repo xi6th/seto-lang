@@ -1,6 +1,6 @@
 # Packages and the `seto` tool
 
-`seto` is the package manager and build tool, the equivalent of Cargo for Seto. It reads a manifest
+`seto` is the package manager and build tool. It reads a manifest
 (`seto.toml`), resolves and downloads dependencies, records the exact versions in `seto.lock`, and calls
 the compiler (`setoc`) with everything it needs. It is written in Rust with no external crates, and needs
 only `tar`, `gzip`, and, for git and HTTP sources, `git` and `curl`.

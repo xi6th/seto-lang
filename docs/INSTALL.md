@@ -55,4 +55,4 @@ that file from source.
 
 ## Next
 
-Read the [tour](TOUR.md).
+Next, write your first program in the following chapter.
