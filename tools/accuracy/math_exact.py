@@ -1,4 +1,4 @@
-"""Exact references for tools/fuzz/math_diff.py: the value of a libm function as a Decimal, correct to
+"""Exact references for tools/accuracy/math_diff.py: the value of a libm function as a Decimal, correct to
 about 80 digits, so that rounding it to a double gives the correctly rounded result. Python's decimal
 module has exp, ln, log10 and sqrt; sin, cos, atan and the rest are built here from Taylor series, with
 pi to 560 digits (so the argument reduction is exact for every double)."""

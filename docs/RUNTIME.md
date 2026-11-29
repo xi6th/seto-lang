@@ -337,7 +337,7 @@ had; the two steps are not atomic across threads).
   the buffer, the reason being glibc's `strerror` text. Two quirks are kept on purpose because the C++
   had them: a read error after a successful open (a directory) ends the file, so reading a directory is
   `Ok("")`; and a short write is not reported.
-* **`rt_strerror(errno)`**: the table is a copy of glibc's texts for errno 0..133 (`tools/gen_strerror.py`
+* **`rt_strerror(errno)`**: the table is a copy of glibc's texts for errno 0..133 (`tools/tables/gen_strerror.py`
   regenerates it from the C library; an unassigned number is `Unknown error N`).
 * **`rt_env_get(name)`** looks in the environment block (`rt_getenv`); an empty name is never found.
   **`rt_args()`** builds the list of `argv[1..]`.
@@ -356,7 +356,7 @@ libc, so no `getaddrinfo`; the file contains everything a host name goes through
    for link-local addresses, found through `/sys/class/net/NAME/ifindex`, or a number). The fully
    qualified forms `1.` and `0x7f.` are read as numbers too, except 255.255.255.255 (glibc's quirk: that
    path is the old `inet_addr`). `tests/runtime/net_literal.seto` is generated from the C library's own
-   parser over about 640 strings (`tools/fuzz/gen_net_literal.py`), and agrees on all of them.
+   parser over about 640 strings (`tools/testgen/gen_net_literal.py`), and agrees on all of them.
 3. **`/etc/hosts`**: `address name alias...`, `#` comments, names compared without regard to case, both
    families.
 4. **DNS**, with the nameservers, `search`/`domain` list and `options ndots/timeout/attempts` of
@@ -430,7 +430,7 @@ No libc: every conversion between numbers and text, and the math library, is Set
   uses a double-double square root. Subnormal results are rounded once (`lm_scale_dd`). Special values
   follow C99 Annex F (signed zeros, `pow(-1, +-inf) = 1`, `pow(x, +-0) = 1`, domain errors give the default
   NaN). The series tails are summed in plain double where they are below 2^-52 of the result.
-  The constants and coefficients are generated, not typed (`tools/fuzz/gen_math_consts.py`,
+  The constants and coefficients are generated, not typed (`tools/tables/gen_math_consts.py`,
   `gen_strtod_table.py`).
 
   **Fast paths (Ziv's strategy).** The double-double code above is the slow path. In front of it each of
@@ -450,7 +450,7 @@ No libc: every conversion between numbers and text, and the math library, is Set
   `x` to the double-double `sqrt((1 - x)(1 + x))`. `pow` also returns early for the exponents 2, 1, -1 and
   0.5, whose correctly rounded power is a single multiplication, division or `sqrt`. hypot keeps the
   double-double method but in scalar code (a square and a square root of a double-double, no allocation).
-  The claimed bounds are checked, not assumed: `tools/fuzz/math_fast_err.py` patches the runtime to record
+  The claimed bounds are checked, not assumed: `tools/accuracy/math_fast_err.py` patches the runtime to record
   the pair at the point of the test and compares it with the exact value (largest relative error seen over 30 000 samples per function: between 2^-67.4 and 2^-68.4 for
   log, log2, log10, sin, cos, tan, atan, atan2, asin and acos, 2^-69.8 for exp, 2^-66.4 for pow, whose
   argument error is multiplied by `|y ln x|`; and 2^-60.0 for the first try of exp against its claim of
@@ -460,7 +460,7 @@ No libc: every conversion between numbers and text, and the math library, is Set
   fast paths also exposed one bug of the slow path: `atan(x)` returned `x` below 2^-26, but for
   `x` above about 1.3e-8 the cubic term `x^3/3` is more than half an ulp; the threshold is 2^-27 now.
 
-Accuracy, measured with `tools/fuzz/math_diff.py 8000 21` (glibc 2.41 through `ctypes`, plus exact decimal
+Accuracy, measured with `tools/accuracy/math_diff.py 8000 21` (glibc 2.41 through `ctypes`, plus exact decimal
 references for a subsample), over each function's whole domain, tiny and huge arguments, the neighbourhood
 of multiples of pi/2, of 1 and of the overflow and underflow limits, and the special values:
 
@@ -514,12 +514,12 @@ fused multiply-add, so a 60-operation evaluation costs what it costs. Floats in 
 (docs/COMPILER.md) would speed all of it up with no change to the library.
 
 Differential tools (all need the built `setoc`, and python3; none run in CI because they are long):
-`tools/fuzz/math_diff.py [n] [seed] [functions]` (libm; `SETOC_REF=/path/to/older/setoc` also compares with
+`tools/accuracy/math_diff.py [n] [seed] [functions]` (libm; `SETOC_REF=/path/to/older/setoc` also compares with
 that runtime bit for bit), `math_fast_err.py [n] [seed] [functions]` (the measured error of the fast paths
 against their claims), `check_math_literals.py` (the decimal literals of the fast paths against the generated
 constants they are copies of), `parse_diff.py [n] [seed]` (strtod and the
 printer, against Python's `float` and `repr`), `fmt_diff.py [n] [seed]` ({:.Nf}/{:e} against Python's `%`).
-The committed tests are generated by `tools/fuzz/gen_float.py` (Rust, Python and the reference C++
+The committed tests are generated by `tools/testgen/gen_float.py` (Rust, Python and the reference C++
 `ref_numfmt.cpp` as oracles) and `gen_math.py`.
 
 ### Starting a thread (`thread.s`)

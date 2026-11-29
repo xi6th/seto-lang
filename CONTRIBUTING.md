@@ -20,7 +20,10 @@ statically with no libc, so no C compiler is needed.
 | `library/` | the language's own library: prelude and standard library | Seto |
 | `runtime/` | what every program links with: the runtime in `core/*.seto`, hand-written assembly (`*.s`) | Seto and assembly |
 | `tools/seto/` | the package manager | Rust |
-| `tools/fuzz/` | test generators and fuzzers | Python |
+| `tools/fuzz/` | random-program fuzzers for the optimizer and the IR back end | Python |
+| `tools/testgen/` | generators of the committed test programs (expected output from an independent oracle) | Python |
+| `tools/tables/` | generators of the runtime's constant tables (libm, strtod, strerror) | Python |
+| `tools/accuracy/` | comparisons against exact values and glibc (libm, float formatting and parsing) | Python |
 | `tests/` | `run-pass`, `compile-fail`, `run-fail`, `modules`, `pkg`, `runtime`, and the runner scripts | Seto and shell |
 
 ## Adding a language feature
@@ -66,7 +69,8 @@ runtime/             what every program links with
   *.s                       hand-written assembly: `_start`, `rt_clone`, the SSE2 memory routines, list fast paths
 tools/
   seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
-  fuzz/                     test generators and fuzzers (Rust oracle, ownership, optimizer)
+  fuzz/  testgen/           fuzzers (optimizer, IR, ownership) and generators of the committed tests
+  tables/  accuracy/        generators of the runtime's constant tables; libm and float checks against glibc
 tests/
   run-pass/                 compile, run, diff the output and check for leaks
   compile-fail/             must be rejected with the expected message
@@ -74,7 +78,8 @@ tests/
   modules/  pkg/            module/package tests and the package-manager integration tests
   runtime/                  tests of the low-level layer and the runtime, linked without libc
   run.sh check_docs.sh run_modes.sh
-book/                the book (mdBook): the language guide, built to a website; docs/ holds the pages it includes
+book/                the book (mdBook, chapters ch01-.. ch11-..): the language guide, built to a website
+editors/vscode/      the VS Code extension (highlighting, snippets, squiggles, Run) and its .vsix
 docs/                INSTALL.md, PACKAGES.md (the package manager), RUNTIME.md (the runtime), COMPILER.md (the compiler's stages and passes)
 examples/            small programs to read and run
 bench/               benchmarks against C and Python (bench/RESULTS.md)
@@ -90,6 +95,6 @@ tests/pkg/run.sh      # the package manager (fake setoc for most checks, the rea
 cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
 ```
 
-`tools/fuzz/gen_numeric.py` and `tools/fuzz/gen_match.py` generate large test programs whose expected output
+`tools/testgen/gen_numeric.py` and `tools/testgen/gen_match.py` generate large test programs whose expected output
 comes from equivalent Rust (run with `rustc`); the generated files are committed, so running the suite
 does not need Rust beyond building the compiler.

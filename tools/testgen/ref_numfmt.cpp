@@ -1,5 +1,5 @@
 // Reference implementation of number formatting: the C++ the Seto runtime (runtime/core/{dtoa,fmt}.seto)
-// replaced, kept as a test oracle. tools/fuzz/gen_float.py builds it and compares its output with
+// replaced, kept as a test oracle. tools/testgen/gen_float.py builds it and compares its output with
 // the Seto runtime's. It is NOT part of the runtime. Input lines on stdin:
 //   t <bits>                                         default float text (shortest, laid out like Rust {:?})
 //   i <v> <fill> <align> <width> <flags>             rt_fmt_int

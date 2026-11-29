@@ -5,12 +5,12 @@ Python's os.strerror calls glibc, so the texts are exactly the ones the C++ runt
 ("No such file or directory", "Permission denied", ...). Errno 0..133 go into five chunks of 32, one
 message per line; an unassigned number is an empty line (the runtime prints "Unknown error N").
 It also writes tests/runtime/io_strerror.out, the expected output of the test that compares the two.
-Usage: python3 tools/gen_strerror.py
+Usage: python3 tools/tables/gen_strerror.py
 """
 import os
 import re
 
-SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "runtime", "core", "io.seto")
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "runtime", "core", "io.seto")
 
 msgs = []
 for n in range(134):
