@@ -1,0 +1,112 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Seto",
+  "scopeName": "source.seto",
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#decorator" },
+    { "include": "#definition" },
+    { "include": "#fstring" },
+    { "include": "#string" },
+    { "include": "#number" },
+    { "include": "#keyword" },
+    { "include": "#constant" },
+    { "include": "#type" },
+    { "include": "#builtin" },
+    { "include": "#call" },
+    { "include": "#operator" }
+  ],
+  "repository": {
+    "comment": { "name": "comment.line.number-sign.seto", "match": "#.*$" },
+    "decorator": {
+      "match": "^\\s*(@)([A-Za-z_][A-Za-z0-9_.]*)",
+      "captures": { "1": { "name": "punctuation.definition.decorator.seto" }, "2": { "name": "entity.name.function.decorator.seto" } }
+    },
+    "definition": {
+      "patterns": [
+        { "match": "\\b(def)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "storage.type.function.seto" }, "2": { "name": "entity.name.function.seto" } } },
+        { "match": "\\b(class|enum|trait)\\s+([A-Za-z_][A-Za-z0-9_]*)",
+          "captures": { "1": { "name": "storage.type.class.seto" }, "2": { "name": "entity.name.type.class.seto" } } }
+      ]
+    },
+    "fstring": {
+      "name": "string.quoted.double.format.seto",
+      "begin": "\\b([fF])(\")",
+      "end": "\"",
+      "beginCaptures": { "1": { "name": "storage.type.string.seto" } },
+      "patterns": [
+        { "match": "\\\\.", "name": "constant.character.escape.seto" },
+        { "match": "\\{\\{|\\}\\}", "name": "constant.character.escape.seto" },
+        { "begin": "\\{", "end": "\\}", "name": "meta.interpolation.seto",
+          "beginCaptures": { "0": { "name": "punctuation.section.embedded.begin.seto" } },
+          "endCaptures": { "0": { "name": "punctuation.section.embedded.end.seto" } },
+          "patterns": [
+            { "include": "#number" }, { "include": "#keyword" }, { "include": "#constant" },
+            { "include": "#builtin" }, { "include": "#call" }, { "include": "#operator" }
+          ] }
+      ]
+    },
+    "string": {
+      "patterns": [
+        { "name": "string.quoted.triple.seto", "begin": "\"\"\"", "end": "\"\"\"",
+          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.seto" }] },
+        { "name": "string.quoted.double.seto", "begin": "\"", "end": "\"",
+          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.seto" }] },
+        { "name": "string.quoted.single.seto", "begin": "'", "end": "'",
+          "patterns": [{ "match": "\\\\.", "name": "constant.character.escape.seto" }] }
+      ]
+    },
+    "number": {
+      "patterns": [
+        { "name": "constant.numeric.hex.seto", "match": "\\b0[xX][0-9a-fA-F_]+\\b" },
+        { "name": "constant.numeric.binary.seto", "match": "\\b0[bB][01_]+\\b" },
+        { "name": "constant.numeric.octal.seto", "match": "\\b0[oO][0-7_]+\\b" },
+        { "name": "constant.numeric.float.seto", "match": "\\b[0-9][0-9_]*\\.[0-9_]*([eE][+-]?[0-9]+)?\\b|\\b[0-9][0-9_]*[eE][+-]?[0-9]+\\b" },
+        { "name": "constant.numeric.integer.seto", "match": "\\b[0-9][0-9_]*\\b" }
+      ]
+    },
+    "keyword": {
+      "patterns": [
+        { "name": "keyword.control.flow.seto",
+          "match": "\\b(if|elif|else|while|for|in|break|continue|return|match|case|pass|with|defer|spawn|import|from|as|global|nonlocal|lambda|assert)\\b" },
+        { "name": "keyword.operator.logical.seto", "match": "\\b(and|or|not|is)\\b" },
+        { "name": "storage.modifier.seto", "match": "\\b(mut|ref)(?=\\[)" }
+      ]
+    },
+    "constant": {
+      "patterns": [
+        { "name": "constant.language.seto", "match": "\\b(True|False|None)\\b" },
+        { "name": "variable.language.self.seto", "match": "\\b(self|cls)\\b" },
+        { "name": "support.function.constructor.seto", "match": "\\b(Some|Ok|Err)\\b(?=\\()" }
+      ]
+    },
+    "type": {
+      "patterns": [
+        { "name": "support.type.primitive.seto",
+          "match": "\\b(i8|i16|i32|i64|u8|u16|u32|u64|f32|f64|int|float|bool|str|bytes|ptr)\\b" },
+        { "name": "support.type.seto",
+          "match": "\\b(list|dict|set|tuple|Option|Result|Channel|Mutex|Self)\\b" }
+      ]
+    },
+    "builtin": {
+      "name": "support.function.builtin.seto",
+      "match": "\\b(print|len|range|abs|min|max|sum|sorted|reversed|enumerate|zip|map|filter|input|open|assert_eq|clone|append|pop|push|insert|remove|keys|values|items|join|split|strip|format|repr|swap)\\b(?=\\()"
+    },
+    "call": {
+      "patterns": [
+        { "name": "entity.name.function.call.seto", "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\()" },
+        { "name": "entity.name.type.call.seto", "match": "\\b[A-Z][A-Za-z0-9_]*(?=\\()" },
+        { "name": "support.class.seto", "match": "\\b[A-Z][A-Za-z0-9_]*\\b" }
+      ]
+    },
+    "operator": {
+      "patterns": [
+        { "name": "keyword.operator.arrow.seto", "match": "->" },
+        { "name": "keyword.operator.assignment.seto", "match": "(\\*\\*|//|<<|>>|[-+*/%&|^])?=(?!=)" },
+        { "name": "keyword.operator.comparison.seto", "match": "==|!=|<=|>=|<|>" },
+        { "name": "keyword.operator.arithmetic.seto", "match": "\\*\\*|//|<<|>>|[-+*/%&|^~]" }
+      ]
+    }
+  }
+}

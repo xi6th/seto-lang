@@ -1,19 +1,12 @@
 # Seto
 
-A statically typed, general-purpose language with **Python syntax** that compiles **straight to
-x86-64 machine code**. No VM, no interpreter, no garbage collector.
+**Python's syntax. Rust's safety. C's speed.**
+
+Seto is a statically typed language that looks like Python and compiles straight to x86-64 machine
+code. There is no virtual machine, no interpreter and no garbage collector: values have one owner and
+are freed when that owner goes out of scope. Programs are small static executables with no libc.
 
 > "Seto" is a working name (and `.seto` a working file extension); both may change.
-
-Python is the source of the *syntax* only. The semantics are borrowed from systems languages:
-
-| From | What Seto takes |
-|---|---|
-| Rust | ownership and moves, no GC, sized integers, overflow checks, enums with data, `match`, `Option`/`Result`, traits |
-| C++ | destructors (`__del__`), operator overloading, templates (as monomorphized generics) |
-| Java | classes, single inheritance, virtual methods, interfaces |
-| Go | structural interfaces (a class satisfies a protocol by having its methods) |
-| Python | the syntax: indentation, `def`, `class`, `match`, decorators, keyword and default arguments, `__init__`/dunder methods |
 
 ```seto
 class Animal:
@@ -38,124 +31,125 @@ for a in [Animal("generic"), Dog("rex")]:
     print(a.name + " says " + a.speak())
 ```
 
-See [docs/TOUR.md](docs/TOUR.md) for a tour of the language; every example in it is compiled and run
-by the test suite.
+Run it with `setoc run hello.seto`. See [Getting started](docs/INSTALL.md) to install the tools.
 
-## Building and running
+## Python syntax, not Python semantics
 
-You need a Rust toolchain and the GNU binutils (`as` and `ld`). No C compiler and no libc: the runtime
-is written in Seto itself, compiled by this compiler, and every program is a static executable linked by
-`ld`. See [docs/RUNTIME.md](docs/RUNTIME.md).
+You write indentation, `def`, `class`, `match`, decorators, f-strings and keyword arguments exactly as
+in Python. What changes is what the code means:
 
-```sh
-cargo build --release
-./target/release/setoc examples/shapes.seto -o shapes && ./shapes
-./target/release/setoc prog.seto --emit-asm      # look at the generated assembly
-./target/release/setoc prog.seto --release       # wrap on integer overflow instead of trapping
-./target/release/setoc run prog.seto args...     # compile to a temporary binary and run it
+| | Python | Seto |
+|---|---|---|
+| Types | dynamic | static, checked at compile time |
+| Memory | garbage collected | one owner per value, freed at scope end |
+| Integers | arbitrary size | `i8`..`i64`, `u8`..`u64`; overflow is an error (or wraps with `--release`) |
+| Errors | exceptions | `Option` and `Result`, with `.try_()` |
+| Running | interpreter | native machine code |
+
+The semantics are borrowed from systems languages:
+
+| From | What Seto takes |
+|---|---|
+| Rust | ownership and moves, sized integers, overflow checks, enums with data, `match`, `Option`/`Result`, traits |
+| C++ | destructors (`__del__`), operator overloading, templates (as monomorphized generics) |
+| Java | classes, single inheritance, virtual methods, interfaces |
+| Go | structural interfaces, goroutine-style `spawn`, channels, `defer` |
+
+## The language
+
+**Ownership without a garbage collector.** A `str` or `list` has exactly one owner. Passing it by value
+moves it; `ref[T]` and `mut[T]` borrow; `.clone()` copies. The compiler rejects any use of a moved value.
+
+```seto
+def consume(s: str) -> i64:         # takes ownership
+    return len(s)
+
+def peek(s: ref[str]) -> i64:       # only borrows
+    return len(s)
+
+s = "hello"
+print(peek(s))
+print(consume(s))                   # s is moved here; using it again is a compile error
 ```
 
-`SETO_DEBUG_LEAKS=1 ./prog` makes a program report any heap object it failed to free.
+**Enums with data and exhaustive `match`.**
 
-## What is in the language
+```seto
+class Shape(Enum):
+    Circle: f64
+    Rect: tuple[f64, f64]
+    Empty: None
 
-- **Numbers**: `i8`..`i64`, `u8`..`u64`, `f64`; truncating `//` and `%`, `/` for floats; checked
-  overflow; explicit casts (`i32(x)`); hex/binary literals; bitwise operators.
-- **Ownership**: values have one owner; `x = y` moves; `ref[T]` and `mut[T]` parameters borrow;
-  `.clone()` copies; blocks are scopes with drops; moves are tracked through branches and loops.
-- **Types**: `str`, `list[T]`, classes, enums with data, generics (`class Box[T]`, `def f[T]`),
-  protocols (`class P(Protocol)`) with defaults, dynamic dispatch and generic bounds,
-  tuples (`tuple[i64, str]`) with unpacking (`a, b = f()`, `for k, v in pairs`) and multiple return values.
-- **Strings**: f-strings with Python's format specs (`f"{x:>8.2f}"`), and `print(a, b, sep=..., end=...)`.
-- **Classes**: `__init__`/`self.x`, properties, `@dataclass`/`@staticmethod`/`@classmethod`,
-  keyword and default arguments, dunder methods and operator overloading, single inheritance with
-  `super()` and virtual methods, `isinstance`.
-- **Control flow**: `if`/`elif`/`else`, `while`, `for` over `range`, lists and strings,
-  `break`/`continue`, `match` with guards, nested patterns and exhaustiveness checking.
-- **Errors**: `Option`, `Result`, `.try_()`, `panic`.
-- **Concurrency**: `spawn` (OS threads; arguments move in), `Channel[T]`, `Mutex[T]`, `Atomic`,
-  `defer(call)` and `with`.
-- **Standard library**: string methods, `dict[K, V]`, list methods, math, `parse_int`/`parse_float`,
-  file and console I/O, `args()`, `exit()`; errors are `Option`/`Result`, not exceptions.
-- **Modules**: `import m`, `from m import x as y`, `if __name__ == "__main__":`; private `_names`; import
-  cycles are errors. Files are found next to the importer, in declared packages
-  (`--package NAME=DIR`, `import NAME.sub` reads `DIR/src/sub.seto`), then in `SETO_PATH`; dotted
-  imports (`import a.b`) name nested directories. `assert` and `assert_eq` are built in.
+    def area(self) -> f64:
+        match self:
+            case Shape.Circle(r):
+                return 3.14159 * r * r
+            case Shape.Rect(w, h):
+                return w * h
+            case Shape.Empty:
+                return 0.0
 
-## Packages
-
-`seto` is the package manager and build tool: `seto new`, `seto add`, `seto build`, `seto run`, `seto test`,
-`seto publish`. Packages have a `seto.toml` manifest and a `seto.lock` lock file; dependencies come from a
-registry (a directory, a git repository or a static HTTP server), from git, or from a path, with semantic
-version requirements, backtracking resolution and verified checksums.
-
-```sh
-cargo build --release          # builds setoc and seto; seto finds setoc next to itself
-seto new hello && cd hello && seto run
-seto add mathx                 # a dependency from the registry in $SETO_REGISTRY
+print(Shape.Rect(3.0, 4.0).area())
 ```
 
-See [docs/PACKAGES.md](docs/PACKAGES.md) for the manifest, registry layout, lock file and every command.
+**Generics and traits.**
 
-## Layout
+```seto
+class Box[T]:
+    def __init__(self, value: T):
+        self.value = value
 
-The layout follows the big language repos (Rust, Go, Zig): the compiler, the standard library written in
-the language, and the native runtime each get their own top-level folder.
+    def get(self: ref[Box[T]]) -> T:
+        return self.value
 
-```text
-compiler/            the setoc crate
-  src/lexer.rs, parser.rs   Python-style front end
-  src/modules.rs            imports and packages: loads, renames and merges modules
-  src/codegen.rs            type checking, ownership checking, x86-64 code generation
-  src/codegen/              numbers, classes/enums/match, generics, closures, tuples, f-strings,
-                            concurrency, standard library, dict
-  src/optimize.rs           peephole optimizer over the generated assembly (--no-opt disables it)
-  src/ir/                   typed three-address IR and back end for i64/bool/f64 functions and top-level loops:
-                            lower, opt, alloc (linear scan), emit
-  src/lir.rs                the instruction stream in structured form (operands, memory locations, functions)
-  src/regalloc.rs           register promotion: hot locals live in rbx, r12-r15 instead of memory
-library/             the language's own library, written in Seto
-  core/prelude.seto         Option, Result, Task, Channel, ...
-  std/stdlib.seto           assert, string and list helpers on top of the runtime
-runtime/             what every program links with
-  core/*.seto               the runtime written in Seto: allocator, process, objects, strings, lists, dicts, numbers, I/O, tasks
-  *.s                       hand-written assembly: `_start`, `rt_clone`, the SSE2 memory routines, list fast paths
-tools/
-  seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
-  fuzz/                     test generators and fuzzers (Rust oracle, ownership, optimizer)
-tests/
-  run-pass/                 compile, run, diff the output and check for leaks
-  compile-fail/             must be rejected with the expected message
-  run-fail/                 must compile and then fail at run time with the expected message
-  modules/  pkg/            module/package tests and the package-manager integration tests
-  runtime/                  tests of the low-level layer and the runtime, linked without libc
-  run.sh check_docs.sh run_modes.sh
-docs/                TOUR.md (the language), PACKAGES.md (the package manager), RUNTIME.md (the runtime), COMPILER.md (the compiler's stages and passes)
-examples/            small programs to read and run
-bench/               benchmarks against C and Python (bench/RESULTS.md)
-x                    one entry point: ./x build | test | modes | docs | bench | fuzz | all
+b = Box[i64](42)
+print(b.get())
 ```
 
-## Tests
+**Concurrency with threads and channels.**
 
-```sh
-tests/run.sh          # compiles and runs every program in tests/, checking output and leaks
-tests/check_docs.sh   # the examples in the documentation
-tests/pkg/run.sh      # the package manager (fake setoc for most checks, the real one when it supports packages)
-cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
+```seto
+def square(n: i64, out: Channel[i64]):
+    out.send(n * n)
+
+results = Channel[i64]()
+tasks: list[Task] = []
+for i in range(1, 5):
+    tasks.append(spawn(square, i, results.share()))
+for t in tasks:
+    t.join()
+total = 0
+for i in range(4):
+    total += results.recv().unwrap()
+print(total)
 ```
 
-`tools/fuzz/gen_numeric.py` and `tools/fuzz/gen_match.py` generate large test programs whose expected output
-comes from equivalent Rust (run with `rustc`); the generated files are committed, so running the suite
-does not need Rust beyond building the compiler.
+Also in the language: closures and functions as values, tuples with unpacking, operator overloading,
+`@dataclass`, properties, `defer` and `with`, modules and packages, `dict`, `Option`/`Result` helpers,
+f-strings with Python's format specs, and file, console and network I/O.
+
+## Documentation
+
+| Read | To learn |
+|---|---|
+| [docs/TOUR.md](docs/TOUR.md) | the whole language, one feature at a time. Every example is compiled and run by the test suite |
+| [docs/INSTALL.md](docs/INSTALL.md) | installing, running programs, the command line, editor support |
+| [docs/PACKAGES.md](docs/PACKAGES.md) | `seto`, the package manager: manifests, dependencies, registries |
+| [docs/RUNTIME.md](docs/RUNTIME.md) | the runtime: allocator, threads, I/O, numbers, written in Seto itself |
+| [docs/COMPILER.md](docs/COMPILER.md) | how a `.seto` file becomes machine code, stage by stage |
+| [examples/](examples/) | small programs to read and run |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | the repository layout, tests, and how to add a language feature |
+
+## Editor support
+
+A VS Code extension with syntax highlighting, snippets, error squiggles and a Run button is in
+[editors/vscode](editors/vscode).
 
 ## Status
 
-Early but working: roughly 430 test programs run on every change, all of them with the allocator in leak-check debug mode
-(freed memory poisoned, live count checked at exit), plus random-program fuzzers and generators checked against Rust and Python.
-The optimizer speeds integer-heavy code up by 2-5x (see `bench/RESULTS.md`); it is still a stack-machine
-code generator, so expect it to be slower than `gcc -O2` on tight loops.
+Early but working. Roughly 430 test programs run on every change, all with the allocator in leak-check
+mode. Programs run within about 1.5x to 3x of `gcc -O2` on the benchmarks in [bench/](bench/RESULTS.md),
+and match it on some.
 
 Known gaps: multiple inheritance, a generic subclass without its own `__init__` cannot infer its type
-arguments, sorting objects by `__lt__`, `input()`/`read_line()` are not covered by the automated tests,
-and the language name is a placeholder.
+arguments, sorting objects by `__lt__`, and the language name is a placeholder.

@@ -1,0 +1,30 @@
+# My first Seto program.
+
+def fib(n: i64) -> i64:
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+class Counter:
+    def __init__(self, name: str):
+        self.name = name
+        self.count = 0
+
+    def bump(self: mut[Counter], by: i64 = 1):
+        self.count += by
+
+print("Hello from Seto!")
+
+for i in range(10):
+    print(f"fib({i}) = {fib(i)}")
+
+words = ["native", "code", "no", "VM"]
+total = 0
+for w in words:
+    total += len(w)
+print(f"{len(words)} words, {total} letters")
+
+c = Counter("clicks")
+c.bump()
+c.bump(by=5)
+print(f"{c.name}: {c.count}")

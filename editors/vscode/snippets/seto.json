@@ -1,0 +1,15 @@
+{
+  "Function": { "prefix": "def", "body": ["def ${1:name}(${2:x}: ${3:i64}) -> ${4:i64}:", "\t${0:return x}"], "description": "Function" },
+  "Class": { "prefix": "class", "body": ["class ${1:Name}:", "\tdef __init__(self, ${2:x}: ${3:i64}):", "\t\tself.$2 = $2", "", "\tdef ${4:method}(self: ref[$1]) -> ${5:i64}:", "\t\treturn ${0:self.$2}"], "description": "Class with a method" },
+  "Mutating method": { "prefix": "defmut", "body": ["def ${1:name}(self: mut[${2:Name}]${3}):", "\t${0:pass}"], "description": "Method that mutates self" },
+  "Main loop": { "prefix": "forr", "body": ["for ${1:i} in range(${2:10}):", "\t${0:print($1)}"], "description": "for over a range" },
+  "For each": { "prefix": "fore", "body": ["for ${1:item} in ${2:items}:", "\t${0:print($1)}"], "description": "for over a collection" },
+  "If / else": { "prefix": "ife", "body": ["if ${1:cond}:", "\t${2:pass}", "else:", "\t${0:pass}"], "description": "if / else" },
+  "Match": { "prefix": "match", "body": ["match ${1:value}:", "\tcase ${2:pattern}:", "\t\t${3:pass}", "\tcase _:", "\t\t${0:pass}"], "description": "match with a default case" },
+  "Match Option": { "prefix": "matchopt", "body": ["match ${1:opt}:", "\tcase Some(${2:v}):", "\t\t${3:print($2)}", "\tcase None:", "\t\t${0:pass}"], "description": "match on an Option" },
+  "Match Result": { "prefix": "matchres", "body": ["match ${1:res}:", "\tcase Ok(${2:v}):", "\t\t${3:print($2)}", "\tcase Err(${4:e}):", "\t\t${0:print($4)}"], "description": "match on a Result" },
+  "Print f-string": { "prefix": "pf", "body": ["print(f\"${1:label}: {${2:value}}\")"], "description": "print an f-string" },
+  "Spawn": { "prefix": "spawn", "body": ["spawn ${1:worker}(${2:ch})"], "description": "Start a goroutine" },
+  "Defer": { "prefix": "defer", "body": ["defer ${1:cleanup()}"], "description": "Run at function exit" },
+  "Extern": { "prefix": "extern", "body": ["@extern(\"${1:symbol}\")", "def ${2:name}(${3}) -> ${4:i64}: ..."], "description": "Foreign function" }
+}

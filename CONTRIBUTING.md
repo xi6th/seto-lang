@@ -18,7 +18,7 @@ statically with no libc, so no C compiler is needed.
 |---|---|---|
 | `compiler/` | the `setoc` compiler: front end, checks, x86-64 code generator, optimizer | Rust |
 | `library/` | the language's own library: prelude and standard library | Seto |
-| `runtime/` | what every program links with: the runtime in `core/*.seto`, hand-written assembly (`*.s`), and `rt.cpp`, the start-up glue for a libc link | Seto, assembly, a little C++ |
+| `runtime/` | what every program links with: the runtime in `core/*.seto`, hand-written assembly (`*.s`) | Seto and assembly |
 | `tools/seto/` | the package manager | Rust |
 | `tools/fuzz/` | test generators and fuzzers | Python |
 | `tests/` | `run-pass`, `compile-fail`, `run-fail`, `modules`, `pkg`, `runtime`, and the runner scripts | Seto and shell |
@@ -40,3 +40,55 @@ statically with no libc, so no C compiler is needed.
 - Python syntax, not Python semantics. Compile to machine code; no VM and no garbage collector.
 - Every test must be leak-free (`SETO_DEBUG_LEAKS=1`) and the suite must pass with the optimizer on and off.
 - Clippy stays clean and tests/run.sh stays green (every program also runs in leak-check debug mode) before a change is merged.
+
+## Repository layout
+
+The layout follows the big language repos (Rust, Go, Zig): the compiler, the standard library written in
+the language, and the native runtime each get their own top-level folder.
+
+```text
+compiler/            the setoc crate
+  src/lexer.rs, parser.rs   Python-style front end
+  src/modules.rs            imports and packages: loads, renames and merges modules
+  src/codegen.rs            type checking, ownership checking, x86-64 code generation
+  src/codegen/              numbers, classes/enums/match, generics, closures, tuples, f-strings,
+                            concurrency, standard library, dict
+  src/optimize.rs           peephole optimizer over the generated assembly (--no-opt disables it)
+  src/ir/                   typed three-address IR and back end for i64/bool/f64 functions and top-level loops:
+                            lower, opt, alloc (linear scan), emit
+  src/lir.rs                the instruction stream in structured form (operands, memory locations, functions)
+  src/regalloc.rs           register promotion: hot locals live in rbx, r12-r15 instead of memory
+library/             the language's own library, written in Seto
+  core/prelude.seto         Option, Result, Task, Channel, ...
+  std/stdlib.seto           assert, string and list helpers on top of the runtime
+runtime/             what every program links with
+  core/*.seto               the runtime written in Seto: allocator, process, objects, strings, lists, dicts, numbers, I/O, tasks
+  *.s                       hand-written assembly: `_start`, `rt_clone`, the SSE2 memory routines, list fast paths
+tools/
+  seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
+  fuzz/                     test generators and fuzzers (Rust oracle, ownership, optimizer)
+tests/
+  run-pass/                 compile, run, diff the output and check for leaks
+  compile-fail/             must be rejected with the expected message
+  run-fail/                 must compile and then fail at run time with the expected message
+  modules/  pkg/            module/package tests and the package-manager integration tests
+  runtime/                  tests of the low-level layer and the runtime, linked without libc
+  run.sh check_docs.sh run_modes.sh
+docs/                TOUR.md (the language), PACKAGES.md (the package manager), RUNTIME.md (the runtime), COMPILER.md (the compiler's stages and passes)
+examples/            small programs to read and run
+bench/               benchmarks against C and Python (bench/RESULTS.md)
+x                    one entry point: ./x build | test | modes | docs | bench | fuzz | all
+```
+
+## Tests
+
+```sh
+tests/run.sh          # compiles and runs every program in tests/, checking output and leaks
+tests/check_docs.sh   # the examples in the documentation
+tests/pkg/run.sh      # the package manager (fake setoc for most checks, the real one when it supports packages)
+cargo test            # unit tests: optimizer, toml, semver, resolver, lock file, registry index, sha256
+```
+
+`tools/fuzz/gen_numeric.py` and `tools/fuzz/gen_match.py` generate large test programs whose expected output
+comes from equivalent Rust (run with `rustc`); the generated files are committed, so running the suite
+does not need Rust beyond building the compiler.

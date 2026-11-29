@@ -1,0 +1,107 @@
+{
+  "name": "seto",
+  "displayName": "Seto",
+  "description": "Syntax highlighting, snippets, error squiggles and Run for the Seto programming language",
+  "version": "0.1.0",
+  "publisher": "seto-lang",
+  "license": "MIT",
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:seto"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "seto",
+        "aliases": [
+          "Seto",
+          "seto"
+        ],
+        "extensions": [
+          ".seto"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/seto-file.svg",
+          "dark": "./icons/seto-file.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "seto",
+        "scopeName": "source.seto",
+        "path": "./syntaxes/seto.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "seto",
+        "path": "./snippets/seto.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "seto.run",
+        "title": "Seto: Run File",
+        "icon": "$(play)"
+      },
+      {
+        "command": "seto.runRelease",
+        "title": "Seto: Run File (release)"
+      },
+      {
+        "command": "seto.build",
+        "title": "Seto: Build File"
+      },
+      {
+        "command": "seto.showAsm",
+        "title": "Seto: Show Assembly"
+      }
+    ],
+    "menus": {
+      "editor/title/run": [
+        {
+          "command": "seto.run",
+          "when": "resourceLangId == seto",
+          "group": "navigation"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "seto.run",
+        "key": "ctrl+alt+r",
+        "when": "editorLangId == seto"
+      }
+    ],
+    "configuration": {
+      "title": "Seto",
+      "properties": {
+        "seto.compilerPath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to setoc. Empty: use target/release/setoc or target/debug/setoc of the workspace, then setoc on PATH."
+        },
+        "seto.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Compile the file when it is opened or saved and show errors as squiggles."
+        }
+      }
+    }
+  },
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "icon": "icons/seto.png"
+}
