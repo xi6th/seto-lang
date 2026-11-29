@@ -25,8 +25,13 @@ def u64_to_buf_ref(end: ptr, v: u64) -> ptr:
     return p
 
 # A new string of n bytes (contents not set, but the NUL after them is); counts as a live object.
-@export("rt_str_alloc")
+# rt_str_alloc is assembly (runtime/str.s); this is the Seto reference that tests/runtime/asm_str.seto compares it with.
+@extern("rt_str_alloc")
 def rt_str_alloc(n: i64) -> ptr:
+    pass
+
+@export("rt_str_alloc_ref")
+def str_alloc_ref(n: i64) -> ptr:
     s = rt_alloc(n + 25)
     store64(s, 1)
     store64(s + 8, 1)
