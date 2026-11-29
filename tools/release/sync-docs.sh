@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Copy the documentation (book/ and the docs/ pages it includes) into a separate docs repository, commit it,
+# Copy the documentation (site/, the Next.js app, book/ and the docs/ pages it includes) into a separate docs repository, commit it,
 # and optionally push. The source of truth stays in this repository.
 #   tools/release/sync-docs.sh <docs-repo-dir> [--push]
 set -eu
@@ -9,9 +9,10 @@ mkdir -p "$dest"
 cd "$dest"
 [ -d .git ] || git init -q -b main
 
-rm -rf book docs
-mkdir -p docs
+rm -rf book docs site
+mkdir -p docs site
 cp -r "$src/book" book
+(cd "$src/site" && tar --exclude=node_modules --exclude=.next --exclude=out --exclude='*.tsbuildinfo' --exclude=next-env.d.ts -cf - .) | tar -xf - -C site
 cp "$src"/docs/*.md docs/
 cp "$src/LICENSE" LICENSE
 cp "$src/tools/release/docs-repo/.gitlab-ci.yml" "$src/tools/release/docs-repo/README.md" "$src/tools/release/docs-repo/.gitignore" .

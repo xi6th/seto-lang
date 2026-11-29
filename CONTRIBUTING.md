@@ -109,8 +109,8 @@ does not need Rust beyond building the compiler.
 
 ## Publishing the documentation
 
-The book is published from a separate GitLab repository, https://gitlab.com/officialmexaly/seto-docs, by GitLab
-Pages. After changing `book/` or `docs/`, copy them over and push:
+The book is rendered by the Next.js app in `site/` (see site/README.md) and published from a separate GitLab repository, https://gitlab.com/officialmexaly/seto-docs, by GitLab
+Pages. After changing `book/`, `docs/` or `site/`, copy them over and push:
 
 ```sh
 git clone https://gitlab.com/officialmexaly/seto-docs.git ../seto-docs     # once
