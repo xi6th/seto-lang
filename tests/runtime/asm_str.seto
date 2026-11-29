@@ -29,6 +29,14 @@ def asm_cat(a: ptr, b: ptr) -> ptr:
 def ref_cat(a: ptr, b: ptr) -> ptr:
     pass
 
+@extern("rt_str_eq")
+def asm_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_str_eq_ref")
+def ref_eq(a: ptr, b: ptr) -> i64:
+    pass
+
 @extern("rt_drop")
 def drop(p: ptr):
     pass
@@ -37,7 +45,7 @@ def drop(p: ptr):
 def live() -> i64:
     pass
 
-SRC: ptr = zeros(4096)
+SRC: ptr = zeros(8192)
 
 def fill(p: ptr, n: i64, key: i64):
     i = 0
@@ -150,9 +158,44 @@ def cat_ok() -> bool:
         i += 1
     return ok and live() == before
 
+# rt_str_eq: equal strings, and strings differing in exactly one byte at every position, for every length to 70
+# and the lengths around the allocator's boundaries (the two answers must agree, and be 1 / 0 as expected).
+def eq_ok() -> bool:
+    ok = True
+    before = live()
+    k = 0
+    while k < 136:
+        n = size_at(k)
+        fill(SRC, n, k)
+        fill(SRC + 3200, n, k)
+        a = ref_mk(SRC, n)
+        b = ref_mk(SRC + 3200, n)
+        if asm_eq(a, b) != 1 or ref_eq(a, b) != 1 or asm_eq(a, a) != 1:
+            ok = False
+        if n > 0 and (n <= 70 or k % 7 == 0):
+            p = 0
+            while p < n:
+                if p < 70 or p > n - 70 or p % 13 == 0:
+                    store8(b + 24 + p, load8(b + 24 + p) ^ 1)
+                    if asm_eq(a, b) != 0 or ref_eq(a, b) != 0 or asm_eq(b, a) != 0:
+                        ok = False
+                    store8(b + 24 + p, load8(b + 24 + p) ^ 1)
+                p += 1
+        # a different length is never equal, even when one string is the start of the other
+        if n > 0:
+            c = ref_mk(SRC, n - 1)
+            if asm_eq(a, c) != 0 or asm_eq(c, a) != 0:
+                ok = False
+            drop(c)
+        drop(a)
+        drop(b)
+        k += 1
+    return ok and live() == before
+
 @export("main")
 def main() -> i64:
     check(lit("rt_str_alloc: header, NUL, live counter"), alloc_ok())
     check(lit("rt_mkstr: copies at every length and alignment"), mk_ok())
     check(lit("rt_str_concat: every pair of lengths"), cat_ok())
+    check(lit("rt_str_eq: equal strings and one differing byte at every position"), eq_ok())
     return 0

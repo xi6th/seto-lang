@@ -88,4 +88,78 @@ rt_str_concat:
     ret
 .size rt_str_concat, . - rt_str_concat
 
+# long rt_str_eq(Str *a, Str *b): 1 when the two strings have the same bytes, else 0. The lengths are compared
+# first; then up to 16 bytes with two overlapping loads of 4, 8 or 16 bytes (every byte is covered), and longer
+# strings 16 bytes at a time with SSE2 (pcmpeqb + pmovmskb) and a last overlapping 16. A leaf: clobbers rax, rcx,
+# rdi, rsi, xmm0 and xmm1.
+.globl rt_str_eq
+.type rt_str_eq, @function
+rt_str_eq:
+    mov rcx, [rdi + 16]
+    cmp rcx, [rsi + 16]
+    jne .Lseq_ne
+    add rdi, 24
+    add rsi, 24
+    cmp rcx, 16
+    ja .Lseq_big
+    cmp rcx, 8
+    jae .Lseq_8
+    cmp rcx, 4
+    jae .Lseq_4
+    test rcx, rcx
+    jz .Lseq_eq
+    movzx eax, byte ptr [rdi]           # 1..3 bytes: the first, the last and (for 3) the middle one
+    cmp al, [rsi]
+    jne .Lseq_ne
+    movzx eax, byte ptr [rdi + rcx - 1]
+    cmp al, [rsi + rcx - 1]
+    jne .Lseq_ne
+    cmp rcx, 3
+    jne .Lseq_eq
+    movzx eax, byte ptr [rdi + 1]
+    cmp al, [rsi + 1]
+    jne .Lseq_ne
+    jmp .Lseq_eq
+.Lseq_4:                                # 4..7 bytes: the first four and the last four (overlapping)
+    mov eax, [rdi]
+    cmp eax, [rsi]
+    jne .Lseq_ne
+    mov eax, [rdi + rcx - 4]
+    cmp eax, [rsi + rcx - 4]
+    jne .Lseq_ne
+    jmp .Lseq_eq
+.Lseq_8:                                # 8..16 bytes: the first eight and the last eight
+    mov rax, [rdi]
+    cmp rax, [rsi]
+    jne .Lseq_ne
+    mov rax, [rdi + rcx - 8]
+    cmp rax, [rsi + rcx - 8]
+    jne .Lseq_ne
+    jmp .Lseq_eq
+.Lseq_big:                              # more than 16 bytes
+    movdqu xmm0, [rdi]
+    movdqu xmm1, [rsi]
+    pcmpeqb xmm0, xmm1
+    pmovmskb eax, xmm0
+    cmp eax, 0xFFFF
+    jne .Lseq_ne
+    add rdi, 16
+    add rsi, 16
+    sub rcx, 16
+    cmp rcx, 16
+    ja .Lseq_big
+    movdqu xmm0, [rdi + rcx - 16]       # the last 16 bytes of the string (they overlap what was compared)
+    movdqu xmm1, [rsi + rcx - 16]
+    pcmpeqb xmm0, xmm1
+    pmovmskb eax, xmm0
+    cmp eax, 0xFFFF
+    jne .Lseq_ne
+.Lseq_eq:
+    mov eax, 1
+    ret
+.Lseq_ne:
+    xor eax, eax
+    ret
+.size rt_str_eq, . - rt_str_eq
+
 .section .note.GNU-stack,"",@progbits

@@ -1,0 +1,26 @@
+base = "abcdefghijklmnopqrstuvwxyz0123456789"
+for i in range(5):
+    base = base + base
+a4 = base[0:4]
+b4 = base[0:4]
+a12 = base[0:12]
+b12 = base[0:12]
+a24 = base[0:24]
+b24 = base[0:24]
+a100 = base[0:100]
+b100 = base[0:100]
+a1000 = base[0:1000]
+b1000 = base[0:1000]
+count = 0
+for i in range(4000000):
+    if a4 == b4:
+        count += 1
+    if a12 == b12:
+        count += 1
+    if a24 == b24:
+        count += 1
+    if a100 == b100:
+        count += 1
+    if a1000 == b1000:
+        count += 1
+print(count)

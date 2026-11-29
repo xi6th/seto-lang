@@ -274,8 +274,13 @@ def rt_str_clone(s: ptr) -> ptr:
         return s              # an immortal literal: sharing it is safe
     return mkstr(s + 24, load64(s + 16))
 
-@export("rt_str_eq")
+# rt_str_eq is assembly (runtime/str.s); this is the reference.
+@extern("rt_str_eq")
 def rt_str_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@export("rt_str_eq_ref")
+def str_eq_ref(a: ptr, b: ptr) -> i64:
     n = load64(a + 16)
     if n != load64(b + 16):
         return 0
