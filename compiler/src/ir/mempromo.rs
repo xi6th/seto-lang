@@ -19,6 +19,8 @@
 //!
 //! Every way out of the loop (an exit edge, a `ret` inside it) first stores the register back when the loop wrote
 //! the word. An exit to a trap block needs no store: the program ends there.
+#![allow(clippy::needless_range_loop)]
+
 
 use super::alloc::{def, succs};
 use super::range::{dominators, find_loops};
@@ -26,7 +28,9 @@ use super::*;
 
 /// What a call does to memory: the words it may read and the words it may write (by kind and offset); `None` for
 /// a call we know nothing about.
-fn call_effect(sym: &str) -> Option<(&'static [(Mem, i64)], &'static [(Mem, i64)])> {
+type Words = &'static [(Mem, i64)];
+
+fn call_effect(sym: &str) -> Option<(Words, Words)> {
     match sym {
         "rt_f2i" | "rt_pow" | "rt_float_rem" => Some((&[], &[])),
         "rt_list_get_slow" => Some((&[(Mem::ListHdr, 16), (Mem::ListHdr, 40)], &[])),

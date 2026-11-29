@@ -729,7 +729,7 @@ mod tests {
                 nums.push((x >> 1) as i64);
                 nums.push((x >> 12) as i64);
                 // a multiple of c
-                nums.push(((x as i64 >> 20) % 1_000_000).abs().wrapping_mul(c.wrapping_abs()).abs());
+                nums.push(((x as i64 >> 20) % 1_000_000).wrapping_abs().wrapping_mul(c.wrapping_abs()).wrapping_abs());
             }
             for n in nums.into_iter().filter(|&n| n >= 0) {
                 let t = (n as u64).wrapping_mul(inv).rotate_right(rot) <= limit;

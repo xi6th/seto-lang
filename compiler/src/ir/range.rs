@@ -20,6 +20,8 @@
 //! ever increases by a constant (and whose counter range is known) runs at most
 //! `(hi - lo) / step + 1` times per entry. The bound is a fact about every execution, so it is used
 //! to clamp the registers in a second run of the analysis.
+#![allow(clippy::needless_range_loop)]
+
 
 use super::alloc::{def, succs};
 use super::*;
@@ -97,10 +99,7 @@ fn bin(op: BinOp, a: Iv, b: Iv, checked: bool) -> Iv {
     }
     match op {
         BinOp::Div | BinOp::UDiv => {
-            if b.lo > 0 {
-                let c = [a.lo as i128 / b.lo as i128, a.lo as i128 / b.hi as i128, a.hi as i128 / b.lo as i128, a.hi as i128 / b.hi as i128];
-                trapping(*c.iter().min().unwrap(), *c.iter().max().unwrap())
-            } else if b.hi < 0 && b.hi != -1 || b.hi < 0 && b.lo > i64::MIN {
+            if b.lo > 0 || b.hi < 0 && b.hi != -1 || b.hi < 0 && b.lo > i64::MIN {
                 let c = [a.lo as i128 / b.lo as i128, a.lo as i128 / b.hi as i128, a.hi as i128 / b.lo as i128, a.hi as i128 / b.hi as i128];
                 trapping(*c.iter().min().unwrap(), *c.iter().max().unwrap())
             } else {
@@ -196,10 +195,7 @@ fn transfer(st: &mut St, inst: &Inst, checked: bool, init: &HashMap<String, i64>
 
 /// Is `a cc b` the same for every pair of values in the two intervals?
 pub fn decide(cc: Cc, a: Iv, b: Iv) -> Option<bool> {
-    let cc = match signed_equiv(cc, a, b) {
-        Some(c) => c,
-        None => return None,
-    };
+    let cc = signed_equiv(cc, a, b)?;
     let always = match cc {
         Cc::Lt => a.hi < b.lo,
         Cc::Le => a.hi <= b.lo,

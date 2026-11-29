@@ -214,7 +214,7 @@ fn div_tests(f: &mut IrFunc) -> bool {
     for b in &mut f.blocks {
         for i in &mut b.insts {
             if let Inst::Bin(t, BinOp::UMod, a, Val::Imm(c)) = *i {
-                if *&ndefs[t] == 1 && !bad[t] && c >= 2 && t >= f.nparams && !matches!(a, Val::V(x) if x == t) {
+                if ndefs[t] == 1 && !bad[t] && c >= 2 && t >= f.nparams && !matches!(a, Val::V(x) if x == t) {
                     *i = Inst::DivTest(t, a, c);
                     targets.push(t);
                 }
