@@ -1,7 +1,8 @@
 # A tour of Seto
 
-Seto looks like Python and compiles straight to x86-64 machine code. It is statically typed,
-has no garbage collector (values have one owner, as in Rust), and uses Python 3 syntax throughout.
+Seto is a statically typed language that compiles straight to x86-64 machine code. Blocks are
+indented, there is no garbage collector (every value has exactly one owner), and programs are small
+static executables.
 Every ```` ```seto ```` block below is compiled and run by `tests/check_docs.sh`, so the examples stay true.
 
 ## Numbers
@@ -13,11 +14,11 @@ Arithmetic traps on overflow (or wraps with `setoc --release`), `//` and `%` tru
 ```seto
 a: u8 = 200
 print(a + 55)              # 255; the literal takes the type of a
-print(-7 // 2)             # -3, truncating like Rust and C
+print(-7 // 2)             # -3, truncating toward zero
 print(f64(7) / 2.0)        # 3.5
 print(0xFF & 0b1010)       # 10
 print(i32(3.99))           # 3: float to int saturates and truncates
-print(u8(300))             # 44: int casts wrap, like Rust's `as`
+print(u8(300))             # 44: int casts wrap
 ```
 
 ## Ownership
@@ -46,7 +47,7 @@ print(names)
 
 ## Classes
 
-A class is a Python-style class with Rust-style semantics: `__init__`, `self.x`, methods, properties,
+A class has `__init__`, `self.x`, methods, properties,
 keyword and default arguments, dunder methods, decorators and single inheritance.
 
 ```seto
@@ -114,8 +115,8 @@ literals, or-patterns and nested patterns, and acts as a safe downcast on class 
 
 ## Generics, Option and Result
 
-Generics use Python 3.12 syntax and are compiled once per use (no boxing). `Option` and `Result`
-are generic enums; `.try_()` returns early on `Err`/`Nothing`, like Rust's `?`.
+Generics are written `class Box[T]` and `def f[T]` and are compiled once per use (no boxing). `Option` and `Result`
+are generic enums; `.try_()` returns early on `Err`/`Nothing`.
 
 ```seto
 class Stack[T]:
@@ -187,7 +188,7 @@ Generic helpers such as `map_list[T, U]` infer `U` from the lambda body, and `Op
 
 ## Traits
 
-A `Protocol` lists methods. A class satisfies it by having them (as in Go), or declares it
+A `Protocol` lists methods. A class satisfies it by having them, or declares it
 (`class Cat(Speaker)`) to get its default methods. Protocol values dispatch dynamically, and
 `def f[T: Speaker](...)` bounds a generic.
 
@@ -218,7 +219,7 @@ print(Cat().shout())
 
 A tuple groups a fixed number of values of different types. Like every heap value it has one owner:
 building one moves its parts in, and unpacking a returned tuple moves them out. Functions return
-several values by returning a tuple (Go style). Indexes must be constants, so the type of `t[0]` is known.
+several values by returning a tuple. Indexes must be constants, so the type of `t[0]` is known.
 
 ```seto
 def min_max(xs: ref[list[i64]]) -> tuple[i64, i64]:
@@ -253,7 +254,7 @@ copies plain values and clones heap parts, so the variable stays whole. Use `mov
 
 ## f-strings and print
 
-f-strings take any expression, `{{` and `}}` escapes, and Python's format specs
+f-strings take any expression, `{{` and `}}` escapes, and format specs
 (`[[fill]align][+][0][width][,][.precision][type]` with types `d x X b o f e E s`).
 The values are only borrowed, nothing in the braces is moved. `print` accepts several arguments
 and the keywords `sep` and `end`.
@@ -324,8 +325,8 @@ work()
 
 ## Standard library
 
-Strings, lists, `dict`, math and I/O follow Python's names. Functions that would raise in Python
-return `Option` or `Result` here, and `d[k]` for a missing key stops with an error.
+Strings, lists, `dict`, math and I/O have short, familiar names. Functions that can fail
+return `Option` or `Result`, and `d[k]` for a missing key stops with an error.
 
 ```seto
 text = "the quick brown fox"
@@ -366,7 +367,7 @@ match parse_int("42"):
 
 ## Modules
 
-A program can be split over several files with Python's import syntax. `utils.seto` is found next to
+A program can be split over several files with `import`. `utils.seto` is found next to
 the file that imports it, then in the directories listed in the `SETO_PATH` environment variable.
 
 ```text

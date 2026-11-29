@@ -17,7 +17,7 @@ git clone https://github.com/xi6th/seto-lang && cd seto-lang
 ## Run a program
 
 ```sh
-seto hello.seto                 # compile to a temporary binary and run it, like python3 hello.py
+seto hello.seto                 # compile to a temporary binary and run it
 seto hello.seto arg1 arg2       # arguments go to your program
 seto build hello.seto -o hello  # a standalone native executable
 ./hello
