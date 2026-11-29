@@ -1,0 +1,9 @@
+# expect: it can call a function value, and a lambda or nested function reads the global variable 'names'
+names: list[str] = ["a", "bb"]
+
+def worker(f: Callable[[i64], i64], x: i64):
+    print(f(x))
+
+f: Callable[[i64], i64] = lambda k: len(names) + k
+t = spawn(worker, f, 1)
+t.join()

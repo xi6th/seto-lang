@@ -1,0 +1,94 @@
+# What a spawned function may use: its arguments, constants (a global assigned once, from a literal),
+# classes, and shared state that travels as a Channel, a Mutex or an Atomic argument.
+LIMIT = 50
+SCALE = 3
+GREETING = "hi"
+RATIO = 1.5
+
+class Account:
+    def __init__(self, owner: str, cents: i64):
+        self.owner = owner
+        self.cents = cents
+
+    def describe(self) -> str:
+        return self.owner + ":" + str(self.cents)
+
+# a class with a private field: only the file that defines it may touch the field
+class Meter:
+    def __init__(self, start: i64):
+        self.__ticks = start
+
+    def tick(self: mut[Meter]) -> i64:
+        self.__ticks += 1
+        return self.__ticks
+
+def helper(n: i64) -> i64:
+    return n * SCALE
+
+def worker(n: i64, out: Channel[i64]):
+    out.send(helper(n) + LIMIT)
+
+def greeter(out: Channel[str]):
+    out.send(GREETING + " " + str(RATIO))
+
+def counted(a: Atomic, n: i64):
+    for i in range(n):
+        a.add(1)
+
+def append_items(m: Mutex[list[i64]], base: i64):
+    for i in range(5):
+        xs = m.lock()
+        xs.append(base + i)
+        m.unlock(xs)
+
+def with_account(acc: Account, out: Channel[str]):
+    out.send(acc.describe())
+
+def run_meter(start: i64, out: Channel[i64]):
+    m = Meter(start)
+    m.tick()
+    out.send(m.tick())
+
+results = Channel[i64]()
+tasks: list[Task] = []
+for i in range(1, 4):
+    tasks.append(spawn(worker, i, results.share()))
+for t in tasks:
+    t.join()
+total = 0
+for i in range(3):
+    total += results.recv().unwrap()
+print(total)
+
+words = Channel[str]()
+t1 = spawn(greeter, words.share())
+t1.join()
+print(words.recv().unwrap())
+
+hits = Atomic(0)
+ts: list[Task] = []
+for i in range(4):
+    ts.append(spawn(counted, hits.share(), 1000))
+for t in ts:
+    t.join()
+print(hits.get())
+
+shared = mutex([100])
+ts2: list[Task] = []
+for i in range(3):
+    ts2.append(spawn(append_items, shared.share(), 10 * (i + 1)))
+for t in ts2:
+    t.join()
+final = shared.lock()
+final.sort()
+print(final)
+
+notes = Channel[str]()
+t3 = spawn(with_account, Account("ada", 250), notes.share())
+t3.join()
+print(notes.recv().unwrap())
+
+ticks = Channel[i64]()
+t4 = spawn(run_meter, 40, ticks.share())
+t4.join()
+print(ticks.recv().unwrap())

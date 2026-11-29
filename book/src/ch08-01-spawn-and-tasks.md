@@ -244,6 +244,72 @@ Output:
 The two threads may send in either order, so the program adds the two values instead of printing them one
 by one: the sum is the same on every run.
 
+## Threads and global variables
+
+A thread runs while the rest of the program keeps going, so a variable that every thread can reach is a
+hazard: the main thread could replace a global list, which frees the old one, at the moment a thread is
+reading it. Seto closes this at compile time. A spawned function, and every function or method it can
+reach, may not read or assign a global variable:
+
+```text
+scores: list[i64] = [10, 20]
+
+def report(n: i64):
+    print(scores[0] + n)
+
+t = spawn(report, 5)
+scores.append(30)
+t.join()
+```
+
+The compiler says:
+
+```text
+main.seto: error: line 6: spawn(report) is not allowed: 'report' reads the global variable 'scores' (line 4); a thread must not use global variables: another thread can change or free them while it runs. Give the thread what it needs as an argument instead, and share changing state through a Channel, a Mutex or an Atomic
+     6 | t = spawn(report, 5)
+       | ^^^^^^^^^^^^^^^^^^^^
+```
+
+If the global is used by a function that `report` calls, the message names the chain
+(`reached from 'report' through report -> helper -> peek`). The check is deliberately cautious: a method call
+`x.m()` counts as a call of every method named `m`, naming a class counts as reaching all of its methods (a
+destructor or an operator can run in the thread), and a thread function that takes a function value is
+checked against every lambda in the program.
+
+What a thread *may* use:
+
+* its arguments, which were moved into it;
+* **constants**: a global assigned exactly once, at the top level, with a number, bool or string literal.
+  Nothing can change or free such a global, so every thread may read it;
+* classes and functions that touch none of the above;
+* shared state passed as an argument: a `Channel`, a `Mutex` or an `Atomic`.
+
+```seto
+STEP = 5
+LABEL = "total"
+
+def count(a: Atomic, n: i64):
+    for i in range(n):
+        a.add(STEP)
+
+hits = Atomic(0)
+t = spawn(count, hits.share(), 4)
+t.join()
+print(LABEL, hits.get())
+```
+
+```text
+total 20
+```
+
+`STEP` and `LABEL` are constants, so the thread reads them freely; the counter that changes travels as an
+`Atomic` argument.
+
+The handles themselves cannot be forged: `Channel`, `Mutex`, `Atomic` and `Task` are made only by their
+constructors (`Channel[i64](4)`, `Atomic(0)`, `mutex(value)`) and by `spawn`, and the integer handle inside
+them is private to the library. A program that tries `Atomic(0, 4096)` or `Task(77)` is rejected at compile
+time.
+
 ## Many threads
 
 Collect the tasks in a list and join them all. The loop `for i in range(...)` in the example below starts
@@ -346,6 +412,8 @@ which work the main thread can do before waiting for the result.
 * The function must be non-generic, take its parameters by value, and return nothing.
 * The arguments move into the thread, so using them afterwards is a compile error; share channels, mutexes
   and atomics with `.share()`.
+* A spawned function (and what it calls) may not read or assign a global variable, except a constant: a
+  global assigned once, at the top level, from a literal.
 * Results come back through a `Channel`.
 * At the end of `main` the program waits for unfinished threads.
 * A panic in any thread ends the whole program.

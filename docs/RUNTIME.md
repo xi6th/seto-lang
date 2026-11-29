@@ -207,6 +207,9 @@ A class or enum descriptor (`.LD_name`, emitted by the compiler):
 * A 16-byte **header** before each block: its capacity (or the mapping size, with the low bit set) and a
   tag `0xA110C8ED << 32 | class` (`0xF4EEF4EE << 32` once freed). `rt_free` checks the tag, so a double
   free or a wild pointer stops with `seto: free of a pointer that is not an allocated block`.
+* **Sizes are checked.** A negative size, a size above 2^62, or a `count * size` that overflows stops with
+  `seto: allocation size too large (or negative)` instead of wrapping around in the size arithmetic (a
+  request the kernel refuses is still `out of memory`).
 * **Threads:** the free lists are guarded by a spin lock (atomic exchange), taken only after
   `rt_alloc_set_threaded()` has been called. **Whoever starts the first thread must call it before
   starting it** (the C++ `rt_spawn` does; anything that calls `rt_clone` must too). Single-threaded
@@ -578,7 +581,20 @@ Tasks, channels and atomic counters, on raw system calls: `clone`, `futex`, `mma
   and returns 0 when closed and drained; `try_recv` never blocks; `close` wakes everybody; the channel
   frees when its last reference is released and drops any heap words nobody received. The "last word" is
   per thread (`rt_tls_*`).
-* **Atomics**: `rt_atomic_*` are `lock xadd` and plain loads on a two-word core (value, references).
+* **Atomics**: `rt_atomic_*` are `lock xadd` and plain loads on a core of value, references and a tag.
+* **Handles are opaque.** The runtime treats a channel or atomic handle as an address, so a program must
+  never be able to make one up. The compiler enforces it: `Task`, `Channel` and `Atomic` keep their handle
+  in a private field (`__h`) and their constructors take it through a private parameter (`__handle`) that
+  only the prelude can pass, and the `__chan_*`, `__atomic_*`, `__task_join`, `__to_word`, `__from_word` and
+  `__is_heap` intrinsics are rejected outside the library (`require_library_intrinsic`, `require_field_access`
+  and `bind_args` in the compiler; a name starting with `__`, but not a dunder like `__init__`, is private
+  to the file that defines it). As a safety net, every `Chan` and atomic carries a tag word (`CHAN_MAGIC`,
+  `ATOMIC_MAGIC`) that each operation checks and that is cleared when the object is freed, so a stale
+  handle stops with "bad channel handle (already released?)" instead of corrupting memory.
+* **Globals and threads.** `spawn` refuses a function that reads or assigns a global variable, directly or
+  through the functions and methods it can reach (compiler/src/codegen/spawncheck.rs). Constants, meaning a
+  global assigned once at the top level from a literal, stay allowed; changing state travels as a
+  `Channel`, `Mutex` or `Atomic` argument.
 * **Leak count**: tasks, channels and atomics count as live objects directly in `seto_g_LIVE`, so
   `SETO_DEBUG_LEAKS` reports what it always reported. `rt_conc_live` stays as an exported function that
   returns 0, because `rt.cpp`'s start-up still registers it as the leak hook.

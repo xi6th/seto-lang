@@ -1,0 +1,9 @@
+class Safe:
+    def __init__(self, n: i64):
+        self.__code = n
+
+    def check(self, guess: i64) -> bool:
+        return self.__code == guess
+
+def make(n: i64) -> Safe:
+    return Safe(n)

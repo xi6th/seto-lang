@@ -1,0 +1,8 @@
+# expect: seto: allocation size too large
+from lib.rtest import alloc, realloc
+
+@export("main")
+def main() -> i64:
+    p = alloc(16)
+    realloc(p, 0 - 5)
+    return 0

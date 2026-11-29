@@ -29,6 +29,32 @@ pub(super) const CONC_BUILTINS: &[Builtin] = &[
     Builtin { name: "__atomic_get", sym: "rt_atomic_get", params: &[Ty::INT], refs: &[false], ret: Some(Ty::INT) },
 ];
 
+impl Gen {
+    /// The runtime-handle intrinsics (`__chan_send`, `__to_word`, ...) exist for the prelude only. A
+    /// program that could call them could forge a handle, which the runtime treats as an address.
+    pub(super) fn require_library_intrinsic(&self, name: &str, line: usize) -> R<()> {
+        let base = name.split('[').next().unwrap_or(name);
+        let internal = CONC_BUILTINS.iter().any(|b| b.name == base) || matches!(base, "__to_word" | "__from_word" | "__is_heap");
+        if internal && line / crate::modules::FILE_STRIDE != 1 {
+            return Err(format!("line {line}: '{base}' is internal to the standard library and cannot be used in a program"));
+        }
+        Ok(())
+    }
+
+    /// A field named `__x` can only be used by the file that defines its class (for `Task`, `Channel` and
+    /// `Atomic`: the library), so the runtime handle inside them cannot be read, replaced or forged.
+    pub(super) fn require_field_access(&self, class: &str, field: &str, line: usize) -> R<()> {
+        if !super::is_private_name(field) {
+            return Ok(());
+        }
+        let owner = self.types.get(class).map(|t| t.line / crate::modules::FILE_STRIDE);
+        if owner.is_some_and(|o| o != line / crate::modules::FILE_STRIDE) {
+            return Err(format!("line {line}: the field '{field}' of {class} is private to the file that defines {class}"));
+        }
+        Ok(())
+    }
+}
+
 /// A `defer` waiting to be emitted in the function's epilogue.
 pub(super) struct Deferred {
     flag: usize, // slot: 1 once the defer statement ran
@@ -137,7 +163,10 @@ impl Gen {
         let slot = self.hidden(name.clone());
         self.emit(&format!("mov {}, rax", Self::slot_addr(slot)));
         let handle = Expr::Var(name, line);
-        self.construct_struct("Task", &[handle], line)
+        self.library_call = true; // the compiler hands the new thread's handle to Task itself
+        let task = self.construct_struct("Task", &[handle], line);
+        self.library_call = false;
+        task
     }
 
     // ---- defer -----------------------------------------------------------------------------

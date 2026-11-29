@@ -1,0 +1,11 @@
+# expect: spawn(reader) is not allowed: 'reader' reads the global variable 'names'
+names: list[str] = ["a", "bb"]
+
+def reader(n: i64):
+    total = 0
+    for i in range(n):
+        total += len(names[0])
+    print(total)
+
+t = spawn(reader, 10)
+t.join()

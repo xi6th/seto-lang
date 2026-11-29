@@ -1,0 +1,9 @@
+# expect: spawn(writer) is not allowed: 'writer' assigns the global variable 'names'
+names: list[str] = ["a"]
+
+def writer(n: i64):
+    global names
+    names = ["x" + str(n)]
+
+t = spawn(writer, 1)
+t.join()

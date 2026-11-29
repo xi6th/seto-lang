@@ -1,0 +1,16 @@
+# expect: spawn(worker) is not allowed: 'Cache.size' (reached from 'worker' through worker -> Cache.size) reads the global variable 'names'
+names: list[str] = ["a", "bb"]
+
+class Cache:
+    def __init__(self, k: i64):
+        self.k = k
+
+    def size(self) -> i64:
+        return len(names) + self.k
+
+def worker(k: i64):
+    c = Cache(k)
+    print(c.size())
+
+t = spawn(worker, 1)
+t.join()

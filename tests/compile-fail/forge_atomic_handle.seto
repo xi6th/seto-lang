@@ -1,0 +1,3 @@
+# expect: Atomic.__init__ takes
+a = Atomic(0, 4096)
+print(a.get())

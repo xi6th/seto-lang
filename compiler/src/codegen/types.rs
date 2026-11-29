@@ -936,6 +936,7 @@ impl Gen {
                 let Some(i) = fields.iter().position(|f| f.0 == *fname) else {
                     return Err(format!("line {fline}: {tn} has no field '{fname}'"));
                 };
+                self.require_field_access(tn, fname, *fline)?;
                 self.emit(&format!("lea rax, [rax + {}]", FIELDS + 8 * i));
                 Ok(fields[i].1.clone())
             }
@@ -1081,6 +1082,7 @@ impl Gen {
         let Some(i) = fields.iter().position(|f| f.0 == name) else {
             return Err(format!("line {line}: {tn} has no field '{name}'"));
         };
+        self.require_field_access(tn, name, line)?;
         self.emit(&format!("mov rax, [rax + {}]", FIELDS + 8 * i));
         let ty = fields[i].1.clone();
         if ty.is_heap() && self.cur.sym.ends_with("____init__") {
@@ -1119,6 +1121,7 @@ impl Gen {
         let Some(i) = fields.iter().position(|f| f.0 == name) else {
             return Err(format!("line {line}: {tn} has no field '{name}'"));
         };
+        self.require_field_access(tn, name, line)?;
         let fty = fields[i].1.clone();
         self.emit("push rax");
         self.depth += 1;

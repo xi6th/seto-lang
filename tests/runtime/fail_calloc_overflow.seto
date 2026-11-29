@@ -1,0 +1,7 @@
+# expect: seto: allocation size too large
+from lib.rtest import calloc
+
+@export("main")
+def main() -> i64:
+    calloc(1 << 40, 1 << 40)
+    return 0

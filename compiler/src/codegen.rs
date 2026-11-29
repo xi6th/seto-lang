@@ -22,6 +22,7 @@ mod generics;
 mod intrinsics;
 mod numeric;
 mod rtglobals;
+mod spawncheck;
 mod stdlib;
 mod tuples;
 mod types;
@@ -30,6 +31,11 @@ use crate::parser::{Expr, Func, IntTy, Op, Program, Stmt, Ty, TypeDef, TypeKind}
 use numeric::{is_literal_expr, op_symbol};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
+
+/// `__name` (but not a dunder like `__init__`): internal to the file that defines it.
+pub(crate) fn is_private_name(n: &str) -> bool {
+    n.starts_with("__") && !n.ends_with("__")
+}
 
 #[derive(Clone)]
 struct Sig {
@@ -143,6 +149,7 @@ pub struct Gen {
     globals: BTreeMap<String, Ty>,     // top-level variables of main, stored in .bss
     global_order: Vec<String>,         // ... in the order they were first assigned (dropped in reverse)
     global_decl: HashSet<String>,      // names declared `global` in the current function
+    library_call: bool,                // the compiler itself is calling a library constructor (spawn making a Task)
     loops: Vec<(String, String, usize)>, // (continue label, break label, scope depth of the body) of enclosing loops
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
@@ -278,6 +285,7 @@ impl Gen {
             globals: BTreeMap::new(),
             global_order: Vec::new(),
             global_decl: HashSet::new(),
+            library_call: false,
             loops: Vec::new(),
             loop_borrows: Vec::new(),
             sigs: HashMap::new(),
@@ -331,6 +339,9 @@ impl Gen {
     }
 
     pub fn compile(mut self, prog: &Program) -> R<String> {
+        if !self.runtime {
+            spawncheck::check(prog)?;
+        }
         // Pass 1a: register the classes and enums. Generic ones are templates, set aside until used.
         let mut concrete: Vec<TypeDef> = Vec::new();
         for td in &prog.types {
@@ -1764,6 +1775,7 @@ impl Gen {
         if let Some(s) = self.sigs.get(name) {
             return Ok(s.clone());
         }
+        self.require_library_intrinsic(name, line)?;
         if let Some(sig) = self.conc_builtin(name) {
             return Ok(sig);
         }
@@ -1857,6 +1869,7 @@ impl Gen {
     }
 
     fn call_named(&mut self, name: &str, args: &[Expr], line: usize, hint: Option<&Ty>) -> R<Option<Ty>> {
+        self.require_library_intrinsic(name, line)?;
         // A variable (or parameter) holding a function value: f(x)
         if let Some(Ty::Fn(ps, ret)) = self.fn_variable_type(name) {
             return self.call_fn_value(&Expr::Var(name.to_string(), line), args, &ps, ret.as_deref(), line);
@@ -2041,13 +2054,22 @@ impl Gen {
         args: &[&'a Expr],
         line: usize,
     ) -> R<Vec<&'a Expr>> {
+        // Parameters named `__x` are internal to the file that defines the function (the prelude's
+        // runtime handles): other code cannot pass them, and cannot call what needs them.
+        let internal = |i: usize| is_private_name(&names[i]) && line / crate::modules::FILE_STRIDE != 1 && !self.library_call;
+        if (0..names.len()).any(|i| internal(i) && defaults.get(i).is_none_or(|d| d.is_none())) {
+            return Err(format!(
+                "line {line}: {what} cannot be created or called directly: it takes a runtime handle that only the library can make (use spawn to get a Task)"
+            ));
+        }
+        let public = (0..names.len()).filter(|&i| !internal(i)).count();
         let mut slots: Vec<Option<&'a Expr>> = vec![None; names.len()];
         let mut seen_kw = false;
         for (i, a) in args.iter().enumerate() {
             match a {
                 Expr::Kw(n, v, kline) => {
                     seen_kw = true;
-                    let Some(p) = names.iter().position(|x| x == n).filter(|_| n != "_") else {
+                    let Some(p) = names.iter().position(|x| x == n).filter(|&p| n != "_" && !internal(p)) else {
                         return Err(format!("line {kline}: {what}() has no parameter named '{n}'"));
                     };
                     if slots[p].is_some() {
@@ -2059,8 +2081,8 @@ impl Gen {
                     if seen_kw {
                         return Err(format!("line {line}: in a call to {what}(), a positional argument follows a keyword argument"));
                     }
-                    if i >= names.len() {
-                        return Err(format!("line {line}: {what} takes {} argument(s), got {}", names.len(), args.len()));
+                    if i >= names.len() || internal(i) {
+                        return Err(format!("line {line}: {what} takes {} argument(s), got {}", public, args.len()));
                     }
                     slots[i] = Some(e);
                 }

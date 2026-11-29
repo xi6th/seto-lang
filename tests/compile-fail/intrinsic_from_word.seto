@@ -1,0 +1,3 @@
+# expect: '__from_word' is internal to the standard library
+s = __from_word[str](4096)
+print(s)
