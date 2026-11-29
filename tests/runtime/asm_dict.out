@@ -1,0 +1,3 @@
+ok    rt_hash_key: integers and strings of every length against the Seto definition
+ok    rt_dict_find: integer keys, growth, deleted slots, absent keys
+ok    rt_dict_find: string keys that share prefixes and lengths

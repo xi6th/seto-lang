@@ -1,0 +1,171 @@
+# The assembly dictionary routines (runtime/dict.s) against their Seto definitions:
+#   rt_hash_key       against hash_key_ref, for integers of every kind and for strings of every length from 0 to
+#                     100 (random bytes) and the strings that differ only in the last byte or in the length
+#   rt_dict_find      against rt_dict_find_slow (the Seto probe loop), on dicts with integer keys and with string
+#                     keys that grow, shrink (removed entries leave deleted slots), collide (keys that share
+#                     prefixes and lengths) and are probed for keys that are present and keys that are not
+from lib.rtest import check, num
+
+@extern("rt_hash_key")
+def asm_hash(tag: i64, v: i64) -> u64:
+    pass
+
+@extern("rt_hash_key_ref")
+def ref_hash(tag: i64, v: i64) -> u64:
+    pass
+
+@extern("rt_dict_find")
+def asm_find(d: ptr, key: i64) -> i64:
+    pass
+
+@extern("rt_dict_find_slow")
+def ref_find(d: ptr, key: i64) -> i64:
+    pass
+
+@extern("rt_dict_from_rev")
+def dict_new(n: i64, ktag: i64, vtag: i64, rev: ptr) -> ptr:
+    pass
+
+@extern("rt_dict_set")
+def dict_set(d: ptr, key: i64, val: i64, line: i64):
+    pass
+
+@extern("rt_dict_take")
+def dict_take(d: ptr, key: i64, line: i64) -> i64:
+    pass
+
+@extern("rt_mkstr_ref")
+def mkstr(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+@extern("rt_live_objects")
+def live() -> i64:
+    pass
+
+BYTES: ptr = zeros(512)
+DC_RNG: u64 = 0xBF58476D1CE4E5B9
+
+def next_rand() -> u64:
+    global DC_RNG
+    x: u64 = DC_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    DC_RNG = x
+    return x
+
+# A string key made of letters from a small alphabet (so that many keys share long prefixes and lengths).
+def make_key(n: i64, spread: i64) -> ptr:
+    i = 0
+    while i < n:
+        store8(BYTES + i, 97 + i64(next_rand() % u64(spread)))
+        i += 1
+    return mkstr(BYTES, n)
+
+def hash_ok() -> bool:
+    ok = True
+    # integers: the tags 0 (int), 1 (uint) and 3 (bool) hash the value
+    i = 0
+    while i < 3000:
+        v = i64(next_rand())
+        if i < 200:
+            v = i - 100
+        if asm_hash(0, v) != ref_hash(0, v) or asm_hash(1, v) != ref_hash(1, v) or asm_hash(3, v & 1) != ref_hash(3, v & 1):
+            ok = False
+        i += 1
+    # strings of every length, random bytes, including 0 and 255
+    n = 0
+    while n <= 100:
+        r = 0
+        while r < 40:
+            j = 0
+            while j < n:
+                store8(BYTES + j, i64(next_rand() & 255))
+                j += 1
+            s = mkstr(BYTES, n)
+            if asm_hash(4, s) != ref_hash(4, s):
+                ok = False
+            if n > 0:
+                # change only the last byte, or only the length
+                store8(s + 24 + n - 1, i64(next_rand() & 255))
+                if asm_hash(4, s) != ref_hash(4, s):
+                    ok = False
+                t = mkstr(BYTES, n - 1)
+                if asm_hash(4, t) != ref_hash(4, t):
+                    ok = False
+                drop(t)
+            drop(s)
+            r += 1
+        n += 1
+    return ok
+
+def int_find_ok() -> bool:
+    ok = True
+    before = live()
+    d = dict_new(0, 0, 0, 0)
+    round = 0
+    while round < 6:
+        spread = 50 + round * 400
+        step = 0
+        while step < 3000:
+            k = i64(next_rand() % u64(spread)) - 20
+            if round == 5:
+                k = i64(next_rand())
+            op = i64(next_rand() % 8)
+            if op < 5:
+                dict_set(d, k, step, 0)
+            elif op < 7 and asm_find(d, k) >= 0:
+                dict_take(d, k, 0)
+            if asm_find(d, k) != ref_find(d, k):
+                ok = False
+            probe = i64(next_rand() % u64(spread)) - 20
+            if asm_find(d, probe) != ref_find(d, probe):
+                ok = False
+            step += 1
+        round += 1
+    drop(d)
+    # an empty dict has no table: nothing is found
+    e = dict_new(0, 0, 0, 0)
+    if asm_find(e, 5) != -1 or ref_find(e, 5) != -1:
+        ok = False
+    drop(e)
+    return ok and live() == before
+
+def str_find_ok() -> bool:
+    ok = True
+    before = live()
+    d = dict_new(0, 4, 0, 0)
+    round = 0
+    while round < 5:
+        spread = 2 + round * 3
+        step = 0
+        while step < 1500:
+            n = i64(next_rand() % u64(30 + round * 20))
+            k = make_key(n, spread)
+            op = i64(next_rand() % 8)
+            if op < 5:
+                dict_set(d, k, step, 0)
+            elif op < 7 and asm_find(d, k) >= 0:
+                dict_take(d, k, 0)
+            if asm_find(d, k) != ref_find(d, k):
+                ok = False
+            p = make_key(i64(next_rand() % u64(30 + round * 20)), spread)
+            if asm_find(d, p) != ref_find(d, p):
+                ok = False
+            drop(p)
+            drop(k)
+            step += 1
+        round += 1
+    drop(d)
+    return ok and live() == before
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_hash_key: integers and strings of every length against the Seto definition"), hash_ok())
+    check(lit("rt_dict_find: integer keys, growth, deleted slots, absent keys"), int_find_ok())
+    check(lit("rt_dict_find: string keys that share prefixes and lengths"), str_find_ok())
+    return 0
