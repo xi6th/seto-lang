@@ -1,1 +1,3 @@
-{{#include ../../docs/INSTALL.md}}
+# Getting Started
+
+*This chapter is being written.*

@@ -1,1 +1,3 @@
-{{#include ../../docs/PACKAGES.md}}
+# Creating Packages
+
+*This page is being written.*

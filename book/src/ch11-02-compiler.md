@@ -1,1 +1,0 @@
-{{#include ../../docs/COMPILER.md}}
