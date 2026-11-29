@@ -145,6 +145,7 @@ pub struct Gen {
     loop_borrows: Vec<String>,         // variables a running `for` loop is iterating over
     sigs: HashMap<String, Sig>,
     ir_bodies: HashMap<String, std::rc::Rc<Func>>, // plain functions the IR back end may inline
+    main_consts: HashMap<String, i64>, // top-level variables of main that hold a known integer right now (see `stmt`)
     outlines: Vec<Outline>,            // top-level loops of main that the IR back end compiled as functions of their own
     types: HashMap<String, TypeDef>,   // classes and enums
     prop_getters: HashSet<String>,     // "Type.name" of every @property
@@ -278,6 +279,7 @@ impl Gen {
             loop_borrows: Vec::new(),
             sigs: HashMap::new(),
             ir_bodies: HashMap::new(),
+            main_consts: HashMap::new(),
             outlines: Vec::new(),
             types: HashMap::new(),
             prop_getters: HashSet::new(),
@@ -702,7 +704,8 @@ impl Gen {
         }
         let calls = self.ir_calls();
         let outer = HashMap::new();
-        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls, outer: &outer };
+        let init = HashMap::new();
+        let env = crate::ir::Env { checked: self.checked, sym, calls: &calls, outer: &outer, init: &init };
         let c = crate::ir::compile(f, &env)?;
         Some(self.finish_ir(c))
     }
@@ -1230,11 +1233,24 @@ impl Gen {
     // ---- statements ------------------------------------------------------------------------
 
     fn stmt(&mut self, s: &Stmt) -> R<()> {
-        let outline = self.cur.is_main && !self.runtime && self.scopes.len() == 1 && matches!(s, Stmt::While(..) | Stmt::ForRange(..));
+        let top = self.cur.is_main && !self.runtime && self.scopes.len() == 1;
+        let outline = top && matches!(s, Stmt::While(..) | Stmt::ForRange(..));
         let start = self.body.len();
         self.stmt_inner(s)?;
         if outline {
             self.try_outline(s, start);
+        }
+        if top {
+            // What the IR may assume about a top-level variable when a later loop starts: only a plain
+            // `x = <integer literal>` is tracked, and any other statement forgets everything.
+            match s {
+                Stmt::Assign(name, Expr::Int(n), _) | Stmt::AnnAssign(name, _, Expr::Int(n), _)
+                    if i64::try_from(*n).is_ok() && matches!(self.globals.get(name), Some(Ty::Int(IntTy::I64))) =>
+                {
+                    self.main_consts.insert(name.clone(), *n as i64);
+                }
+                _ => self.main_consts.clear(),
+            }
         }
         Ok(())
     }
@@ -1248,7 +1264,7 @@ impl Gen {
         let outer: HashMap<String, crate::ir::T> = self.globals.iter().filter_map(|(n, t)| crate::ir::to_t(t).map(|t| (n.clone(), t))).collect();
         let calls = self.ir_calls();
         let sym = format!("seto_loop_{}", self.outlines.len());
-        let env = crate::ir::Env { checked: self.checked, sym: &sym, calls: &calls, outer: &outer };
+        let env = crate::ir::Env { checked: self.checked, sym: &sym, calls: &calls, outer: &outer, init: &self.main_consts };
         let Some((c, globals)) = crate::ir::compile_loop(s, &env) else { return };
         let func = self.finish_ir(c);
         let orig = self.body.split_off(start);

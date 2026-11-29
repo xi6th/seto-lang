@@ -23,6 +23,7 @@ mod alloc;
 mod emit;
 mod lower;
 mod opt;
+mod range;
 
 use crate::parser::{Func, IntTy, Ty};
 use std::collections::HashMap;
@@ -81,6 +82,12 @@ pub enum BinOp {
     Mul,
     /// `+` that never traps (the counter of a `for` loop).
     AddW,
+    /// `-` and `*` that cannot overflow (proved by `range.rs`) or are not checked: plain wrapping instructions.
+    SubW,
+    MulW,
+    /// `//` and `%` of a value known to be non-negative by a positive constant (set by `range.rs`).
+    UDiv,
+    UMod,
     /// `//` and `%`: truncate toward zero; trap on a zero divisor.
     Div,
     Mod,
@@ -94,7 +101,7 @@ pub enum BinOp {
 
 impl BinOp {
     pub fn commutative(self) -> bool {
-        matches!(self, BinOp::Add | BinOp::Mul | BinOp::AddW | BinOp::And | BinOp::Or | BinOp::Xor)
+        matches!(self, BinOp::Add | BinOp::Mul | BinOp::AddW | BinOp::MulW | BinOp::And | BinOp::Or | BinOp::Xor)
     }
 }
 
@@ -173,6 +180,9 @@ pub enum Inst {
     FCmp(V, Cc, Val, Val),
     /// `f64(x)` for an `i64` or a `bool`.
     CvtIF(V, Val),
+    /// `d = (a % c == 0)` as 0 or 1, for a constant `c` that is not 0 or 1 (a multiply by the inverse of `c` and a
+    /// compare, instead of a division).
+    DivTest(V, Val, i64),
     /// Read the 8-byte global `seto_g_<name>` (a top-level variable of `main`; only in outlined loops).
     GLoad(V, String),
     /// Write it.
@@ -234,6 +244,8 @@ pub struct Env<'a> {
     /// For an outlined top-level loop: the top-level variables of `main` of IR type that the loop
     /// may read and write (as globals). Empty for an ordinary function.
     pub outer: &'a HashMap<String, T>,
+    /// For an outlined loop: top-level variables of `main` that are known to hold this integer when the loop starts.
+    pub init: &'a HashMap<String, i64>,
 }
 
 pub struct Compiled {
@@ -250,7 +262,7 @@ pub fn compile(f: &Func, env: &Env) -> Option<Compiled> {
         return None;
     }
     let mut ir = lower::lower(f, env)?;
-    opt::optimize(&mut ir);
+    opt::optimize(&mut ir, env.init);
     let alloc = alloc::allocate(&ir);
     Some(emit::emit(&ir, &alloc))
 }
@@ -265,7 +277,7 @@ pub fn compile_loop(s: &crate::parser::Stmt, env: &Env) -> Option<(Compiled, Vec
         return None;
     }
     let (mut ir, touched) = lower::lower_loop(s, env)?;
-    opt::optimize(&mut ir);
+    opt::optimize(&mut ir, env.init);
     let alloc = alloc::allocate(&ir);
     Some((emit::emit(&ir, &alloc), touched))
 }

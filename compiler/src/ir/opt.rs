@@ -16,7 +16,7 @@
 use super::alloc::{def, liveness, map_def, map_uses, succs, term_uses, uses};
 use super::*;
 
-pub fn optimize(f: &mut IrFunc) {
+fn fixpoint(f: &mut IrFunc) {
     for _ in 0..12 {
         let mut changed = gprop(f);
         changed |= propagate(f);
@@ -27,6 +27,19 @@ pub fn optimize(f: &mut IrFunc) {
         if !changed {
             break;
         }
+    }
+}
+
+pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
+    fixpoint(f);
+    if super::range::narrow(f, init) {
+        fixpoint(f);
+    }
+    if div_tests(f) {
+        fixpoint(f);
+    }
+    if if_convert(f) {
+        fixpoint(f);
     }
     if rotate_loops(f) {
         simplify_cfg(f);
@@ -148,6 +161,117 @@ fn shrink_wrap(f: &mut IrFunc) {
     }
 }
 
+/// `x % c == 0` and `x % c != 0` on a value known to be non-negative (`UMod` after range analysis): the
+/// remainder is replaced by a divisibility test, which is a multiply and a compare. A `UMod` whose result is
+/// only compared with 0 becomes `DivTest` (1 when divisible), and the comparisons are flipped to match.
+fn div_tests(f: &mut IrFunc) -> bool {
+    let nv = f.nvregs;
+    let mut ndefs = vec![0usize; nv];
+    let mut bad = vec![false; nv];
+    for b in &f.blocks {
+        for i in &b.insts {
+            if let Some(d) = def(i) {
+                ndefs[d] += 1;
+            }
+            match i {
+                Inst::Cmp(_, Cc::Eq | Cc::Ne, Val::V(_), Val::Imm(0)) => {}
+                other => {
+                    for u in uses(other) {
+                        bad[u] = true;
+                    }
+                }
+            }
+        }
+        match &b.term {
+            Term::Br(Cc::Eq | Cc::Ne, Val::V(_), Val::Imm(0), ..) => {}
+            t => {
+                for u in term_uses(t) {
+                    bad[u] = true;
+                }
+            }
+        }
+    }
+    let mut targets: Vec<V> = Vec::new();
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            if let Inst::Bin(t, BinOp::UMod, a, Val::Imm(c)) = *i {
+                if *&ndefs[t] == 1 && !bad[t] && c >= 2 && t >= f.nparams && !matches!(a, Val::V(x) if x == t) {
+                    *i = Inst::DivTest(t, a, c);
+                    targets.push(t);
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return false;
+    }
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            if let Inst::Cmp(_, cc, Val::V(x), Val::Imm(0)) = i {
+                if targets.contains(x) {
+                    *cc = cc.invert();
+                }
+            }
+        }
+        if let Term::Br(cc, Val::V(x), Val::Imm(0), ..) = &mut b.term {
+            if targets.contains(x) {
+                *cc = cc.invert();
+            }
+        }
+    }
+    true
+}
+
+/// `if cond: v += 1` (or `-= 1`) without a branch: `v = v + (cond as 0/1)`. The update must not trap (the range
+/// analysis has turned it into a wrapping one), the block that does it has no other instruction and no other way in.
+fn if_convert(f: &mut IrFunc) -> bool {
+    let n = f.blocks.len();
+    let mut npreds = vec![0usize; n];
+    for b in &f.blocks {
+        for s in succs(&b.term) {
+            npreds[s] += 1;
+        }
+    }
+    let mut changed = false;
+    for x in 0..n {
+        let Term::Br(cc, a, c, yes, no) = f.blocks[x].term.clone() else { continue };
+        for (t, j, when) in [(yes, no, cc), (no, yes, cc.invert())] {
+            if t == x || j == x || t == j || npreds[t] != 1 || f.blocks[t].term != Term::Jmp(j) || f.blocks[t].insts.len() != 1 {
+                continue;
+            }
+            let Inst::Bin(v, op @ (BinOp::AddW | BinOp::SubW), Val::V(v2), Val::Imm(1)) = f.blocks[t].insts[0] else { continue };
+            if v != v2 || f.vt[v] != T::I64 {
+                continue;
+            }
+            // the condition as a value: reuse a divisibility test that this block ends with
+            let reuse = match (f.blocks[x].insts.last(), a, c) {
+                (Some(Inst::DivTest(d, ..)), Val::V(r), Val::Imm(0)) if *d == r && when == Cc::Ne => Some(*d),
+                _ => None,
+            };
+            let cond = match reuse {
+                Some(d) => d,
+                None => {
+                    let nv = f.nvregs;
+                    f.nvregs += 1;
+                    f.vt.push(T::I64);
+                    f.blocks[x].insts.push(Inst::Cmp(nv, when, a, c));
+                    nv
+                }
+            };
+            if cond == v {
+                continue;
+            }
+            f.blocks[x].insts.push(Inst::Bin(v, op, Val::V(v), Val::V(cond)));
+            f.blocks[x].term = Term::Jmp(j);
+            f.blocks[t].insts.clear();
+            f.blocks[t].term = Term::Jmp(j);
+            changed = true;
+            break;
+        }
+    }
+    changed
+}
+
 /// The expression an instruction computes, as a hashable key (its result register left out), or `None`
 /// for anything that is not a pure operation on registers and constants.
 fn expr_key(i: &Inst) -> Option<String> {
@@ -161,6 +285,7 @@ fn expr_key(i: &Inst) -> Option<String> {
         Inst::FNeg(_, a) => Some(format!("G {a:?}")),
         Inst::FCmp(_, cc, a, b) => Some(format!("Q{cc:?} {a:?} {b:?}")),
         Inst::CvtIF(_, a) => Some(format!("I {a:?}")),
+        Inst::DivTest(_, a, c) => Some(format!("D {a:?} {c}")),
         _ => None,
     }
 }
@@ -182,7 +307,7 @@ fn cse(f: &mut IrFunc) -> bool {
             }
             if let Some(d) = d {
                 avail.retain(|_, (v, reads)| *v != d && !reads.contains(&d));
-                if let (Some(k), Inst::Bin(..) | Inst::Neg(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..)) = (key, &*inst) {
+                if let (Some(k), Inst::Bin(..) | Inst::Neg(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..) | Inst::DivTest(..)) = (key, &*inst) {
                     let reads = uses(inst);
                     if !reads.contains(&d) {
                         avail.insert(k, (d, reads));
@@ -463,7 +588,7 @@ fn gprop(f: &mut IrFunc) -> bool {
     for b in &mut f.blocks {
         for i in &mut b.insts {
             match i {
-                Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => fix(a),
+                Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) | Inst::DivTest(_, a, _) => fix(a),
                 Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) | Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) => {
                     fix(a);
                     fix(c);
@@ -517,6 +642,10 @@ fn const_bin(op: BinOp, x: i64, y: i64, checked: bool) -> Option<i64> {
             }
         }
         BinOp::AddW => Some(x.wrapping_add(y)),
+        BinOp::SubW => Some(x.wrapping_sub(y)),
+        BinOp::MulW => Some(x.wrapping_mul(y)),
+        BinOp::UDiv => (x >= 0 && y > 0).then(|| x / y),
+        BinOp::UMod => (x >= 0 && y > 0).then(|| x % y),
         BinOp::Div => x.checked_div(y),
         BinOp::Mod => x.checked_rem(y),
         BinOp::And => Some(x & y),
@@ -538,11 +667,11 @@ fn fold(i: &mut Inst, checked: bool) {
                 }
             }
             *i = match (op, a, b) {
-                (BinOp::Add | BinOp::Sub | BinOp::AddW | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr, x, Val::Imm(0))
-                | (BinOp::Mul | BinOp::Div, x, Val::Imm(1))
+                (BinOp::Add | BinOp::Sub | BinOp::AddW | BinOp::SubW | BinOp::Or | BinOp::Xor | BinOp::Shl | BinOp::Shr, x, Val::Imm(0))
+                | (BinOp::Mul | BinOp::MulW | BinOp::Div | BinOp::UDiv, x, Val::Imm(1))
                 | (BinOp::And, x, Val::Imm(-1)) => Inst::Mov(d, x),
-                (BinOp::Mul | BinOp::And, _, Val::Imm(0)) | (BinOp::Mod, _, Val::Imm(1)) => Inst::Mov(d, Val::Imm(0)),
-                (BinOp::Sub | BinOp::Xor, Val::V(x), Val::V(y)) if x == y => Inst::Mov(d, Val::Imm(0)),
+                (BinOp::Mul | BinOp::MulW | BinOp::And, _, Val::Imm(0)) | (BinOp::Mod | BinOp::UMod, _, Val::Imm(1)) => Inst::Mov(d, Val::Imm(0)),
+                (BinOp::Sub | BinOp::SubW | BinOp::Xor, Val::V(x), Val::V(y)) if x == y => Inst::Mov(d, Val::Imm(0)),
                 _ => Inst::Bin(d, op, a, b),
             };
         }
@@ -576,7 +705,7 @@ fn propagate(f: &mut IrFunc) -> bool {
             let before = inst.clone();
             match inst {
                 Inst::Mov(_, s) => *s = sub(&map, *s),
-                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => *a = sub(&map, *a),
+                Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) | Inst::DivTest(_, a, _) => *a = sub(&map, *a),
                 Inst::Bin(_, _, a, c) | Inst::Cmp(_, _, a, c) | Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) => {
                     *a = sub(&map, *a);
                     *c = sub(&map, *c);
@@ -772,7 +901,7 @@ fn coalesce(f: &mut IrFunc) -> bool {
                 if t != v && nreads[t] == 1 && ndefs[t] == 1 && def(&b.insts[i]) == Some(t) && t >= f.nparams {
                     match &mut b.insts[i] {
                         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => *d = v,
-                        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) => *d = v,
+                        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::DivTest(d, ..) => *d = v,
                         Inst::Call(d, ..) => *d = Some(v),
                         Inst::GLoad(d, _) => *d = v,
                         Inst::GStore(..) => unreachable!(),
@@ -794,12 +923,12 @@ fn can_trap(i: &Inst, checked: bool) -> bool {
             BinOp::Add | BinOp::Sub | BinOp::Mul => checked,
             BinOp::Div | BinOp::Mod => !matches!(b, Val::Imm(c) if *c != 0 && *c != -1),
             BinOp::Shl | BinOp::Shr => checked && !matches!(b, Val::Imm(k) if (0..64).contains(k)),
-            BinOp::AddW | BinOp::And | BinOp::Or | BinOp::Xor => false,
+            BinOp::AddW | BinOp::SubW | BinOp::MulW | BinOp::UDiv | BinOp::UMod | BinOp::And | BinOp::Or | BinOp::Xor => false,
         },
         Inst::Neg(..) => checked,
         Inst::Call(..) => true,
         Inst::Mov(..) | Inst::Compl(..) | Inst::NotB(..) | Inst::Cmp(..) | Inst::GLoad(..) => false,
-        Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..) => false,
+        Inst::FBin(..) | Inst::FNeg(..) | Inst::FCmp(..) | Inst::CvtIF(..) | Inst::DivTest(..) => false,
         Inst::GStore(..) => true,
     }
 }
@@ -866,7 +995,7 @@ mod tests {
             vec![Inst::Mov(0, Val::Imm(6)), Inst::Bin(1, BinOp::Mul, Val::V(0), Val::Imm(7)), Inst::Bin(2, BinOp::Add, Val::V(1), Val::Imm(0))],
             Term::Ret(Val::V(2)),
         );
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert!(f.blocks[0].insts.is_empty());
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(42)));
     }
@@ -875,11 +1004,11 @@ mod tests {
     fn an_overflowing_constant_operation_is_kept_so_it_still_traps() {
         let big = i64::MAX;
         let mut f = func(true, 0, 1, vec![Inst::Bin(0, BinOp::Add, Val::Imm(big), Val::Imm(1))], Term::Ret(Val::V(0)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks[0].insts.len(), 1, "{:?}", f.blocks[0]);
         // in a release build it wraps, and folds
         let mut f = func(false, 0, 1, vec![Inst::Bin(0, BinOp::Add, Val::Imm(big), Val::Imm(1))], Term::Ret(Val::V(0)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(i64::MIN)));
     }
 
@@ -887,15 +1016,15 @@ mod tests {
     fn a_dead_operation_that_can_trap_is_not_removed() {
         // v1 = p0 + p0 is unused, but in a checked build it may overflow
         let mut f = func(true, 1, 2, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::V(0))], Term::Ret(Val::Imm(0)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks[0].insts.len(), 1);
         // in a release build nothing can trap, so it goes
         let mut f = func(false, 1, 2, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::V(0))], Term::Ret(Val::Imm(0)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert!(f.blocks[0].insts.is_empty());
         // a division by a variable can always trap
         let mut f = func(false, 2, 3, vec![Inst::Bin(2, BinOp::Div, Val::V(0), Val::V(1))], Term::Ret(Val::Imm(0)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks[0].insts.len(), 1);
     }
 
@@ -903,11 +1032,11 @@ mod tests {
     fn division_edge_cases_are_not_folded() {
         for (a, b) in [(5, 0), (i64::MIN, -1)] {
             let mut f = func(true, 0, 1, vec![Inst::Bin(0, BinOp::Div, Val::Imm(a), Val::Imm(b))], Term::Ret(Val::V(0)));
-            optimize(&mut f);
+            optimize(&mut f, &HashMap::new());
             assert_eq!(f.blocks[0].insts.len(), 1, "{a} // {b}");
         }
         let mut f = func(true, 0, 1, vec![Inst::Bin(0, BinOp::Div, Val::Imm(-7), Val::Imm(2))], Term::Ret(Val::V(0)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(-3)), "truncates toward zero");
     }
 
@@ -917,7 +1046,7 @@ mod tests {
         let f1 = Block { insts: vec![], term: Term::Ret(Val::Imm(10)) };
         let f2 = Block { insts: vec![], term: Term::Ret(Val::Imm(20)) };
         let mut f = IrFunc { sym: "f".into(), nparams: 0, blocks: vec![f0, f1, f2], nvregs: 0, vt: vec![], wrap: None, checked: true };
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].term, Term::Ret(Val::Imm(10)));
     }
@@ -926,7 +1055,7 @@ mod tests {
     fn copies_are_forwarded_and_temporaries_coalesced() {
         // t = a + 1; v = t; return v  ->  v = a + 1; return v
         let mut f = func(true, 1, 3, vec![Inst::Bin(1, BinOp::Add, Val::V(0), Val::Imm(1)), Inst::Mov(2, Val::V(1))], Term::Ret(Val::V(2)));
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert_eq!(f.blocks[0].insts.len(), 1, "{:?}", f.blocks[0]);
     }
 
@@ -944,7 +1073,7 @@ mod tests {
             ],
             Term::Ret(Val::V(4)),
         );
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         let xors = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Bin(_, BinOp::Xor, ..))).count();
         assert_eq!(xors, 1, "{f:?}");
     }
@@ -964,7 +1093,7 @@ mod tests {
             ],
             Term::Ret(Val::V(4)),
         );
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         let xors = f.blocks.iter().flat_map(|b| &b.insts).filter(|i| matches!(i, Inst::Bin(_, BinOp::Xor, ..))).count();
         assert_eq!(xors, 2, "{f:?}");
     }
@@ -989,10 +1118,10 @@ mod tests {
             })
         };
         let mut f = build(BinOp::Xor);
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert!(!in_loop(&f, BinOp::Xor), "xor stays in the loop: {f:?}");
         let mut f = build(BinOp::Add); // can overflow in a checked build: must not move
-        optimize(&mut f);
+        optimize(&mut f, &HashMap::new());
         assert!(in_loop(&f, BinOp::Add), "a trapping add left the loop: {f:?}");
     }
 }

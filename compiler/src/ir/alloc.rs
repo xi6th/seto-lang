@@ -33,7 +33,7 @@ pub fn def(i: &Inst) -> Option<V> {
     match i {
         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => Some(*d),
         Inst::Call(d, ..) => *d,
-        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) => Some(*d),
+        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::DivTest(d, ..) => Some(*d),
         Inst::GLoad(d, _) => Some(*d),
         Inst::GStore(..) => None,
     }
@@ -48,7 +48,7 @@ fn push_val(v: &Val, out: &mut Vec<V>) {
 pub fn uses(i: &Inst) -> Vec<V> {
     let mut out = Vec::new();
     match i {
-        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => push_val(a, &mut out),
+        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) | Inst::DivTest(_, a, _) => push_val(a, &mut out),
         Inst::Bin(_, _, a, b) | Inst::Cmp(_, _, a, b) | Inst::FBin(_, _, a, b) | Inst::FCmp(_, _, a, b) => {
             push_val(a, &mut out);
             push_val(b, &mut out);
@@ -68,7 +68,7 @@ pub fn map_uses(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
         }
     };
     match i {
-        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) => val(a),
+        Inst::Mov(_, a) | Inst::Neg(_, a) | Inst::Compl(_, a) | Inst::NotB(_, a) | Inst::FNeg(_, a) | Inst::CvtIF(_, a) | Inst::DivTest(_, a, _) => val(a),
         Inst::Bin(_, _, a, b) | Inst::Cmp(_, _, a, b) | Inst::FBin(_, _, a, b) | Inst::FCmp(_, _, a, b) => {
             val(a);
             val(b);
@@ -83,7 +83,7 @@ pub fn map_uses(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
 pub fn map_def(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
     match i {
         Inst::Mov(d, _) | Inst::Bin(d, ..) | Inst::Neg(d, _) | Inst::Compl(d, _) | Inst::NotB(d, _) | Inst::Cmp(d, ..) => f(d),
-        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::GLoad(d, _) => f(d),
+        Inst::FBin(d, ..) | Inst::FNeg(d, _) | Inst::FCmp(d, ..) | Inst::CvtIF(d, _) | Inst::GLoad(d, _) | Inst::DivTest(d, ..) => f(d),
         Inst::Call(d, ..) => {
             if let Some(d) = d {
                 f(d)

@@ -537,6 +537,31 @@ pub(crate) fn signed_div(d: i64, is_mod: bool) -> Vec<String> {
     v
 }
 
+/// Magic number and shift for the quotient of a non-negative `a < 2^63` by `d` (not a power of two, `d >= 3`):
+/// `a / d == (mulhi(a, m)) >> shift`, with `mulhi` the high half of the 128-bit unsigned product.
+/// With `l = ceil(log2 d)` and `m = floor(2^(63+l) / d) + 1` the product error stays below `2^l`, which is the
+/// condition of Granlund and Montgomery's Theorem 4.2 for 63-bit numerators; `m` fits in 64 bits.
+pub(crate) fn unsigned_magic(d: u64) -> (u64, u32) {
+    debug_assert!(d >= 3 && !d.is_power_of_two() && d < (1 << 63));
+    let l = 64 - (d - 1).leading_zeros();
+    let m = ((1u128 << (63 + l)) / d as u128 + 1) as u64;
+    (m, l - 1)
+}
+
+/// How to test `a % c == 0` without dividing, for a constant `|c| >= 2` (Hacker's Delight 10-17): with
+/// `|c| = c0 * 2^k` and `c0` odd, `a` is divisible by `c` exactly when `rotr(a * inv, k) <=u limit`, where
+/// `inv` is the inverse of `c0` modulo 2^64 and `limit = (2^64 - 1) / |c|`. Returns `(inv, k, limit)`.
+pub(crate) fn divisibility_test(c: i64) -> (u64, u32, u64) {
+    let a = c.unsigned_abs();
+    let k = a.trailing_zeros();
+    let a0 = a >> k;
+    let mut inv: u64 = a0; // correct to 3 bits, and each step doubles the number of correct bits
+    for _ in 0..6 {
+        inv = inv.wrapping_mul(2u64.wrapping_sub(a0.wrapping_mul(inv)));
+    }
+    (inv, k, u64::MAX / a)
+}
+
 /// Magic multiplier and shift for signed 64-bit division by `d` (|d| >= 2); Hacker's Delight.
 pub(crate) fn magic_signed(d: i64) -> (i64, u32) {
     const TWO63: u64 = 1 << 63;
@@ -660,6 +685,55 @@ mod tests {
             for n in [0u64, 1, d - 1, d, d + 1, u64::MAX, u64::MAX / 3] {
                 assert_eq!(run(&unsigned_div(d, false), n as i64, d as i64) as u64, n / d);
                 assert_eq!(run(&unsigned_div(d, true), n as i64, d as i64) as u64, n % d);
+            }
+        }
+    }
+    #[test]
+    fn unsigned_magic_division_is_exact() {
+        let mut x: u64 = 0x2545F4914F6CDD1D;
+        let mut ds: Vec<u64> = (3u64..300).filter(|d| !d.is_power_of_two()).collect();
+        ds.extend([1_000_000_007, (1 << 62) + 1, (1 << 63) - 1, 6700417, (1 << 32) + 1, (1 << 40) - 3]);
+        for &d in &ds {
+            let (m, sh) = unsigned_magic(d);
+            let mut nums = vec![0u64, 1, d - 1, d, d + 1, (1 << 63) - 1, (1 << 63) - 2, 2 * d - 1, 2 * d];
+            for _ in 0..300 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                nums.push(x >> 1);
+                nums.push(x >> 20);
+            }
+            for n in nums {
+                if n >= 1 << 63 {
+                    continue;
+                }
+                let q = (((n as u128) * (m as u128)) >> 64) as u64 >> sh;
+                assert_eq!(q, n / d, "{n} / {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn divisibility_test_matches_remainder() {
+        let mut x: u64 = 0x9E3779B97F4A7C15;
+        let mut cs: Vec<i64> = (2..200).chain((2..200).map(|c| -c)).collect();
+        cs.extend([i64::MAX, i64::MIN, 1 << 40, -(1 << 40), 1_000_000_007, 6, 12, 1000, 96]);
+        for &c in &cs {
+            let (inv, rot, limit) = divisibility_test(c);
+            // the test is for non-negative numerators (the IR proves that first)
+            let mut nums: Vec<i64> = vec![0, 1, c.wrapping_abs(), c.wrapping_abs().wrapping_mul(7), i64::MAX, i64::MAX - 1];
+            for _ in 0..300 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                nums.push((x >> 1) as i64);
+                nums.push((x >> 12) as i64);
+                // a multiple of c
+                nums.push(((x as i64 >> 20) % 1_000_000).abs().wrapping_mul(c.wrapping_abs()).abs());
+            }
+            for n in nums.into_iter().filter(|&n| n >= 0) {
+                let t = (n as u64).wrapping_mul(inv).rotate_right(rot) <= limit;
+                assert_eq!(t, n.wrapping_rem(c) == 0, "{n} % {c}");
             }
         }
     }

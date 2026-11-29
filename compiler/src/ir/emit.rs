@@ -28,10 +28,30 @@ struct E<'a> {
     needs_div0: bool,
     /// Shrink-wrapping: the block that saves the callee-saved registers and the blocks that restore them.
     wrap: Option<(usize, Vec<bool>)>,
+    /// How often each register is read and written in the whole function.
+    reads: Vec<usize>,
+    defs: Vec<usize>,
+    /// The block that ends in a test whose flags the branch uses directly: the condition for `yes`.
+    fused: Option<&'static str>,
 }
 
 pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None };
+    let mut reads = vec![0usize; f.nvregs];
+    let mut defs = vec![0usize; f.nvregs];
+    for b in &f.blocks {
+        for i in &b.insts {
+            for u in super::alloc::uses(i) {
+                reads[u] += 1;
+            }
+            if let Some(d) = super::alloc::def(i) {
+                defs[d] += 1;
+            }
+        }
+        for u in super::alloc::term_uses(&b.term) {
+            reads[u] += 1;
+        }
+    }
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, reads, defs, fused: None };
     e.function();
     Compiled { text: e.out, needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
@@ -201,10 +221,39 @@ impl E<'_> {
             if matches!(&self.wrap, Some((e, _)) if *e == b) {
                 self.save_regs();
             }
-            for i in &blk.insts {
-                self.inst(i);
+            // a divisibility test that only feeds this block's branch leaves its answer in the flags
+            let fuse = match (blk.insts.last(), &blk.term) {
+                (Some(Inst::DivTest(t, ..)), Term::Br(cc @ (Cc::Eq | Cc::Ne), Val::V(x), Val::Imm(0), ..)) if t == x && self.reads[*t] == 1 && self.defs[*t] == 1 => {
+                    Some(if *cc == Cc::Ne { "ae" } else { "b" })
+                }
+                _ => None,
+            };
+            let n = blk.insts.len();
+            let mut k = 0;
+            while k < n {
+                let i = &blk.insts[k];
+                match (fuse, i) {
+                    (Some(_), Inst::DivTest(_, a, c)) if k + 1 == n => self.div_test(*a, *c),
+                    // `v += (x % c == 0)`: the test leaves its answer in the carry flag, which add-with-carry consumes
+                    (_, Inst::DivTest(t, a, c)) if k + 1 < n && self.reads[*t] == 1 && self.defs[*t] == 1 && self.adds_carry(&blk.insts[k + 1], *t) => {
+                        self.div_test(*a, *c);
+                        let Inst::Bin(v, op, ..) = &blk.insts[k + 1] else { unreachable!() };
+                        let target = match self.a.loc[*v] {
+                            Loc::Reg(r) => r.to_string(),
+                            Loc::Spill(m) => mem(m),
+                            Loc::Unused => "rax".to_string(),
+                        };
+                        // not divisible: CF=1. `sbb v, -1` adds 1 - CF, `adc v, -1` subtracts 1 - CF
+                        self.line(&format!("{} {target}, -1", if *op == BinOp::AddW { "sbb" } else { "adc" }));
+                        k += 1;
+                    }
+                    _ => self.inst(i),
+                }
+                k += 1;
             }
+            self.fused = fuse;
             self.term(b, &blk.term);
+            self.fused = None;
         }
         if self.needs_ovf {
             let _ = writeln!(self.out, ".Lovf_{}:", f.sym);
@@ -395,9 +444,16 @@ impl E<'_> {
             }
             Inst::Bin(d, op, a, b) => match op {
                 BinOp::Div | BinOp::Mod => self.divmod(*d, *op == BinOp::Mod, *a, *b),
+                BinOp::UDiv | BinOp::UMod => self.udivmod(*d, *op == BinOp::UMod, *a, *b),
                 BinOp::Shl | BinOp::Shr => self.shift(*d, *op == BinOp::Shl, *a, *b),
                 _ => self.alu(*d, *op, *a, *b),
             },
+            Inst::DivTest(d, a, c) => {
+                self.div_test(*a, *c);
+                self.line("setae al");
+                self.line("movzx eax, al");
+                self.store(*d, "rax");
+            }
             Inst::Neg(d, a) => {
                 let tr = self.target(*d);
                 let s = self.src(*a);
@@ -492,8 +548,8 @@ impl E<'_> {
     fn alu(&mut self, d: V, op: BinOp, a: Val, b: Val) {
         let mnem = match op {
             BinOp::Add | BinOp::AddW => "add",
-            BinOp::Sub => "sub",
-            BinOp::Mul => "imul",
+            BinOp::Sub | BinOp::SubW => "sub",
+            BinOp::Mul | BinOp::MulW => "imul",
             BinOp::And => "and",
             BinOp::Or => "or",
             _ => "xor",
@@ -572,6 +628,79 @@ impl E<'_> {
         }
     }
 
+    /// `a / c` or `a % c` for `a >= 0` and a constant `c >= 2`: a multiply by a magic number and a shift.
+    fn udivmod(&mut self, d: V, is_mod: bool, a: Val, c: Val) {
+        let Val::Imm(c) = c else { unreachable!("UDiv needs a constant divisor") };
+        let sa = self.src(a);
+        if c & (c - 1) == 0 {
+            let k = c.trailing_zeros();
+            let tr = self.target(d);
+            self.load(tr, sa);
+            if is_mod {
+                if fits32(c - 1) {
+                    self.line(&format!("and {tr}, {}", c - 1));
+                } else {
+                    self.line(&format!("mov rcx, {}", c - 1));
+                    self.line(&format!("and {tr}, rcx"));
+                }
+            } else {
+                self.line(&format!("shr {tr}, {k}"));
+            }
+            self.store(d, tr);
+            return;
+        }
+        let (m, shift) = crate::optimize::unsigned_magic(c as u64);
+        self.load("rcx", sa);
+        self.line(&format!("mov rax, {}", m as i64));
+        self.line("mul rcx");
+        if shift > 0 {
+            self.line(&format!("shr rdx, {shift}"));
+        }
+        if !is_mod {
+            self.store(d, "rdx");
+            return;
+        }
+        if fits32(c) {
+            self.line(&format!("imul rdx, rdx, {c}"));
+        } else {
+            self.line(&format!("mov rax, {c}"));
+            self.line("imul rdx, rax");
+        }
+        self.line("mov rax, rcx");
+        self.line("sub rax, rdx");
+        self.store(d, "rax");
+    }
+
+    /// The comparison that decides divisibility by `c` (see `optimize::divisibility_test`): afterwards CF is
+    /// set when `a` is NOT divisible (`jae`/`setae` mean divisible).
+    fn div_test(&mut self, a: Val, c: i64) {
+        let (inv, rot, limit) = crate::optimize::divisibility_test(c);
+        let sa = self.src(a);
+        if inv != 1 {
+            self.line(&format!("mov rax, {}", inv as i64));
+            match sa {
+                Src::Reg(r) => self.line(&format!("imul rax, {r}")),
+                Src::Mem(m) => self.line(&format!("imul rax, {}", mem(m))),
+                Src::Imm(_) => {
+                    self.load("rcx", sa);
+                    self.line("imul rax, rcx");
+                }
+            }
+        } else {
+            self.load("rax", sa);
+        }
+        if rot > 0 {
+            self.line(&format!("ror rax, {rot}"));
+        }
+        self.line(&format!("mov rcx, {}", limit as i64));
+        self.line("cmp rcx, rax");
+    }
+
+    /// Is `i` the instruction `v = v + t` or `v = v - t` (wrapping)?
+    fn adds_carry(&self, i: &Inst, t: V) -> bool {
+        matches!(i, Inst::Bin(v, BinOp::AddW | BinOp::SubW, Val::V(x), Val::V(c)) if v == x && *c == t && *v != t && !self.is_f(*v))
+    }
+
     fn shift(&mut self, d: V, left: bool, a: Val, b: Val) {
         let mnem = if left { "shl" } else { "sar" };
         match self.src(b) {
@@ -630,13 +759,19 @@ impl E<'_> {
                 }
             }
             Term::Br(cc, a, c, yes, no) => {
-                let (l, r) = self.cmp_operands(*a, *c);
-                self.line(&format!("cmp {l}, {r}"));
+                let (sfx, inv) = match self.fused {
+                    Some(s) => (s, if s == "ae" { "b" } else { "ae" }),
+                    None => {
+                        let (l, r) = self.cmp_operands(*a, *c);
+                        self.line(&format!("cmp {l}, {r}"));
+                        (cc.suffix(), cc.invert().suffix())
+                    }
+                };
                 let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
                 if *yes == next {
-                    self.line(&format!("j{} {ln}", cc.invert().suffix()));
+                    self.line(&format!("j{inv} {ln}"));
                 } else {
-                    self.line(&format!("j{} {ly}", cc.suffix()));
+                    self.line(&format!("j{sfx} {ly}"));
                     if *no != next {
                         self.line(&format!("jmp {ln}"));
                     }
