@@ -57,6 +57,9 @@ pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
     if if_convert(f) {
         fixpoint(f);
     }
+    if super::mempromo::promote(f) {
+        fixpoint(f);
+    }
     if rotate_loops(f) {
         simplify_cfg(f);
     }
@@ -506,7 +509,7 @@ fn hoist_invariants(f: &mut IrFunc) -> bool {
                 while k < f.blocks[b].insts.len() {
                     let inst = &f.blocks[b].insts[k];
                     let pure = (expr_key(inst).is_some() && !can_trap(inst, checked))
-                        || (!clobbers && matches!(inst, Inst::Load(_, Val::V(b), _, _) if f.nonnull.contains(b)));
+                        || (!clobbers && matches!(inst, Inst::Load(_, Val::V(b), _, _, _) if f.nonnull.contains(b)));
                     let ok = pure
                         && def(inst).is_some_and(|d| ndefs[d] == 1 && d >= f.nparams)
                         && uses(inst).iter().all(|&u| !written_in_loop[u] || moved[u]);
@@ -738,13 +741,13 @@ fn gprop(f: &mut IrFunc) -> bool {
                 Inst::Call(_, _, args) => args.iter_mut().for_each(&mut fix),
                 Inst::GStore(_, a) => fix(a),
                 Inst::GLoad(..) => {}
-                Inst::Load(_, bs, ix, _) => {
+                Inst::Load(_, bs, ix, _, _) => {
                     fix(bs);
                     if let Some(ix) = ix {
                         fix(ix);
                     }
                 }
-                Inst::Store(bs, ix, _, v) => {
+                Inst::Store(bs, ix, _, v, _) => {
                     fix(bs);
                     if let Some(ix) = ix {
                         fix(ix);
@@ -868,13 +871,13 @@ fn propagate(f: &mut IrFunc) -> bool {
                 Inst::Call(_, _, args) => args.iter_mut().for_each(|a| *a = sub(&map, *a)),
                 Inst::GStore(_, a) => *a = sub(&map, *a),
                 Inst::GLoad(..) => {}
-                Inst::Load(_, bs, ix, _) => {
+                Inst::Load(_, bs, ix, _, _) => {
                     *bs = sub(&map, *bs);
                     if let Some(ix) = ix {
                         *ix = sub(&map, *ix);
                     }
                 }
-                Inst::Store(bs, ix, _, v) => {
+                Inst::Store(bs, ix, _, v, _) => {
                     *bs = sub(&map, *bs);
                     if let Some(ix) = ix {
                         *ix = sub(&map, *ix);

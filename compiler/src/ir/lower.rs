@@ -51,7 +51,7 @@ struct L<'a> {
 const INLINE_MAX: usize = 40;
 const INLINE_SELF_MAX: usize = 160;
 /// How many times the function being compiled is unrolled into itself (a recursive call becomes the body).
-const INLINE_SELF_LEVELS: usize = 2;
+const INLINE_SELF_LEVELS: usize = 3;
 const INLINE_TOTAL: usize = 400;
 const INLINE_DEPTH: usize = 4;
 
@@ -357,7 +357,7 @@ impl L<'_> {
                 if t != ft {
                     return None;
                 }
-                self.emit(Inst::Store(p, None, off, v));
+                self.emit(Inst::Store(p, None, off, v, Mem::Obj));
                 Some(())
             }
             Stmt::IndexAssign(obj, idx, val, line) => {
@@ -516,7 +516,7 @@ impl L<'_> {
                 let (p, ty) = self.ptr_expr(obj)?;
                 let (off, ft) = self.field_of(&ty, name)?;
                 let d = self.fresh_t(ft);
-                self.emit(Inst::Load(d, p, None, off));
+                self.emit(Inst::Load(d, p, None, off, Mem::Obj));
                 Some((Val::V(d), ft))
             }
             Expr::Index(obj, idx, line) => {
@@ -540,7 +540,7 @@ impl L<'_> {
                     return None;
                 }
                 let d = self.fresh();
-                self.emit(Inst::Load(d, p, None, 16));
+                self.emit(Inst::Load(d, p, None, 16, Mem::ListHdr));
                 Some((Val::V(d), T::I64))
             }
             Expr::Neg(inner, _) => {
@@ -815,14 +815,14 @@ impl L<'_> {
     /// `list[idx]`: the word, when the index is in range; the runtime handles a negative index and the error.
     fn list_get(&mut self, list: Val, idx: Val, line: usize, t: T) -> V {
         let len = self.fresh();
-        self.emit(Inst::Load(len, list, None, 16));
+        self.emit(Inst::Load(len, list, None, 16, Mem::ListHdr));
         let d = self.fresh_t(t);
         let (fast, slow, join) = (self.new_block(), self.new_block(), self.new_block());
         self.terminate(Term::Br(Cc::Ult, idx, Val::V(len), fast, slow));
         self.cur = fast;
         let data = self.fresh();
-        self.emit(Inst::Load(data, list, None, 40));
-        self.emit(Inst::Load(d, Val::V(data), Some(idx), 0));
+        self.emit(Inst::Load(data, list, None, 40, Mem::ListHdr));
+        self.emit(Inst::Load(d, Val::V(data), Some(idx), 0, Mem::ListData));
         self.terminate(Term::Jmp(join));
         self.cur = slow;
         self.emit(Inst::Call(Some(d), "rt_list_get_slow".to_string(), vec![list, idx, Val::Imm((line % 1_000_000) as i64)]));
@@ -834,13 +834,13 @@ impl L<'_> {
     /// `list[idx] = v` for a list of words.
     fn list_set(&mut self, list: Val, idx: Val, v: Val, line: usize) {
         let len = self.fresh();
-        self.emit(Inst::Load(len, list, None, 16));
+        self.emit(Inst::Load(len, list, None, 16, Mem::ListHdr));
         let (fast, slow, join) = (self.new_block(), self.new_block(), self.new_block());
         self.terminate(Term::Br(Cc::Ult, idx, Val::V(len), fast, slow));
         self.cur = fast;
         let data = self.fresh();
-        self.emit(Inst::Load(data, list, None, 40));
-        self.emit(Inst::Store(Val::V(data), Some(idx), 0, v));
+        self.emit(Inst::Load(data, list, None, 40, Mem::ListHdr));
+        self.emit(Inst::Store(Val::V(data), Some(idx), 0, v, Mem::ListData));
         self.terminate(Term::Jmp(join));
         self.cur = slow;
         self.emit(Inst::Call(None, "rt_list_set".to_string(), vec![list, idx, v, Val::Imm((line % 1_000_000) as i64)]));
@@ -852,8 +852,8 @@ impl L<'_> {
     fn list_append(&mut self, list: Val, v: Val) {
         let len = self.fresh();
         let cap = self.fresh();
-        self.emit(Inst::Load(len, list, None, 16));
-        self.emit(Inst::Load(cap, list, None, 24));
+        self.emit(Inst::Load(len, list, None, 16, Mem::ListHdr));
+        self.emit(Inst::Load(cap, list, None, 24, Mem::ListHdr));
         let (grow, store) = (self.new_block(), self.new_block());
         self.terminate(Term::Br(Cc::Eq, Val::V(len), Val::V(cap), grow, store));
         self.cur = grow;
@@ -861,11 +861,11 @@ impl L<'_> {
         self.terminate(Term::Jmp(store));
         self.cur = store;
         let data = self.fresh();
-        self.emit(Inst::Load(data, list, None, 40));
-        self.emit(Inst::Store(Val::V(data), Some(Val::V(len)), 0, v));
+        self.emit(Inst::Load(data, list, None, 40, Mem::ListHdr));
+        self.emit(Inst::Store(Val::V(data), Some(Val::V(len)), 0, v, Mem::ListData));
         let len2 = self.fresh();
         self.emit(Inst::Bin(len2, BinOp::AddW, Val::V(len), Val::Imm(1)));
-        self.emit(Inst::Store(list, None, 16, Val::V(len2)));
+        self.emit(Inst::Store(list, None, 16, Val::V(len2), Mem::ListHdr));
     }
 
     /// `recv.name(args)`: `append` on a list of words, or a method of a class or enum called directly.
@@ -895,7 +895,7 @@ impl L<'_> {
         let Ty::Named(en) = &ty else { return None };
         let variants = self.env.world.enums.get(en)?.clone();
         let tag = self.fresh();
-        self.emit(Inst::Load(tag, p, None, 24));
+        self.emit(Inst::Load(tag, p, None, 24, Mem::Obj));
         let end = self.new_block();
         // the variants matched by the arms so far: the arm that completes the set needs no test
         let mut seen: std::collections::HashSet<usize> = Default::default();
@@ -935,7 +935,7 @@ impl L<'_> {
             let mut shadowed = Vec::new();
             for (n, t, off) in &binds {
                 let d = self.fresh_t(*t);
-                self.emit(Inst::Load(d, p, None, *off));
+                self.emit(Inst::Load(d, p, None, *off, Mem::Obj));
                 shadowed.push((n.clone(), self.vars.insert(n.clone(), (d, *t)), self.ptys.remove(n)));
             }
             let ok = self.arm_body(arm, next, end);

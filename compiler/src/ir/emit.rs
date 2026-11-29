@@ -318,7 +318,7 @@ impl E<'_> {
                         k += 1;
                     }
                     // `t = [mem]; d = x op t` (t used once): the operation reads memory itself
-                    (_, Inst::Load(t, base, idx, off)) if k + 1 < n && self.reads[*t] == 1 && self.defs[*t] == 1 && !self.is_f(*t) && self.fuse_load(&blk.insts[k + 1], *t, *base, *idx, *off) => {
+                    (_, Inst::Load(t, base, idx, off, _)) if k + 1 < n && self.reads[*t] == 1 && self.defs[*t] == 1 && !self.is_f(*t) && self.fuse_load(&blk.insts[k + 1], *t, *base, *idx, *off) => {
                         k += 1;
                     }
                     _ => self.inst(i),
@@ -583,7 +583,7 @@ impl E<'_> {
                 self.line("movzx eax, al");
                 self.store(*d, "rax");
             }
-            Inst::Load(d, base, idx, off) => {
+            Inst::Load(d, base, idx, off, _) => {
                 let a = self.addr(*base, *idx, *off);
                 if self.is_f(*d) {
                     let tr = self.ftarget(*d);
@@ -595,7 +595,7 @@ impl E<'_> {
                     self.store(*d, tr);
                 }
             }
-            Inst::Store(base, idx, off, v) => {
+            Inst::Store(base, idx, off, v, _) => {
                 let a = self.addr(*base, *idx, *off);
                 let sv = self.src(*v);
                 let is_f = matches!(v, Val::V(x) if self.is_f(*x));
@@ -679,6 +679,31 @@ impl E<'_> {
             _ => "xor",
         };
         let (mut a, mut b) = (a, b);
+        // a multiplication that cannot trap by a small constant: a shift or one `lea`
+        if op == BinOp::MulW {
+            if let (Val::Imm(c), Val::V(_)) | (Val::V(_), Val::Imm(c)) = (a, b) {
+                let x = if matches!(a, Val::Imm(_)) { b } else { a };
+                if c >= 2 && c.count_ones() == 1 || matches!(c, 3 | 5 | 9) {
+                    let tr = self.target(d);
+                    let sx = self.src(x);
+                    if c.count_ones() == 1 {
+                        self.load(tr, sx);
+                        self.line(&format!("shl {tr}, {}", c.trailing_zeros()));
+                    } else {
+                        let r = match sx {
+                            Src::Reg(r) => r,
+                            s => {
+                                self.load(tr, s);
+                                tr
+                            }
+                        };
+                        self.line(&format!("lea {tr}, [{r} + {r}*{}]", c - 1));
+                    }
+                    self.store(d, tr);
+                    return;
+                }
+            }
+        }
         let mut tr = self.target(d);
         // `d = a + b` into a register that is neither: one `lea` instead of a move and an add (no flags: only
         // for the additions that cannot trap)

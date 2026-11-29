@@ -16,16 +16,19 @@ Columns:
   seto/c    seto / c: below 1.00 means Seto wins against plain C
   seto/chk  seto / c_chk: the like-for-like comparison
 """
-import argparse, os, shutil, statistics, subprocess, sys, tempfile, time
+import argparse, os, resource, shutil, statistics, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 NAMES = ["class_calls", "fib", "float_math", "list_ops", "loop_sum", "match_heavy", "nested", "string_build"]
 
 
 def run(cmd, cpu):
-    t = time.perf_counter()
+    """CPU time (user + system) of the child: unlike wall-clock time it does not include the time the process
+    spent waiting for the core, which varies a lot on a loaded machine."""
+    r0 = resource.getrusage(resource.RUSAGE_CHILDREN)
     p = subprocess.run(["taskset", "-c", str(cpu)] + cmd, stdout=subprocess.PIPE, check=True)
-    return time.perf_counter() - t, p.stdout
+    r1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (r1.ru_utime - r0.ru_utime) + (r1.ru_stime - r0.ru_stime), p.stdout
 
 
 def main():
@@ -66,7 +69,7 @@ def main():
                     times[n][k].append(dt)
                     outs[n][k] = o
         bad = 0
-        print(f"pinned to cpu {a.c}, {a.n} interleaved runs, min (median) seconds")
+        print(f"pinned to cpu {a.c}, {a.n} interleaved runs, min (median) CPU seconds (user + system)")
         print(f"{'benchmark':<13}{'seto':>14}{'seto_rel':>14}{'c':>14}{'c_chk':>14}{'seto/c':>8}{'seto/chk':>9}")
         for n in names:
             t = times[n]

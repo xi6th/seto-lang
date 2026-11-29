@@ -186,7 +186,7 @@ fn transfer(st: &mut St, inst: &Inst, checked: bool, init: &HashMap<String, i64>
         }
         Inst::GLoad(d, name) => Some((*d, init.get(name).map_or(TOP, |&c| Iv::one(c)))),
         // offsets 16 and 24 of a string, list, dict or enum are a length, a capacity or a variant number: never negative
-        Inst::Load(d, _, None, 16 | 24) => Some((*d, Iv { lo: 0, hi: 1 << 56 })),
+        Inst::Load(d, _, None, 16 | 24, _) => Some((*d, Iv { lo: 0, hi: 1 << 56 })),
         other => def(other).map(|d| (d, TOP)),
     };
     if let Some((d, iv)) = r {

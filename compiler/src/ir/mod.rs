@@ -22,6 +22,7 @@
 mod alloc;
 mod emit;
 mod lower;
+mod mempromo;
 mod opt;
 mod range;
 
@@ -180,6 +181,19 @@ impl Cc {
     }
 }
 
+/// Which kind of memory a load or store touches. Accesses of different kinds never overlap (an object, a list's
+/// header and the words of a list are separate allocations), which lets the optimizer keep a header or field word
+/// in a register through a loop that only stores words of lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Mem {
+    /// The words of a class instance or an enum value (the variant number is at 24, fields from 32).
+    Obj,
+    /// The header of a list: length at 16, capacity at 24, address of the words at 40.
+    ListHdr,
+    /// The words of a list.
+    ListData,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Inst {
     Mov(V, Val),
@@ -206,9 +220,9 @@ pub enum Inst {
     DivTest(V, Val, i64),
     /// `d = [base + idx*8 + off]`: a 64-bit word of an object, a string or a list (an `f64` destination is
     /// read with `movsd`). The pointer has been checked, so this cannot fault.
-    Load(V, Val, Option<Val>, i64),
+    Load(V, Val, Option<Val>, i64, Mem),
     /// `[base + idx*8 + off] = v`.
-    Store(Val, Option<Val>, i64, Val),
+    Store(Val, Option<Val>, i64, Val, Mem),
     /// Read the 8-byte global `seto_g_<name>` (a top-level variable of `main`; only in outlined loops).
     GLoad(V, String),
     /// Write it.

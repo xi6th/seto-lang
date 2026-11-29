@@ -56,13 +56,13 @@ pub fn uses(i: &Inst) -> Vec<V> {
         Inst::Call(_, _, args) => args.iter().for_each(|a| push_val(a, &mut out)),
         Inst::GLoad(..) => {}
         Inst::GStore(_, a) => push_val(a, &mut out),
-        Inst::Load(_, b, i, _) => {
+        Inst::Load(_, b, i, _, _) => {
             push_val(b, &mut out);
             if let Some(i) = i {
                 push_val(i, &mut out);
             }
         }
-        Inst::Store(b, i, _, v) => {
+        Inst::Store(b, i, _, v, _) => {
             push_val(b, &mut out);
             if let Some(i) = i {
                 push_val(i, &mut out);
@@ -89,13 +89,13 @@ pub fn map_uses(i: &mut Inst, f: &mut impl FnMut(&mut V)) {
         Inst::Call(_, _, args) => args.iter_mut().for_each(val),
         Inst::GLoad(..) => {}
         Inst::GStore(_, a) => val(a),
-        Inst::Load(_, b, i, _) => {
+        Inst::Load(_, b, i, _, _) => {
             val(b);
             if let Some(i) = i {
                 val(i);
             }
         }
-        Inst::Store(b, i, _, v) => {
+        Inst::Store(b, i, _, v, _) => {
             val(b);
             if let Some(i) = i {
                 val(i);
