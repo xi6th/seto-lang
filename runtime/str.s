@@ -162,4 +162,44 @@ rt_str_eq:
     ret
 .size rt_str_eq, . - rt_str_eq
 
+# Obj *rt_obj_new(Desc *d rdi, long variant rsi, long n rdx): a new class instance or enum variant with n
+# zeroed field words, to be filled in by __init__ (layout: +0 reference count 1, +8 kind from the descriptor,
+# +16 the descriptor, +24 the variant, +32 the fields). It counts as a live object.
+.globl rt_obj_new
+.type rt_obj_new, @function
+rt_obj_new:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    lea rdi, [rdx*8 + 32]
+    call rt_alloc
+    mov qword ptr [rax], 1
+    mov rcx, [rbx + 8]
+    mov [rax + 8], rcx
+    mov [rax + 16], rbx
+    mov [rax + 24], r12
+    xor ecx, ecx
+.Lobjnew_zero:
+    cmp rcx, r13
+    jae .Lobjnew_done
+    mov qword ptr [rax + rcx*8 + 32], 0
+    inc rcx
+    jmp .Lobjnew_zero
+.Lobjnew_done:
+    cmp qword ptr [rip + seto_g_THREADED], 0
+    jne .Lobjnew_atomic
+    inc qword ptr [rip + seto_g_LIVE]
+    jmp .Lobjnew_ret
+.Lobjnew_atomic:
+    lock inc qword ptr [rip + seto_g_LIVE]
+.Lobjnew_ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.size rt_obj_new, . - rt_obj_new
+
 .section .note.GNU-stack,"",@progbits

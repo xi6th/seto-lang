@@ -377,9 +377,10 @@ def rt_obj_from_rev(d: ptr, variant: i64, n: i64, rev: ptr) -> ptr:
         i += 1
     return o
 
-# An instance with every field zeroed (null), to be filled in by __init__.
-@export("rt_obj_new")
-def rt_obj_new(d: ptr, variant: i64, n: i64) -> ptr:
+# An instance with every field zeroed (null), to be filled in by __init__. Assembly (runtime/str.s); the Seto
+# version is the reference that tests/runtime/asm_obj.seto compares it with.
+@export("rt_obj_new_ref")
+def obj_new_ref(d: ptr, variant: i64, n: i64) -> ptr:
     return obj_alloc(d, variant, n)
 
 # An empty instance of the class described by d (cls(...) in a classmethod).

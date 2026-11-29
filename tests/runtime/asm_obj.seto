@@ -1,0 +1,149 @@
+# The assembly rt_obj_new (runtime/str.s) and the instance/enum paths of the assembly rt_drop (runtime/alloc.s)
+# against the Seto versions (rt_obj_new_ref in runtime/core/objects.seto, rt_drop_slow). Descriptors are built by
+# hand (layout in objects.seto): a class whose fields are all plain values (freed inline), one with a string field
+# and one with a __del__ (both go to the slow path, which must release the string and run the destructor once), and
+# an enum. The live-object counter must come back each time, a freed plain instance must be the next block of its
+# class, and every new instance must have its header words set and its fields zeroed even when the memory it
+# reuses held other data.
+from lib.rtest import check, num
+
+@extern("rt_obj_new")
+def asm_new(d: ptr, variant: i64, n: i64) -> ptr:
+    pass
+
+@extern("rt_obj_new_ref")
+def ref_new(d: ptr, variant: i64, n: i64) -> ptr:
+    pass
+
+@extern("rt_drop")
+def asm_drop(p: ptr):
+    pass
+
+@extern("rt_drop_slow")
+def ref_drop(p: ptr):
+    pass
+
+@extern("rt_mkstr_ref")
+def mkstr(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_alloc")
+def alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_free")
+def free(p: ptr):
+    pass
+
+@extern("rt_live_objects")
+def live() -> i64:
+    pass
+
+PLAIN: ptr = zeros(128)         # a class descriptor: kind 3, variants at VARS
+WITHSTR: ptr = zeros(128)       # the same, but variant 0 has a string field
+WITHDEL: ptr = zeros(128)       # kind 3 with a __del__
+ENUM: ptr = zeros(128)          # kind 4
+VARS: ptr = zeros(128)          # four variant descriptors of 32 bytes
+TAGS_PLAIN: ptr = table64([0, 3, 0])
+TAGS_STR: ptr = table64([0, 4])
+BYTES: ptr = zeros(16)
+DELS: i64 = 0
+
+def count_del(p: ptr):
+    global DELS
+    DELS += 1
+
+def setup():
+    # variant 0: three plain fields; variant 1: two fields with a string; variant 2: no fields
+    store64(VARS + 8, 3)
+    store64(VARS + 24, TAGS_PLAIN)
+    store64(VARS + 32 + 8, 2)
+    store64(VARS + 32 + 24, TAGS_STR)
+    store64(VARS + 64 + 8, 0)
+    store64(VARS + 64 + 24, TAGS_PLAIN)
+    store64(PLAIN + 8, 3)
+    store64(PLAIN + 24, VARS)
+    store64(WITHSTR + 8, 3)
+    store64(WITHSTR + 24, VARS + 32)       # its variant 0 is the string one
+    store64(WITHDEL + 8, 3)
+    store64(WITHDEL + 24, VARS)
+    store64(WITHDEL + 56, addr_of(count_del))
+    store64(ENUM + 8, 4)
+    store64(ENUM + 24, VARS)
+
+def new_ok() -> bool:
+    ok = True
+    before = live()
+    n = 0
+    while n <= 12:
+        # dirty a block of that class first, so that a fresh instance cannot get zero fields by luck
+        junk = alloc(32 + n * 8)
+        i = 0
+        while i < 32 + n * 8:
+            store8(junk + i, 255)
+            i += 1
+        free(junk)
+        a = asm_new(PLAIN, 2, n)
+        if live() != before + 1:
+            ok = False
+        if load64(a) != 1 or load64(a + 8) != 3 or load64(a + 16) != PLAIN or load64(a + 24) != 2:
+            ok = False
+        i = 0
+        while i < n:
+            if load64(a + 32 + i * 8) != 0:
+                ok = False
+            i += 1
+        b = ref_new(PLAIN, 2, n)
+        if load64(b) != 1 or load64(b + 8) != 3 or load64(b + 16) != PLAIN or load64(b + 24) != 2:
+            ok = False
+        asm_drop(a)
+        ref_drop(b)
+        if live() != before:
+            ok = False
+        n += 1
+    return ok
+
+def drop_ok() -> bool:
+    ok = True
+    before = live()
+    # a plain instance: freed inline, and its block is the next one of its class
+    a = asm_new(PLAIN, 0, 3)
+    store64(a + 32, 5)
+    asm_drop(a)
+    if live() != before or alloc(32 + 24) != a:
+        ok = False
+    free(a)
+    # an enum value
+    e = asm_new(ENUM, 2, 0)
+    asm_drop(e)
+    if live() != before:
+        ok = False
+    # a string field: the slow path frees the string too (through either entry point)
+    k = 0
+    while k < 20:
+        o = asm_new(WITHSTR, 0, 2)
+        store64(o + 32, 7)
+        store64(o + 40, mkstr(BYTES, k))
+        if (k & 1) == 0:
+            asm_drop(o)
+        else:
+            ref_drop(o)
+        if live() != before:
+            ok = False
+        k += 1
+    # a __del__ runs exactly once, whichever entry point drops it
+    d0 = DELS
+    x = asm_new(WITHDEL, 0, 3)
+    asm_drop(x)
+    y = asm_new(WITHDEL, 0, 3)
+    ref_drop(y)
+    if DELS != d0 + 2 or live() != before:
+        ok = False
+    return ok
+
+@export("main")
+def main() -> i64:
+    setup()
+    check(lit("rt_obj_new: header, zeroed fields, live counter"), new_ok())
+    check(lit("rt_drop: instances, enums, strings inside, __del__"), drop_ok())
+    return 0

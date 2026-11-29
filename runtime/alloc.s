@@ -118,9 +118,11 @@ rt_free:
 
 # void rt_drop(Obj *p): destroy an owned heap value. Null and immortal values (reference count below zero: the
 # literals the compiler emits) return at once. A string owns nothing, so it is counted out of the live-object
-# counter and freed here (the jump to rt_free is a tail call). Every other kind of object (a list, an instance,
-# a dict ...) is rt_drop_slow, the Seto version, entered with nothing changed.
-# Clobbers rax and flags, plus what rt_free clobbers.
+# counter and freed here (the jump to rt_free is a tail call); so is a class instance or enum value that has no
+# __del__ and no field that holds a heap value (the tags in its variant descriptor say). Every other kind of
+# object (a list, a tuple, a dict, an instance with a __del__ or with strings in it ...) is rt_drop_slow, the Seto
+# version, entered with nothing changed (the checks only read). Clobbers rax, rcx, rdx and flags, plus what
+# rt_free clobbers.
 .globl rt_drop
 .type rt_drop, @function
 rt_drop:
@@ -129,8 +131,31 @@ rt_drop:
     mov rax, [rdi]
     test rax, rax
     js .Ldrop_ret
-    cmp qword ptr [rdi + 8], 1
-    jne .Ldrop_slow                     # kind 1 is a string; anything else has things to release
+    mov rax, [rdi + 8]                  # the kind
+    cmp rax, 1
+    je .Ldrop_free                      # a string owns nothing
+    cmp rax, 3
+    je .Ldrop_obj
+    cmp rax, 4
+    jne .Ldrop_slow                     # lists, tuples, dicts, ... have things to release
+.Ldrop_obj:                             # a class instance or an enum value: only when it owns no heap value
+    mov rcx, [rdi + 16]                 # its descriptor
+    cmp qword ptr [rcx + 56], 0
+    jne .Ldrop_slow                     # it has a __del__ to run first
+    mov rax, [rdi + 24]                 # its variant
+    shl rax, 5
+    add rax, [rcx + 24]                 # the variant descriptor (32 bytes each)
+    mov rdx, [rax + 8]                  # number of fields
+    mov rax, [rax + 24]                 # their tags
+    test rdx, rdx
+    jz .Ldrop_free
+.Ldrop_fields:
+    cmp qword ptr [rax], 4              # tags from 4 up are heap values that must be dropped too
+    jae .Ldrop_slow
+    add rax, 8
+    dec rdx
+    jnz .Ldrop_fields
+.Ldrop_free:                            # nothing else to release: count it out and free the block
     cmp qword ptr [rip + seto_g_THREADED], 0
     jne .Ldrop_atomic
     dec qword ptr [rip + seto_g_LIVE]

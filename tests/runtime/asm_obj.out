@@ -1,0 +1,2 @@
+ok    rt_obj_new: header, zeroed fields, live counter
+ok    rt_drop: instances, enums, strings inside, __del__
