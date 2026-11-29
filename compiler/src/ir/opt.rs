@@ -592,7 +592,7 @@ fn is_cold(b: &Block) -> bool {
 /// Runtime routines that read memory but never write what the program's loads read.
 const PURE_CALLS: [&str; 4] = ["rt_list_get_slow", "rt_f2i", "rt_pow", "rt_float_rem"];
 
-const COLD_CALLS: [&str; 3] = ["rt_list_get_slow", "rt_list_set", "rt_list_grow"];
+pub const COLD_CALLS: [&str; 3] = ["rt_list_get_slow", "rt_list_set", "rt_list_grow"];
 
 fn layout(f: &mut IrFunc) {
     let n = f.blocks.len();
