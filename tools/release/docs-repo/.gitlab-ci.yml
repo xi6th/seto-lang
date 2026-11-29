@@ -1,0 +1,13 @@
+# Build the book with mdBook and publish it with GitLab Pages.
+pages:
+  image: alpine:3.20
+  script:
+    - apk add --no-cache curl tar
+    - curl -sSL https://github.com/rust-lang/mdBook/releases/download/v0.4.52/mdbook-v0.4.52-x86_64-unknown-linux-musl.tar.gz | tar -xz -C /usr/local/bin
+    - mdbook build book -d "$CI_PROJECT_DIR/public"
+  pages: true
+  artifacts:
+    paths:
+      - public
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

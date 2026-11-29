@@ -106,3 +106,15 @@ does not need Rust beyond building the compiler.
    checksum) in `dist/`, so you can try it before tagging.
 3. Push a tag: `git tag v0.1.0 && git push origin v0.1.0`. The `release` workflow builds the tarball again,
    smoke-tests it, and publishes it, with `get.sh`, as a GitHub release.
+
+## Publishing the documentation
+
+The book is published from a separate GitLab repository, https://gitlab.com/officialmexaly/seto-docs, by GitLab
+Pages. After changing `book/` or `docs/`, copy them over and push:
+
+```sh
+git clone https://gitlab.com/officialmexaly/seto-docs.git ../seto-docs     # once
+tools/release/sync-docs.sh ../seto-docs --push
+```
+
+The site is at https://seto-docs-e56287.gitlab.io/ and rebuilds on every push.

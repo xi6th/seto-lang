@@ -36,7 +36,7 @@ Hello, world!
 
 ## The language
 
-This is a short guide. [The Seto Programming Language](https://xi6th.github.io/seto-lang/) (the book, in
+This is a short guide. [The Seto Programming Language](https://seto-docs-e56287.gitlab.io/) (the book, in
 [book/](book/src/SUMMARY.md)) covers every feature in full, and every example in both is compiled and run by
 the test suite.
 
@@ -422,7 +422,7 @@ snippets, error squiggles and a Run button.
 
 | Read | To learn |
 |---|---|
-| [The book](https://xi6th.github.io/seto-lang/) | the whole language, one chapter per feature (source in [book/src](book/src/SUMMARY.md)) |
+| [The book](https://seto-docs-e56287.gitlab.io/) | the whole language, one chapter per feature (source in [book/src](book/src/SUMMARY.md)) |
 | [docs/INSTALL.md](docs/INSTALL.md) | installing, running programs, the command line |
 | [docs/PACKAGES.md](docs/PACKAGES.md) | `seto` packages: manifests, dependencies, registries |
 | [docs/RUNTIME.md](docs/RUNTIME.md) | the runtime: allocator, threads, I/O, numbers |
