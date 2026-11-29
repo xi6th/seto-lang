@@ -28,6 +28,11 @@
 def float_text(bits: i64) -> ptr:
     pass
 
+# rt_drop is assembly (runtime/alloc.s) with rt_drop_slow, below, as its complete version.
+@extern("rt_drop")
+def rt_drop(p: ptr):
+    pass
+
 # Count one more / one fewer live object. Assembly (runtime/alloc.s): a plain add while the program has one
 # thread, a locked one once there are more (an atomic add costs about 20 cycles and every object pays two).
 @extern("rt_live_inc")
@@ -573,8 +578,11 @@ def drop_drain(wl: ptr):
     rt_free(wl)
 
 # Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
-@export("rt_drop")
-def rt_drop(p: ptr):
+# rt_drop itself is assembly (runtime/alloc.s): null and immortal values return at once, a string (the common
+# case) is counted out and freed inline, and everything else comes here. This is the complete logic and the
+# reference that tests/runtime/asm_drop.seto compares the assembly with.
+@export("rt_drop_slow")
+def drop_entry(p: ptr):
     if p == 0:
         return
     if i64(load64(p)) < 0:

@@ -116,4 +116,32 @@ rt_free:
     jmp rt_free_slow
 .size rt_free, . - rt_free
 
+# void rt_drop(Obj *p): destroy an owned heap value. Null and immortal values (reference count below zero: the
+# literals the compiler emits) return at once. A string owns nothing, so it is counted out of the live-object
+# counter and freed here (the jump to rt_free is a tail call). Every other kind of object (a list, an instance,
+# a dict ...) is rt_drop_slow, the Seto version, entered with nothing changed.
+# Clobbers rax and flags, plus what rt_free clobbers.
+.globl rt_drop
+.type rt_drop, @function
+rt_drop:
+    test rdi, rdi
+    jz .Ldrop_ret
+    mov rax, [rdi]
+    test rax, rax
+    js .Ldrop_ret
+    cmp qword ptr [rdi + 8], 1
+    jne .Ldrop_slow                     # kind 1 is a string; anything else has things to release
+    cmp qword ptr [rip + seto_g_THREADED], 0
+    jne .Ldrop_atomic
+    dec qword ptr [rip + seto_g_LIVE]
+    jmp rt_free
+.Ldrop_atomic:
+    lock dec qword ptr [rip + seto_g_LIVE]
+    jmp rt_free
+.Ldrop_ret:
+    ret
+.Ldrop_slow:
+    jmp rt_drop_slow
+.size rt_drop, . - rt_drop
+
 .section .note.GNU-stack,"",@progbits

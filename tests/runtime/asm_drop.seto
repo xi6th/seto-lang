@@ -1,0 +1,93 @@
+# The assembly rt_drop (runtime/alloc.s) against the Seto version it hands over to (rt_drop_slow in
+# runtime/core/objects.seto): strings of many lengths dropped through either entry point (the live-object
+# counter must come back, the block must be the next one handed out), null and immortal literals ignored, and
+# lists and tuples of strings (which take the slow path) still released completely.
+from lib.rtest import check, num
+
+@extern("rt_str_alloc")
+def str_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_drop")
+def asm_drop(p: ptr):
+    pass
+
+@extern("rt_drop_slow")
+def ref_drop(p: ptr):
+    pass
+
+@extern("rt_list_new")
+def list_new(cap: i64, tag: i64) -> ptr:
+    pass
+
+@extern("rt_list_append")
+def list_append(l: ptr, v: i64):
+    pass
+
+@extern("rt_live_objects")
+def live() -> i64:
+    pass
+
+@extern("rt_alloc")
+def alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_free")
+def free(p: ptr):
+    pass
+
+def strings_ok() -> bool:
+    ok = True
+    before = live()
+    n = 0
+    while n < 300:
+        s = str_alloc(n)
+        if live() != before + 1:
+            ok = False
+        if (n & 1) == 0:
+            asm_drop(s)
+        else:
+            ref_drop(s)
+        if live() != before:
+            ok = False
+        # the freed block is the next one of its class
+        if alloc(n + 25) != s:
+            ok = False
+        free(s)
+        n += 1
+    return ok
+
+def ignored_ok() -> bool:
+    before = live()
+    asm_drop(0)
+    ref_drop(0)
+    asm_drop(lit("immortal"))
+    ref_drop(lit("immortal"))
+    return live() == before
+
+# Lists of strings: the slow path frees every element, the counter returns to where it began.
+def lists_ok() -> bool:
+    ok = True
+    before = live()
+    k = 0
+    while k < 200:
+        l = list_new(4, 4)
+        i = 0
+        while i < k % 17:
+            list_append(l, str_alloc(i * 3))
+            i += 1
+        if (k & 1) == 0:
+            asm_drop(l)
+        else:
+            ref_drop(l)
+        if live() != before:
+            ok = False
+        k += 1
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_drop: strings through both entry points"), strings_ok())
+    check(lit("rt_drop: null and immortal literals are ignored"), ignored_ok())
+    check(lit("rt_drop: lists of strings take the slow path"), lists_ok())
+    return 0
