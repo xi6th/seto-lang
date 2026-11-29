@@ -411,25 +411,23 @@ print(total)
 12
 ```
 
-Forgetting the `global` line is a classic mistake: with `count += 1` inside a function and no `global`,
-the function works on a private local copy that starts from the global's value, so the global never
-changes:
+Forgetting the `global` line is a classic mistake. `count += 1` means `count = count + 1`, which would create
+a new local variable from the global's value and leave the global unchanged, so the compiler rejects it:
 
-```seto
-count = 0
-
+```text
 def bump():
     count += 1
     print("inside:", count)
-
-bump()
-print("outside:", count)
 ```
 
 ```text
-inside: 1
-outside: 0
+main.seto: error: line 4: 'count' is a global variable, so this would make a new local 'count' from its value and leave the global unchanged; declare `global count` to assign the global, or use another name
+     4 |     count += 1
+       |     ^^^^^^^^^^
 ```
+
+Add `global count` as the first line of the function to update the global, or choose another name for a
+local.
 
 Most of the time the better design is to avoid assigning globals from functions at all: give the function
 the values it needs as parameters and let it return the result.
@@ -542,8 +540,8 @@ are moved.
   or when you want a non-default type (`u8`).
 - A variable always has a value, and keeps its type for life: only same-type values can be assigned.
 - `+=`, `-=`, `*=`, `//=`, `%=` and friends update in place; `a, b = b, a` swaps.
-- Globals are readable in functions; assigning a name inside a function makes a new local unless you
-  declare `global`.
+- Globals are readable in functions; plain assignment to a global's name inside a function makes a new local,
+  and `+=` on it is an error, unless you declare `global`.
 - A variable first created in a block (`if`, `while`, `for`) exists only inside that block.
 - Numbers are copied on assignment; strings and lists are moved.
 
