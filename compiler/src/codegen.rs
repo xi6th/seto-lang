@@ -1367,6 +1367,17 @@ impl Gen {
     fn stmt_inner(&mut self, s: &Stmt) -> R<()> {
         match s {
             Stmt::Assign(name, e, line) => {
+                // `n += 1` / `n = n + 1` where `n` is only a global seen from a function would read the
+                // global and then make a new local `n`: the global is not changed. Say so.
+                if !self.vars.contains_key(name) && self.target_type(name).is_none() && self.globals.contains_key(name) {
+                    let (used, _) = closures::free_vars(&[], &[Stmt::Expr(e.clone())]);
+                    if used.iter().any(|u| u == name) {
+                        return Err(format!(
+                            "line {line}: '{name}' is a global variable, so this would make a new local '{name}' from its value and leave the global unchanged; \
+                             declare `global {name}` to assign the global, or use another name"
+                        ));
+                    }
+                }
                 let hint = self.target_type(name);
                 let ty = self.expr_hint(e, hint.as_ref())?;
                 self.store_var(name, ty, *line)?;
@@ -2216,6 +2227,9 @@ impl Gen {
                     if sig.names.first().is_some_and(|n| n == "$cls") {
                         return Err(format!("line {line}: '{name}' is a classmethod: call it on the class, as {tn}.{name}(...)"));
                     }
+                    if !sig.names.first().is_some_and(|n| n == "self") {
+                        return Err(format!("line {line}: '{name}' is a @staticmethod: call it on the class, as {tn}.{name}(...), not on an instance"));
+                    }
                     // A method of a class that has subclasses is looked up in the object's own class.
                     if self.has_children.contains(&tn) {
                         sig.vslot = self.vt_layout.get(&tn).and_then(|l| l.iter().position(|m| m == name));
@@ -2261,7 +2275,8 @@ impl Gen {
             want_args(0)?;
             let t = self.expr_ref(recv)?;
             return match &t {
-                Ty::Named(_) => {
+                // A function value is an object (the code pointer and what it captured), so it clones like one.
+                Ty::Named(_) | Ty::Fn(..) => {
                     self.emit("mov rdi, rax");
                     self.call("rt_obj_clone");
                     Ok(Some((t, Own::Owned)))

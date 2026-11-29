@@ -1,0 +1,123 @@
+# try_() inside loops used to leak the empty Ok/Some shell once per iteration (the run's leak check fails then).
+
+class Failure:
+    def __init__(self, code: i64, why: str):
+        self.code = code
+        self.why = why
+
+def ok(n: i64) -> Option[i64]:
+    return Some(n)
+
+def pick(n: i64, limit: i64) -> Option[i64]:
+    if n >= limit:
+        return Nothing
+    return Some(n)
+
+def word(n: i64) -> Result[str, str]:
+    if n < 0:
+        return Err("negative: " + str(n))
+    return Ok("w" + str(n))
+
+def checked(n: i64, limit: i64) -> Result[i64, Failure]:
+    if n >= limit:
+        return Err(Failure(n, "too big"))
+    return Ok(n * 2)
+
+def sum_option(k: i64) -> Option[i64]:
+    t = 0
+    for i in range(k):
+        t += ok(i).try_()
+    return Some(t)
+
+def sum_until(k: i64, limit: i64) -> Option[i64]:
+    t = 0
+    for i in range(k):
+        t += pick(i, limit).try_()
+    return Some(t)
+
+def join_words(k: i64) -> Result[str, str]:
+    out = ""
+    i = 0
+    while i < k:
+        out += word(i).try_()
+        i += 1
+    return Ok(out)
+
+def join_from(start: i64, k: i64) -> Result[str, str]:
+    out = ""
+    for i in range(start, start + k):
+        out += word(i).try_() + ","
+    return Ok(out)
+
+def nested(n: i64, m: i64) -> Result[i64, Failure]:
+    t = 0
+    for i in range(n):
+        for j in range(m):
+            t += checked(i + j, 100).try_()
+    return Ok(t)
+
+def nested_fail(n: i64, m: i64, limit: i64) -> Result[i64, Failure]:
+    t = 0
+    for i in range(n):
+        for j in range(m):
+            t += checked(i * j, limit).try_()
+    return Ok(t)
+
+def with_break(k: i64) -> Option[i64]:
+    t = 0
+    for i in range(k):
+        v = ok(i).try_()
+        if v == 5:
+            break
+        t += v
+    return Some(t)
+
+def with_continue(k: i64) -> Option[i64]:
+    t = 0
+    for i in range(k):
+        v = ok(i).try_()
+        if v % 2 == 0:
+            continue
+        t += v
+    return Some(t)
+
+def show_opt(o: Option[i64]):
+    match o:
+        case Some(v):
+            print(v)
+        case Nothing:
+            print("nothing")
+
+def show_str(r: Result[str, str]):
+    match r:
+        case Ok(s):
+            print(s)
+        case Err(e):
+            print("error: " + e)
+
+def show_int(r: Result[i64, Failure]):
+    match r:
+        case Ok(v):
+            print(v)
+        case Err(f):
+            print("failure " + str(f.code) + ": " + f.why)
+
+show_opt(sum_option(10))
+show_opt(sum_until(10, 5))
+show_opt(sum_until(3, 5))
+show_str(join_words(4))
+show_str(join_from(-2, 4))
+show_str(join_from(0, 3))
+show_int(nested(4, 5))
+show_int(nested_fail(5, 5, 7))
+show_int(nested_fail(3, 3, 7))
+show_opt(with_break(10))
+show_opt(with_continue(10))
+total = 0
+for round in range(200):
+    match sum_option(30):
+        case Some(v):
+            total += v
+        case Nothing:
+            pass
+print(total)

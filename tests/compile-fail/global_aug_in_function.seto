@@ -1,0 +1,8 @@
+# expect: 'counter' is a global variable, so this would make a new local 'counter'
+counter = 0
+
+def bump():
+    counter += 1
+
+bump()
+print(counter)

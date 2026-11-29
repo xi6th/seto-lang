@@ -1012,10 +1012,17 @@ impl Gen {
         let [payload] = ok_tys.as_slice() else {
             return Err(format!("line {line}: try_() needs a variant with exactly one value"));
         };
+        // The empty Ok/Some shell is freed here, not at the function's exit: the slot is overwritten the
+        // next time this code runs (in a loop), so a shell left in it would leak every time but the last.
         self.emit(&format!("mov rax, {at}"));
         self.emit(&format!("mov rcx, [rax + {FIELDS}]"));
         self.emit(&format!("mov qword ptr [rax + {FIELDS}], 0"));
-        self.emit("mov rax, rcx");
+        self.emit("push rcx");
+        self.depth += 1;
+        self.drop_rax();
+        self.emit(&format!("mov qword ptr {at}, 0"));
+        self.emit("pop rax");
+        self.depth -= 1;
         let own = if payload.is_heap() { Own::Owned } else { Own::Value };
         Ok((payload.clone(), own))
     }
@@ -1144,9 +1151,10 @@ impl Gen {
     /// parts they name out of it.
     pub(super) fn match_stmt(&mut self, scrut: &Expr, arms: &[Arm], line: usize) -> R<()> {
         let id = self.label();
-        let before = self.moved.clone();
         self.push_scope(); // holds the hidden scrutinee slot
         let (ty, own) = self.lower(scrut, None)?;
+        // Taken after the scrutinee is lowered: `match move(x):` moves x, and every arm starts from that.
+        let before = self.moved.clone();
         let consuming = ty.is_heap() && matches!(own, Own::Owned);
         let kind = if ty.is_heap() && !consuming { Kind::Ref } else { Kind::Owned };
         let slot = self.declare_var(&format!("$m{id}"), ty.clone(), kind);

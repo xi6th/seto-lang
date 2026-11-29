@@ -1,0 +1,12 @@
+# expect: 'twice' is a @staticmethod: call it on the class, as Util.twice(...)
+class Util:
+    def __init__(self):
+        self.n = 0
+
+    @staticmethod
+    def twice(x: i64) -> i64:
+        return x * 2
+
+u = Util()
+print(Util.twice(4))
+print(u.twice(4))

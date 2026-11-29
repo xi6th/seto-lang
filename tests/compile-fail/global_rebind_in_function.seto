@@ -1,0 +1,8 @@
+# expect: 'total' is a global variable, so this would make a new local 'total'
+total = 10
+
+def grow() -> i64:
+    total = total + 5
+    return total
+
+print(grow())
