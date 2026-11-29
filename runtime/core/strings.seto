@@ -137,8 +137,10 @@ def rt_str_split(s: ptr, sep: ptr) -> ptr:
     rt_list_append(l, mkstr(s + 24 + start, sn - start))
     return l
 
-@export("rt_str_split_ws")
-def rt_str_split_ws(s: ptr) -> ptr:
+# s.split() is assembly (runtime/text.s: rt_str_split_ws); this Seto version is the reference that
+# tests/runtime/asm_split.seto compares it with.
+@export("rt_str_split_ws_ref")
+def str_split_ws_ref(s: ptr) -> ptr:
     sn = load64(s + 16)
     l = rt_list_new(4, 4)
     i = 0

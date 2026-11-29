@@ -48,6 +48,68 @@ rt_u64_to_buf:
     ret
 .size rt_u64_to_buf, . - rt_u64_to_buf
 
+# List *rt_str_split_ws(Str *s): the words of s, separated by runs of white space (bytes 9 to 13 and 32), as a new
+# list of new strings; no empty words, and an empty list for a string with none. The scan is inline (no call per
+# byte); each word is built with rt_mkstr and appended with rt_list_append. Saves rbx, r12 to r15 and keeps the
+# stack aligned (five pushes) for the calls.
+.globl rt_str_split_ws
+.type rt_str_split_ws, @function
+rt_str_split_ws:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi                        # s
+    mov r13, [rdi + 16]                 # its length
+    xor r12d, r12d                      # i
+    mov edi, 4
+    mov esi, 4
+    call rt_list_new                    # (capacity 4, element tag 4: strings)
+    mov r14, rax                        # the list
+.Lsplit_skip:                           # skip white space
+    cmp r12, r13
+    jae .Lsplit_done
+    movzx eax, byte ptr [rbx + r12 + 24]
+    lea edx, [rax - 9]
+    cmp edx, 4
+    jbe .Lsplit_skip_next
+    cmp eax, 32
+    jne .Lsplit_word
+.Lsplit_skip_next:
+    inc r12
+    jmp .Lsplit_skip
+.Lsplit_word:
+    mov r15, r12                        # the word starts here
+.Lsplit_scan:
+    inc r12
+    cmp r12, r13
+    jae .Lsplit_emit
+    movzx eax, byte ptr [rbx + r12 + 24]
+    lea edx, [rax - 9]
+    cmp edx, 4
+    jbe .Lsplit_emit
+    cmp eax, 32
+    jne .Lsplit_scan
+.Lsplit_emit:
+    lea rdi, [rbx + r15 + 24]
+    mov rsi, r12
+    sub rsi, r15
+    call rt_mkstr
+    mov rdi, r14
+    mov rsi, rax
+    call rt_list_append
+    jmp .Lsplit_skip
+.Lsplit_done:
+    mov rax, r14
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.size rt_str_split_ws, . - rt_str_split_ws
+
 .section .rodata
 .Ldigit_pairs:
     .ascii "00010203040506070809"
