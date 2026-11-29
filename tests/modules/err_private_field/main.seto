@@ -1,0 +1,4 @@
+import lib
+s = lib.make(7)
+print(s.check(7))
+print(s.__code)

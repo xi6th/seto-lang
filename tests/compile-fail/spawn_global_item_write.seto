@@ -1,0 +1,8 @@
+# expect: spawn(poke) is not allowed: 'poke' assigns the global variable 'scores'
+scores: list[i64] = [0, 0]
+
+def poke(n: i64):
+    scores[0] = n
+
+t = spawn(poke, 1)
+t.join()

@@ -41,6 +41,8 @@ FUTEX_WAIT: u64 = 0                # shared: what the kernel's CLEARTID wake use
 FUTEX_WAIT_PRIVATE: u64 = 128
 FUTEX_WAKE_PRIVATE: u64 = 129
 WAKE_ALL: u64 = 2147483647
+CHAN_MAGIC: u64 = 0x5E70C4A95E70C4A9   # tag word of a live channel (+104); cleared when it is freed
+ATOMIC_MAGIC: u64 = 0xA70B1C5A70B1C5A7 # tag word of a live atomic (+16)
 
 TASKS_MU: u64 = 0                  # guards everything below
 TASKS: ptr = 0                     # array of Task pointers; a handle is index + 1
@@ -273,6 +275,7 @@ def rt_wait_all():
 #         +24 not_empty waiters   +32 not_full waiters
 #         +40 capacity (0 = unbounded)   +48 closed   +56 heap (the words are owned heap pointers)
 #         +64 references    +72 head   +80 count   +88 ring size (a power of two)   +96 ring (words)
+#         +104 tag (CHAN_MAGIC while the channel is live)
 #
 # The queue is a ring that doubles when it is full, whatever the capacity: a bounded channel only
 # limits how many words may wait.
@@ -304,6 +307,13 @@ def chan_pop(c: ptr):
     store64(c + 72, (head + 1) & (size - 1))
     store64(c + 80, load64(c + 80) - 1)
 
+# Safety net behind the compiler's rule that a program cannot forge a handle: every operation checks
+# the tag, so a released (or otherwise bad) handle stops the program with a message instead of
+# corrupting memory.
+def chan_check(h: ptr):
+    if load64(h + 104) != CHAN_MAGIC:
+        rt_fatal(lit("bad channel handle (already released?)") + 24)
+
 def chan_free(c: ptr):
     ring = load64(c + 96)
     if load64(c + 56) != 0:
@@ -315,6 +325,7 @@ def chan_free(c: ptr):
             drop_value(load64(ring + ((head + i) & mask) * 8))
             i += 1
     rt_free(ring)
+    store64(c + 104, 0)
     rt_free(c)
     live_add(-1)
 
@@ -322,9 +333,11 @@ def chan_free(c: ptr):
 @export("rt_chan_open")
 def rt_chan_open(cap: i64, heap: i64, handle: i64) -> i64:
     if handle != 0:
+        chan_check(handle)
         atomic_add(handle + 64, 1)
         return handle
-    c = rt_calloc(1, 104)
+    c = rt_calloc(1, 112)
+    store64(c + 104, CHAN_MAGIC)
     store64(c + 40, cap)
     if heap != 0:
         store64(c + 56, 1)
@@ -336,6 +349,7 @@ def rt_chan_open(cap: i64, heap: i64, handle: i64) -> i64:
 
 @export("rt_chan_release")
 def rt_chan_release(h: i64):
+    chan_check(h)
     if atomic_add(h + 64, -1) == 1:
         chan_free(h)
 
@@ -343,6 +357,7 @@ def rt_chan_release(h: i64):
 # drops the value) if the channel is closed.
 @export("rt_chan_send")
 def rt_chan_send(h: i64, w: i64) -> i64:
+    chan_check(h)
     mu_lock(h)
     while load64(h + 40) > 0 and load64(h + 80) >= load64(h + 40) and load64(h + 48) == 0:
         cv_wait(h + 16, h + 32, h)
@@ -362,6 +377,7 @@ def rt_chan_send(h: i64, w: i64) -> i64:
 # the channel is closed and drained.
 @export("rt_chan_recv")
 def rt_chan_recv(h: i64) -> i64:
+    chan_check(h)
     mu_lock(h)
     while load64(h + 80) == 0 and load64(h + 48) == 0:
         cv_wait(h + 8, h + 24, h)
@@ -377,6 +393,7 @@ def rt_chan_recv(h: i64) -> i64:
 
 @export("rt_chan_try_recv")
 def rt_chan_try_recv(h: i64) -> i64:
+    chan_check(h)
     mu_lock(h)
     if load64(h + 80) == 0:
         mu_unlock(h)
@@ -394,6 +411,7 @@ def rt_chan_word() -> i64:
 
 @export("rt_chan_len")
 def rt_chan_len(h: i64) -> i64:
+    chan_check(h)
     mu_lock(h)
     n = load64(h + 80)
     mu_unlock(h)
@@ -401,6 +419,7 @@ def rt_chan_len(h: i64) -> i64:
 
 @export("rt_chan_close")
 def rt_chan_close(h: i64):
+    chan_check(h)
     mu_lock(h)
     store64(h + 48, 1)
     wake_ne = cv_note(h + 8, h + 24)
@@ -413,6 +432,7 @@ def rt_chan_close(h: i64):
 
 @export("rt_chan_closed")
 def rt_chan_closed(h: i64) -> i64:
+    chan_check(h)
     mu_lock(h)
     c = load64(h + 48)
     mu_unlock(h)
@@ -420,32 +440,42 @@ def rt_chan_closed(h: i64) -> i64:
 
 # ---- atomic counters -------------------------------------------------------------------------------
 #
-#   Atomic  +0 value   +8 references
+#   Atomic  +0 value   +8 references   +16 tag (ATOMIC_MAGIC)
+
+def atomic_check(h: ptr):
+    if load64(h + 16) != ATOMIC_MAGIC:
+        rt_fatal(lit("bad atomic handle (already released?)") + 24)
 
 @export("rt_atomic_open")
 def rt_atomic_open(init: i64, handle: i64) -> i64:
     if handle != 0:
+        atomic_check(handle)
         atomic_add(handle + 8, 1)
         return handle
-    a = rt_alloc(16)
+    a = rt_alloc(24)
     store64(a, init)
     store64(a + 8, 1)
+    store64(a + 16, ATOMIC_MAGIC)
     live_add(1)
     return a
 
 @export("rt_atomic_release")
 def rt_atomic_release(h: i64):
+    atomic_check(h)
     if atomic_add(h + 8, -1) == 1:
+        store64(h + 16, 0)
         rt_free(h)
         live_add(-1)
 
 # Adds n and returns the new value.
 @export("rt_atomic_add")
 def rt_atomic_add(h: i64, n: i64) -> i64:
+    atomic_check(h)
     return atomic_add(h, n) + n
 
 @export("rt_atomic_get")
 def rt_atomic_get(h: i64) -> i64:
+    atomic_check(h)
     return atomic_load(h)
 
 # ---- time and the leak count ------------------------------------------------------------------------

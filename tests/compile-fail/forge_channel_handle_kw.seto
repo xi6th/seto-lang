@@ -1,0 +1,3 @@
+# expect: has no parameter named 'handle'
+c = Channel[i64](handle=12345)
+c.send(1)

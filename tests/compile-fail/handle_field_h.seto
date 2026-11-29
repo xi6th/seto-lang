@@ -1,0 +1,3 @@
+# expect: has no field 'h'
+c = Channel[i64](1)
+c.h = 4096

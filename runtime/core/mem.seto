@@ -130,7 +130,18 @@ def alloc_class(c: i64) -> ptr:
         count_alloc(p)
     return p
 
+# The largest size the allocator's arithmetic can take without wrapping (2^62; the kernel refuses
+# anything near the address space long before that, which is "out of memory"). A larger or negative
+# size is a bug in the caller (an overflowed size computation), so it stops with a message instead of
+# wrapping around in the arithmetic below.
+MAX_ALLOC: u64 = 4611686018427387904
+
+def alloc_too_large():
+    rt_fatal(lit("allocation size too large (or negative)") + 24)
+
 def big_alloc(n: i64) -> ptr:
+    if u64(n) > MAX_ALLOC:
+        alloc_too_large()
     total = (n + 16 + 4095) & -4096
     m = syscall(9, 0, total, 3, 34, -1, 0)
     if m < 0:
@@ -143,8 +154,8 @@ def big_alloc(n: i64) -> ptr:
 
 @export("rt_alloc")
 def rt_alloc(n: i64) -> ptr:
-    if n > 1024:
-        if n > 262144:
+    if u64(n) > 1024:                 # unsigned: a negative size takes the big path, which rejects it
+        if u64(n) > 262144:
             return big_alloc(n)
         return alloc_class(size_class(n))
     c = (n + 15) >> 4
@@ -165,6 +176,8 @@ def rt_alloc(n: i64) -> ptr:
 
 @export("rt_calloc")
 def rt_calloc(count: i64, size: i64) -> ptr:
+    if count < 0 or size < 0 or mulhi(u64(count), u64(size)) != 0:
+        alloc_too_large()                                # count * size does not fit
     n = count * size
     p = rt_alloc(n)
     memset(p, 0, n)
@@ -207,6 +220,8 @@ def rt_free(p: ptr):
 
 @export("rt_realloc")
 def rt_realloc(p: ptr, n: i64) -> ptr:
+    if u64(n) > MAX_ALLOC:
+        alloc_too_large()
     if p == 0:
         return rt_alloc(n)
     hdr = load64(p - 16)

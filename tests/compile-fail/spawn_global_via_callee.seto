@@ -1,0 +1,14 @@
+# expect: spawn(worker) is not allowed: 'peek' (reached from 'worker' through worker -> helper -> peek) reads the global variable 'names'
+names: list[str] = ["a", "bb"]
+
+def peek() -> i64:
+    return len(names[0])
+
+def helper() -> i64:
+    return peek() + 1
+
+def worker(n: i64):
+    print(helper() + n)
+
+t = spawn(worker, 1)
+t.join()

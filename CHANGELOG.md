@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- Memory safety of the concurrency handles: `Channel`, `Atomic` and `Task` no longer take a raw integer handle.
+  The constructors' handle parameter and the handle field are private to the prelude (names starting with
+  `__` can be used only by the file that defines them, which also makes `self.__x` fields private in
+  programs), the `__chan_*`, `__atomic_*`, `__task_join`, `__to_word`, `__from_word` and `__is_heap`
+  intrinsics are rejected outside the library, and the runtime tags every channel and atomic and checks the tag
+  on each operation. `Atomic(0, 4096)` and `Channel[i64](0, 12345)` used to segfault.
+- `spawn` rejects a function that reads or assigns a global variable, directly or through the functions and
+  methods it can reach (a global assigned once, at the top level, from a literal is a constant and stays
+  allowed). A thread reading a global that main replaced could use freed memory.
+- The allocator rejects negative and overflowing sizes (`rt_calloc` count * size, `rt_realloc`, huge blocks)
+  with a message instead of wrapping around.
 - Fixes: `try_()` inside a `for`/`while` loop no longer leaks the empty `Ok`/`Some` shell once per iteration;
   `.clone()` of a function value copies it like an object (it copied the pointer and freed it twice);
   `match move(x):` records the move at compile time, so a later use of `x` is a compile error (it was a run-time

@@ -1,0 +1,7 @@
+# expect: seto: allocation size too large
+from lib.rtest import alloc
+
+@export("main")
+def main() -> i64:
+    alloc(0 - 1)
+    return 0

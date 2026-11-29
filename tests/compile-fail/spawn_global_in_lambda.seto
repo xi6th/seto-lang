@@ -1,0 +1,11 @@
+# expect: spawn(worker) is not allowed: 'worker' reads the global variable 'names'
+names: list[str] = ["a", "bb"]
+
+def apply(f: Callable[[i64], i64], x: i64):
+    print(f(x))
+
+def worker(x: i64):
+    apply(lambda k: len(names) + k, x)
+
+t = spawn(worker, 1)
+t.join()

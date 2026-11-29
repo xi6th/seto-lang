@@ -1,0 +1,3 @@
+# expect: '__chan_open' is internal to the standard library
+h = __chan_open(1, False, 0)
+print(h)

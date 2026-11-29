@@ -1,0 +1,3 @@
+# expect: '__to_word' is internal to the standard library
+w = __to_word("hello")
+print(w)

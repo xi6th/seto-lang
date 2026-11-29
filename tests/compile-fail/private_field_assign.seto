@@ -1,0 +1,4 @@
+# expect: the field '__h' of Channel[i64] is private to the file that defines Channel[i64]
+c = Channel[i64](1)
+c.__h = 4096
+c.send(1)

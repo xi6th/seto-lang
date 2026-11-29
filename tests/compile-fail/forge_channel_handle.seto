@@ -1,0 +1,3 @@
+# expect: Channel[i64].__init__ takes
+c = Channel[i64](0, 12345)
+c.send(1)

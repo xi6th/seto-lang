@@ -1,0 +1,3 @@
+# expect: Task.__init__ cannot be created or called directly
+t = Task(77)
+t.join()
