@@ -1,0 +1,117 @@
+# The worker pool (rt_par_for): every index of a range is visited exactly once whatever the number of
+# threads, repeated jobs reuse the workers, a job started from inside a job (or from a task while the
+# pool is busy) runs sequentially instead of deadlocking, a range of one or none works, and nothing is
+# left running at exit. The output does not depend on the CPU count.
+from lib.rtest import check, alloc, calloc, free, say, print_int
+from lib.conc import par_for, par_threads, spawn1, join, wait_all, atomic_open, atomic_release, atomic_add_to, atomic_get
+
+# code(env, lo, hi): env is an array of words; add i to slot i for every i in [lo, hi), and 1 to the
+# counter in word 0 of the array's header (env - 8).
+def mark(env: ptr, lo: i64, hi: i64):
+    i = lo
+    while i < hi:
+        store64(env + i * 8, load64(env + i * 8) + i + 1)
+        atomic_add(env - 8, 1)
+        i += 1
+
+# A job inside a job: each chunk runs a small parallel job of its own (sequentially, by the rule).
+def outer(env: ptr, lo: i64, hi: i64):
+    i = lo
+    while i < hi:
+        inner = calloc(1, 8)
+        par_for(addr_of(count_to), inner, 0, 100)
+        store64(env + i * 8, load64(inner))
+        free(inner)
+        i += 1
+
+def count_to(env: ptr, lo: i64, hi: i64):
+    i = lo
+    while i < hi:
+        atomic_add(env, 1)
+        i += 1
+
+def job_in_task(a: i64):
+    box = calloc(1, 16)
+    par_for(addr_of(mark), box + 8, 0, 1)
+    atomic_add_to(a, load64(box + 8) + load64(box))
+    free(box)
+
+# Expensive iterations of very different lengths: dynamic chunking balances them.
+def spin(env: ptr, lo: i64, hi: i64):
+    i = lo
+    while i < hi:
+        k = 0
+        x = 1
+        while k < (i % 7) * 2000:
+            x = x * 3 + k
+            k += 1
+        store64(env + i * 8, i)
+        i += 1
+
+@export("main")
+def main() -> i64:
+    threads = par_threads()
+    check(lit("at least one thread"), threads >= 1)
+    n = 100000
+    block = calloc(1, 8 + n * 8)
+    # one job over a large range: every slot visited once, the counter says how often
+    par_for(addr_of(mark), block + 8, 0, n)
+    sum = 0
+    i = 0
+    while i < n:
+        sum += load64(block + 8 + i * 8)
+        i += 1
+    check(lit("every index visited exactly once"), sum == n * (n + 1) // 2)
+    check(lit("the counter saw every iteration"), load64(block) == n)
+    # again and again: the workers are reused
+    k = 0
+    while k < 200:
+        par_for(addr_of(mark), block + 8, 0, 1000)
+        k += 1
+    check(lit("200 more jobs"), load64(block) == n + 200 * 1000)
+    # ranges of none, of one, with a start that is not zero, a negative start
+    par_for(addr_of(mark), block + 8, 5, 5)
+    par_for(addr_of(mark), block + 8, 9, 3)
+    check(lit("an empty range does nothing"), load64(block) == n + 200 * 1000)
+    par_for(addr_of(mark), block + 8, 50, 51)
+    check(lit("a range of one"), load64(block) == n + 200 * 1000 + 1)
+    free(block)
+    # nesting
+    outs = calloc(1, 64 * 8)
+    par_for(addr_of(outer), outs, 0, 64)
+    ok = True
+    i = 0
+    while i < 64:
+        if load64(outs + i * 8) != 100:
+            ok = False
+        i += 1
+    check(lit("a job inside a job ran to completion"), ok)
+    free(outs)
+    # jobs from several tasks at once (the pool serves one, the others run sequentially)
+    a = atomic_open(0, 0)
+    hs = alloc(8 * 8)
+    i = 0
+    while i < 8:
+        store64(hs + i * 8, spawn1(addr_of(job_in_task), a))
+        i += 1
+    i = 0
+    while i < 8:
+        join(load64(hs + i * 8))
+        i += 1
+    check(lit("jobs from eight tasks"), atomic_get(a) == 16)
+    atomic_release(a)
+    free(hs)
+    # uneven iterations
+    m = 2000
+    arr = calloc(m, 8)
+    par_for(addr_of(spin), arr, 0, m)
+    ok = True
+    i = 0
+    while i < m:
+        if load64(arr + i * 8) != i:
+            ok = False
+        i += 1
+    check(lit("uneven iterations all done"), ok)
+    free(arr)
+    wait_all()
+    return 0

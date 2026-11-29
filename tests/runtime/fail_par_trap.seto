@@ -1,0 +1,16 @@
+# expect: seto: integer division or modulo by zero
+# A failed check inside a chunk running on a worker stops the whole process with the usual message.
+from lib.conc import par_for
+
+def chunk(env: ptr, lo: i64, hi: i64):
+    zero = syscall(39) - syscall(39)
+    i = lo
+    while i < hi:
+        if i == 700:
+            store64(env, 5 // zero)
+        i += 1
+
+@export("main")
+def main() -> i64:
+    par_for(addr_of(chunk), 0, 0, 5000)
+    return 0

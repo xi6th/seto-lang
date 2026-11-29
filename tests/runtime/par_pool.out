@@ -1,0 +1,9 @@
+ok    at least one thread
+ok    every index visited exactly once
+ok    the counter saw every iteration
+ok    200 more jobs
+ok    an empty range does nothing
+ok    a range of one
+ok    a job inside a job ran to completion
+ok    jobs from eight tasks
+ok    uneven iterations all done

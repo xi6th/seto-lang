@@ -105,3 +105,11 @@ def now_ms() -> i64:
     ms = load64(ts) * 1000 + load64(ts + 8) // 1000000
     free(ts)
     return ms
+
+@extern("rt_par_for")
+def par_for(code: ptr, env: ptr, lo: i64, hi: i64):
+    pass
+
+@extern("rt_par_threads")
+def par_threads() -> i64:
+    pass

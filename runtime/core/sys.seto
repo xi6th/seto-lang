@@ -96,9 +96,19 @@ def rt_exit(code: i64):
     syscall(231, code)               # exit_group
     trap()
 
+DYING: u64 = 0                   # 1 once some thread is on its way out with an error message
+
+# Only the first thread that stops the program with an error prints its message: when several threads
+# fail at the same moment (parallel loops), the others wait here until the first one ends the process.
+def die_enter():
+    if atomic_xchg(global_addr(DYING), 1) != 0:
+        while True:
+            syscall(34)
+
 # `seto: message` on stderr, exit status 1.
 @export("rt_fatal")
 def rt_fatal(msg: ptr):
+    die_enter()
     write_str(2, lit("seto: ") + 24)
     write_str(2, msg)
     write_str(2, lit("\n") + 24)
@@ -107,6 +117,7 @@ def rt_fatal(msg: ptr):
 # `seto: line N: message`
 @export("rt_fatal_at")
 def rt_fatal_at(line: i64, msg: ptr):
+    die_enter()
     write_str(2, lit("seto: line ") + 24)
     write_dec(2, line)
     write_str(2, lit(": ") + 24)
@@ -122,6 +133,7 @@ def rt_die(msg: ptr):
 # panic("..."): the argument is a Str; its length, not a NUL, ends the message.
 @export("rt_panic")
 def rt_panic(msg: ptr):
+    die_enter()
     write_str(2, lit("seto: panic: ") + 24)
     rt_write(2, msg + 24, load64(msg + 16))
     write_str(2, lit("\n") + 24)
