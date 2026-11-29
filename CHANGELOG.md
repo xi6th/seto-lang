@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `install.sh` installs the VS Code extension too (`--no-editor` skips it); `editors/vscode/build-vsix.py`
+  builds the `.vsix` without npm.
 - One command: `seto prog.seto` compiles and runs a file, `seto build|check|asm prog.seto` do the rest, and the
   package commands are unchanged. `./install.sh` builds and installs `seto` with `setoc` next to it.
 - VS Code extension in `editors/vscode`; the README now describes the language and the build/layout notes

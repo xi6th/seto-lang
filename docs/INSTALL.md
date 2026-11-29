@@ -47,8 +47,11 @@ See [PACKAGES.md](PACKAGES.md) for the manifest, registries, the lock file and e
 
 ## Editor
 
-The VS Code extension in [editors/vscode](../editors/vscode) gives syntax highlighting, snippets, error
-squiggles and a Run button. Install it with `editors/vscode/install.sh` and reload the window.
+`./install.sh` also installs the Seto extension into VS Code (or VSCodium, or Cursor) when it finds one:
+syntax highlighting, snippets, error squiggles and a Run button. Reload the editor window afterwards.
+Use `./install.sh --no-editor` to skip it. To install the extension alone, run
+`code --install-extension editors/vscode/seto-0.1.0.vsix`, and `editors/vscode/build-vsix.py` rebuilds
+that file from source.
 
 ## Next
 

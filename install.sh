@@ -3,6 +3,9 @@
 #
 #   ./install.sh                 installs into ~/.local/bin
 #   PREFIX=/usr/local ./install.sh   installs into /usr/local/bin (needs write access)
+#   ./install.sh --no-editor     skip the VS Code extension
+#
+# If VS Code (or VSCodium, or Cursor) is installed, the Seto extension is installed into it too.
 #
 # Afterwards: `seto hello.seto` compiles and runs a file, `seto new app` starts a project.
 set -eu
@@ -21,6 +24,23 @@ mkdir -p "$bin"
 # `seto` looks for `setoc` in its own folder, so the two always go together.
 install -m 755 target/release/setoc target/release/seto "$bin/"
 echo "installed seto and setoc to $bin"
+
+# The editor extension: highlighting, snippets, error squiggles and a Run button.
+if [ "${1:-}" != "--no-editor" ]; then
+  vsix="$(mktemp -d)/seto.vsix"
+  if python3 editors/vscode/build-vsix.py "$vsix" >/dev/null 2>&1; then :; else vsix="editors/vscode/seto-0.1.0.vsix"; fi
+  done_editor=""
+  for ed in code codium cursor; do
+    if command -v "$ed" >/dev/null 2>&1; then
+      if "$ed" --install-extension "$vsix" --force >/dev/null 2>&1; then
+        echo "installed the Seto extension into $ed (reload its window)"; done_editor=1
+      else
+        echo "note: could not install the extension into $ed; install it with: $ed --install-extension $vsix"
+      fi
+    fi
+  done
+  [ -n "$done_editor" ] || echo "no VS Code found; the extension is at editors/vscode/seto-0.1.0.vsix (code --install-extension <file>)"
+fi
 
 case ":$PATH:" in
   *":$bin:"*) ;;
