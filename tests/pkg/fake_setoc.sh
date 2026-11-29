@@ -16,6 +16,14 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
+#   FAKE_SETOC_PEAK       path prefix: every invocation records how many were running at the same moment
+#                         (in PREFIX.counts) and sleeps FAKE_SETOC_SLEEP seconds (default 0.3) so they overlap
+if [ -n "${FAKE_SETOC_PEAK:-}" ]; then
+    : > "$FAKE_SETOC_PEAK.run.$$"
+    echo "$(ls "$FAKE_SETOC_PEAK".run.* 2>/dev/null | wc -l)" >> "$FAKE_SETOC_PEAK.counts"
+    sleep "${FAKE_SETOC_SLEEP:-0.3}"
+    rm -f "$FAKE_SETOC_PEAK.run.$$"
+fi
 if [ -n "${FAKE_SETOC_FAIL:-}" ] && [[ "$entry" == $FAKE_SETOC_FAIL ]]; then
     echo "fake setoc: error in $entry" >&2
     exit 1

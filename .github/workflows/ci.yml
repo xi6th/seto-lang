@@ -24,5 +24,7 @@ jobs:
           python3 tools/fuzz/fuzz_ir.py 0 40
       - name: Package manager
         run: tests/pkg/run.sh
+      - name: Runtime cache under concurrent compiles
+        run: tests/cold_cache.sh
       - name: Documentation examples
         run: tests/check_docs.sh

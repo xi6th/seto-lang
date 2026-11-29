@@ -4,6 +4,7 @@ use crate::fetch::{self, Registry};
 use crate::lockfile::{Lock, LockPkg};
 use crate::manifest::{Dep, DepSpec, GitRef, Manifest};
 use crate::resolve::{self, Candidate, Provider, Root, SourceId};
+use crate::sched;
 use crate::semver::Version;
 use crate::status;
 use crate::toml;
@@ -72,8 +73,9 @@ impl Ctx {
         entries.into_iter().filter(|e| !e.yanked).map(|e| e.vers).max().ok_or_else(|| format!("every release of `{name}` has been yanked"))
     }
 
-    /// The directory holding a locked package's sources, downloading it when needed.
-    pub fn locate(&mut self, p: &LockPkg) -> Result<PathBuf, String> {
+    /// The directory holding a locked package's sources, downloading it when needed. Every registry the package
+    /// needs must already be open (so this only needs `&self`).
+    fn locate_open(&self, p: &LockPkg) -> Result<PathBuf, String> {
         match &p.source {
             SourceId::Path(d) => {
                 if d.join(crate::manifest::FILE).is_file() {
@@ -84,11 +86,39 @@ impl Ctx {
             }
             SourceId::Registry(url) => {
                 let sum = p.checksum.clone().ok_or_else(|| format!("the lock file has no checksum for `{}`", p.name))?;
-                let home = self.home.clone();
-                self.registry(url)?.fetch_package(&home, &p.name, &p.version, &sum)
+                let reg = self.registries.get(url).ok_or_else(|| format!("the registry {url} is not open"))?;
+                reg.fetch_package(&self.home, &p.name, &p.version, &sum)
             }
             SourceId::Git { url, commit, .. } => Ok(fetch::git_checkout(&self.home, url, &GitRef::Default, Some(commit))?.dir),
         }
+    }
+
+    /// The directories of several locked packages, fetched (downloaded, verified, unpacked) on up to `jobs` threads.
+    /// The result is in the order of `pkgs`; when fetching fails, the error is the one of the first package that did.
+    pub fn locate_all(&mut self, pkgs: &[LockPkg], jobs: usize) -> Result<Vec<PathBuf>, String> {
+        // opening a registry may sync it, so it happens here, one at a time
+        for p in pkgs {
+            if let SourceId::Registry(url) = &p.source {
+                self.registry(url)?;
+            }
+        }
+        // packages from one git repository share a checkout directory: they are fetched one after another
+        let mut deps: Vec<Vec<usize>> = vec![Vec::new(); pkgs.len()];
+        let mut last_of_repo: HashMap<&str, usize> = HashMap::new();
+        for (i, p) in pkgs.iter().enumerate() {
+            if let SourceId::Git { url, .. } = &p.source {
+                if let Some(&prev) = last_of_repo.get(url.as_str()) {
+                    deps[i].push(prev);
+                }
+                last_of_repo.insert(url.as_str(), i);
+            }
+        }
+        let this = &*self;
+        let outcome = sched::run(&deps, jobs, |i| this.locate_open(&pkgs[i]));
+        if let Some((_, e)) = outcome.first_failure() {
+            return Err(e.clone());
+        }
+        Ok(outcome.results.into_iter().map(|r| r.expect("every package was fetched").expect("no failure")).collect())
     }
 }
 
@@ -267,15 +297,16 @@ fn report_changes(old: Option<&Lock>, new: &Lock) {
 }
 
 /// `(name, directory)` of every package the build needs (dev-dependencies only when asked for).
-pub fn package_dirs(ctx: &mut Ctx, lock: &Lock, m: &Manifest, dev: bool) -> Result<Vec<(String, PathBuf)>, String> {
+pub fn package_dirs(ctx: &mut Ctx, lock: &Lock, m: &Manifest, dev: bool, jobs: usize) -> Result<Vec<(String, PathBuf)>, String> {
     let mut roots: Vec<String> = m.deps.iter().map(|d| d.name.clone()).collect();
     if dev {
         roots.extend(m.dev_deps.iter().map(|d| d.name.clone()));
     }
-    let mut out = Vec::new();
-    for name in reachable(lock, &roots) {
-        let p = lock.get(&name).ok_or_else(|| format!("`{name}` is missing from the lock file"))?.clone();
-        out.push((name, ctx.locate(&p)?));
+    let names = reachable(lock, &roots);
+    let mut pkgs = Vec::new();
+    for name in &names {
+        pkgs.push(lock.get(name).ok_or_else(|| format!("`{name}` is missing from the lock file"))?.clone());
     }
-    Ok(out)
+    let dirs = ctx.locate_all(&pkgs, jobs)?;
+    Ok(names.into_iter().zip(dirs).collect())
 }

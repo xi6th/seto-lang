@@ -5,14 +5,16 @@ use crate::fetch::{self, IndexEntry, Kind, Registry};
 use crate::lockfile::{self, Lock};
 use crate::manifest::{self, DepSpec, Manifest};
 use crate::resolve::SourceId;
+use crate::sched;
 use crate::semver::Req;
 use crate::sha256;
 use crate::status;
 use crate::toml;
 use crate::workspace::{self, Ctx, Mode};
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 const HELP: &str = "\
 seto: the Seto compiler and package manager
@@ -49,6 +51,8 @@ package commands:
   help [command]         show help
 
 options for most commands:
+  -j, --jobs <n>         run up to n compiles, tests or downloads at once (default: one per CPU;
+                         1 is sequential; also SETO_JOBS)
   --release              optimize (wrap on integer overflow) and use target/release
   --registry <where>     directory, git+URL or http(s) URL of the registry
   --locked               fail if seto.lock would change
@@ -56,20 +60,21 @@ options for most commands:
 environment:
   SETO_HOME      cache and config directory (default ~/.seto)
   SETO_REGISTRY  the default registry
+  SETO_JOBS      the default for -j
   SETOC          path of the setoc compiler (default: next to seto, then PATH)";
 
 fn command_help(cmd: &str) -> Option<&'static str> {
     Some(match cmd {
         "new" => "usage: seto new <name> [--lib]\n\nCreate <name>/ with seto.toml, src/main.seto (or src/lib.seto and a test with --lib) and a .gitignore.",
         "init" => "usage: seto init [--lib] [--name <name>]\n\nCreate seto.toml and the source layout in the current directory. Existing files are kept.",
-        "build" => "usage: seto build [--release] [--locked] [--registry <r>]\n\nResolve dependencies (writing seto.lock), then compile src/main.seto to target/debug/<name> (target/release with --release). A library is compiled and checked as well.",
-        "run" => "usage: seto run [--release] [--locked] [-- program arguments]\n\nBuild the package and run its program.",
-        "test" => "usage: seto test [filter] [--release]\n\nCompile and run every tests/*.seto (those whose name contains the filter). A test passes when its program exits with status 0. Tests can import the package's library by its name and use [dev-dependencies].",
-        "check" => "usage: seto check\n\nCompile the package to assembly without linking, to report errors quickly.",
+        "build" => "usage: seto build [-j <n>] [--release] [--locked] [--registry <r>]\n\nResolve dependencies (writing seto.lock), then compile src/main.seto to target/debug/<name> (target/release with --release). A library is compiled and checked as well.",
+        "run" => "usage: seto run [-j <n>] [--release] [--locked] [-- program arguments]\n\nBuild the package and run its program.",
+        "test" => "usage: seto test [filter] [-j <n>] [--release]\n\nCompile and run every tests/*.seto (those whose name contains the filter). A test passes when its program exits with status 0. Tests can import the package's library by its name and use [dev-dependencies].",
+        "check" => "usage: seto check [-j <n>]\n\nCompile the package to assembly without linking, to report errors quickly.",
         "add" => "usage: seto add <name>[@req] [--dev]\n       seto add <name> --git <url> [--tag <t> | --branch <b> | --rev <r>] [--dev]\n       seto add [<name>] --path <dir> [--dev]\n\nAdd a dependency to seto.toml and update seto.lock. Without a requirement the newest registry release is used as ^MAJOR.MINOR.",
         "remove" => "usage: seto remove <name>\n\nRemove a dependency from seto.toml and seto.lock.",
         "update" => "usage: seto update [name]\n\nRe-resolve to the newest allowed versions (only <name> when given) and rewrite seto.lock.",
-        "fetch" => "usage: seto fetch\n\nDownload and verify every package in seto.lock.",
+        "fetch" => "usage: seto fetch [-j <n>]\n\nDownload and verify every package in seto.lock, several at a time.",
         "tree" => "usage: seto tree\n\nPrint the dependency tree with versions and sources. (*) marks a package listed above.",
         "package" => "usage: seto package\n\nCreate target/package/<name>-<version>.tar.gz and print its sha256 checksum.",
         "publish" => "usage: seto publish [--registry <r>] [--dry-run]\n\nBuild the package, create its tarball and add it to the registry's index and packages directory. Local registries are written directly; for git and HTTP registries the steps are printed. An existing version is never overwritten.",
@@ -167,6 +172,10 @@ impl Args {
                 } else {
                     return Err(format!("unknown option `{full}`"));
                 }
+            } else if let Some(rest) = arg.strip_prefix("-j").filter(|_| valued.contains(&"--jobs")) {
+                // -j N or -jN
+                let v = if rest.is_empty() { it.next().cloned().ok_or("-j needs a value")? } else { rest.to_string() };
+                a.vals.insert("--jobs".to_string(), v);
             } else if arg.starts_with('-') && arg.len() > 1 {
                 return Err(format!("unknown option `{arg}`"));
             } else {
@@ -190,6 +199,18 @@ impl Args {
 }
 
 // ---- project helpers ----
+
+/// The number of parallel jobs: `-j`, else `SETO_JOBS`, else one per CPU.
+fn jobs_of(a: &Args) -> Result<usize, String> {
+    let raw = a.val("--jobs").or_else(|| std::env::var("SETO_JOBS").ok().filter(|s| !s.is_empty()));
+    match raw {
+        None => Ok(sched::default_jobs()),
+        Some(s) => match s.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => Err(format!("invalid number of jobs `{s}`: use a whole number, 1 or more")),
+        },
+    }
+}
 
 fn cwd() -> Result<PathBuf, String> {
     std::env::current_dir().map_err(|e| format!("cannot find the current directory: {e}"))
@@ -251,8 +272,15 @@ fn write_file(p: &Path, text: &str) -> Result<(), String> {
     std::fs::write(p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))
 }
 
-/// Run setoc on `entry`. `packages` become `--package name=dir`.
-fn compile(entry: &Path, out: &Path, release: bool, asm_only: bool, packages: &[(String, PathBuf)], cwd: &Path) -> Result<(), String> {
+/// What a compiler run printed (stdout then stderr), and whether it succeeded.
+struct Compiled {
+    ok: bool,
+    text: String,
+}
+
+/// Run setoc on `entry` with its output captured, so concurrent compiles never interleave their messages.
+/// `packages` become `--package name=dir`.
+fn compile(entry: &Path, out: &Path, release: bool, asm_only: bool, packages: &[(String, PathBuf)], cwd: &Path) -> Result<Compiled, String> {
     let mut c = Command::new(setoc());
     c.arg("build").arg(entry);
     if asm_only {
@@ -265,12 +293,18 @@ fn compile(entry: &Path, out: &Path, release: bool, asm_only: bool, packages: &[
     for (n, d) in packages {
         c.arg("--package").arg(format!("{n}={}", d.display()));
     }
-    c.current_dir(cwd);
-    let st = c.status().map_err(|e| format!("could not run `{}`: {e} (is setoc installed next to seto, or in PATH?)", setoc().display()))?;
-    if st.success() {
-        Ok(())
-    } else {
-        Err("could not compile the package".to_string())
+    c.current_dir(cwd).stdin(Stdio::null());
+    let o = c.output().map_err(|e| format!("could not run `{}`: {e} (is setoc installed next to seto, or in PATH?)", setoc().display()))?;
+    let mut text = String::from_utf8_lossy(&o.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&o.stderr));
+    Ok(Compiled { ok: o.status.success(), text })
+}
+
+/// Print a compiler's messages in one piece.
+fn show_compiler_output(text: &str) {
+    if !text.is_empty() {
+        eprint!("{text}");
+        let _ = std::io::stderr().flush();
     }
 }
 
@@ -291,8 +325,15 @@ fn profile(release: bool) -> &'static str {
     }
 }
 
-/// Compile the library (through a one-line program that imports it) and the program. Returns the program's path.
-fn build_targets(m: &Manifest, pkgs: &[(String, PathBuf)], release: bool, asm_only: bool) -> Result<Option<PathBuf>, String> {
+/// Why a build step failed: the compiler rejected the source (its messages), or it could not be run.
+enum StepError {
+    Rejected(String),
+    Other(String),
+}
+
+/// Compile the library (through a one-line program that imports it) and the program, at the same time when
+/// `jobs` allows. Returns the program's path. If both fail, the library's messages are the ones shown.
+fn build_targets(m: &Manifest, pkgs: &[(String, PathBuf)], release: bool, asm_only: bool, jobs: usize) -> Result<Option<PathBuf>, String> {
     if !m.has_bin() && !m.has_lib() {
         return Err(format!("the package `{}` has neither src/main.seto nor src/lib.seto", m.name));
     }
@@ -300,20 +341,42 @@ fn build_targets(m: &Manifest, pkgs: &[(String, PathBuf)], release: bool, asm_on
     mkdirs(&dir)?;
     let all = with_own_lib(m, pkgs);
     status(if asm_only { "Checking" } else { "Compiling" }, &format!("{} v{} ({})", m.name, m.version, m.dir.display()));
+    // the steps, in the order their messages are shown: (source, output)
+    let mut steps: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let probe = dir.join(".libcheck.seto");
+    let probe_out = dir.join(if asm_only { ".libcheck.s" } else { ".libcheck" });
     if m.has_lib() {
-        let probe = dir.join(".libcheck.seto");
         write_file(&probe, &format!("import {}\n", m.name))?;
-        let out = dir.join(if asm_only { ".libcheck.s" } else { ".libcheck" });
-        let res = compile(&probe, &out, release, asm_only, &all, &m.dir);
-        let _ = std::fs::remove_file(&probe);
-        let _ = std::fs::remove_file(&out);
-        res?;
+        steps.push((probe.clone(), probe_out.clone()));
     }
     let mut result = None;
     if m.has_bin() {
         let out = dir.join(if asm_only { format!("{}.s", m.name) } else { m.name.clone() });
-        compile(&m.dir.join("src/main.seto"), &out, release, asm_only, &all, &m.dir)?;
+        steps.push((m.dir.join("src/main.seto"), out.clone()));
         result = Some(out);
+    }
+    let no_deps: Vec<Vec<usize>> = vec![Vec::new(); steps.len()];
+    let outcome = sched::run(&no_deps, jobs, |i| {
+        let c = compile(&steps[i].0, &steps[i].1, release, asm_only, &all, &m.dir).map_err(StepError::Other)?;
+        if c.ok {
+            Ok(c.text)
+        } else {
+            Err(StepError::Rejected(c.text))
+        }
+    });
+    if m.has_lib() {
+        let _ = std::fs::remove_file(&probe);
+        let _ = std::fs::remove_file(&probe_out);
+    }
+    for r in outcome.results.iter().flatten() {
+        match r {
+            Ok(text) => show_compiler_output(text),
+            Err(StepError::Rejected(text)) => {
+                show_compiler_output(text);
+                return Err("could not compile the package".to_string());
+            }
+            Err(StepError::Other(e)) => return Err(e.clone()),
+        }
     }
     status("Finished", if asm_only { "checks" } else { profile(release) });
     Ok(result)
@@ -333,6 +396,8 @@ fn prepare(registry: Option<String>, mode: Mode) -> Result<Prepared, String> {
 }
 
 const COMMON_VALUED: &[&str] = &["--registry"];
+/// The options of the commands that fetch or compile: the common ones and `-j`.
+const JOB_VALUED: &[&str] = &["--registry", "--jobs"];
 
 fn lock_mode(a: &Args) -> Mode {
     if a.has("--locked") {
@@ -418,42 +483,46 @@ fn cmd_init(argv: &[String]) -> Result<i32, String> {
 // ---- build / run / test / check ----
 
 fn cmd_build(argv: &[String]) -> Result<i32, String> {
-    let a = Args::parse(argv, COMMON_VALUED, &["--release", "--locked"])?;
+    let a = Args::parse(argv, JOB_VALUED, &["--release", "--locked"])?;
     a.no_positional("build")?;
+    let jobs = jobs_of(&a)?;
     let mut p = prepare(a.val("--registry"), lock_mode(&a))?;
-    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, false)?;
-    build_targets(&p.m, &pkgs, a.has("--release"), false)?;
+    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, false, jobs)?;
+    build_targets(&p.m, &pkgs, a.has("--release"), false, jobs)?;
     Ok(0)
 }
 
 fn cmd_run(argv: &[String]) -> Result<i32, String> {
-    let a = Args::parse(argv, COMMON_VALUED, &["--release", "--locked"])?;
+    let a = Args::parse(argv, JOB_VALUED, &["--release", "--locked"])?;
     a.no_positional("run")?;
+    let jobs = jobs_of(&a)?;
     let mut p = prepare(a.val("--registry"), lock_mode(&a))?;
     if !p.m.has_bin() {
         return Err(format!("the package `{}` has no src/main.seto to run", p.m.name));
     }
-    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, false)?;
-    let exe = build_targets(&p.m, &pkgs, a.has("--release"), false)?.ok_or("nothing to run")?;
+    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, false, jobs)?;
+    let exe = build_targets(&p.m, &pkgs, a.has("--release"), false, jobs)?.ok_or("nothing to run")?;
     status("Running", &exe.display().to_string());
     let st = Command::new(&exe).args(&a.rest).status().map_err(|e| format!("could not run {}: {e}", exe.display()))?;
     Ok(st.code().unwrap_or(1))
 }
 
 fn cmd_check(argv: &[String]) -> Result<i32, String> {
-    let a = Args::parse(argv, COMMON_VALUED, &["--locked"])?;
+    let a = Args::parse(argv, JOB_VALUED, &["--locked"])?;
     a.no_positional("check")?;
+    let jobs = jobs_of(&a)?;
     let mut p = prepare(a.val("--registry"), lock_mode(&a))?;
-    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, false)?;
-    build_targets(&p.m, &pkgs, false, true)?;
+    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, false, jobs)?;
+    build_targets(&p.m, &pkgs, false, true, jobs)?;
     Ok(0)
 }
 
 fn cmd_test(argv: &[String]) -> Result<i32, String> {
-    let a = Args::parse(argv, COMMON_VALUED, &["--release", "--locked"])?;
+    let a = Args::parse(argv, JOB_VALUED, &["--release", "--locked"])?;
     let filter = a.pos.first().cloned();
+    let jobs = jobs_of(&a)?;
     let mut p = prepare(a.val("--registry"), lock_mode(&a))?;
-    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, true)?;
+    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, true, jobs)?;
     let all = with_own_lib(&p.m, &pkgs);
     let mut tests: Vec<PathBuf> = match std::fs::read_dir(p.m.dir.join("tests")) {
         Ok(rd) => rd.flatten().map(|e| e.path()).filter(|f| f.extension().is_some_and(|x| x == "seto")).collect(),
@@ -470,23 +539,56 @@ fn cmd_test(argv: &[String]) -> Result<i32, String> {
     let out_dir = p.m.dir.join("target").join("test");
     mkdirs(&out_dir)?;
     let release = a.has("--release");
-    let (mut passed, mut failed) = (0, Vec::new());
-    for t in &tests {
+    let dir = &p.m.dir;
+    // Every test compiles and runs on its own thread, its output captured; the lines are shown in test order.
+    let ordered = sched::Ordered::new(tests.len());
+    let show = |text: &str| {
+        print!("{text}");
+        let _ = std::io::stdout().flush();
+    };
+    let no_deps: Vec<Vec<usize>> = vec![Vec::new(); tests.len()];
+    let outcome = sched::run(&no_deps, jobs, |i| -> Result<Option<String>, String> {
+        let t = &tests[i];
         let stem = t.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let shown = fetch_rel(&p.m.dir, t);
+        let shown = fetch_rel(dir, t);
         let exe = out_dir.join(&stem);
-        if compile(t, &exe, release, false, &all, &p.m.dir).is_err() {
-            println!("test {shown} ... FAILED (does not compile)");
-            failed.push(shown);
-            continue;
+        let mut text = String::new();
+        let built = match compile(t, &exe, release, false, &all, dir) {
+            Ok(c) => {
+                if !c.ok {
+                    text.push_str(&c.text);
+                }
+                c.ok
+            }
+            Err(_) => false,
+        };
+        if !built {
+            text.push_str(&format!("test {shown} ... FAILED (does not compile)\n"));
+            ordered.put(i, text, show);
+            return Ok(Some(shown));
         }
-        let st = Command::new(&exe).current_dir(&p.m.dir).status().map_err(|e| format!("could not run {}: {e}", exe.display()))?;
-        if st.success() {
-            println!("test {shown} ... ok");
-            passed += 1;
+        let run = Command::new(&exe).current_dir(dir).stdin(Stdio::null()).output().map_err(|e| format!("could not run {}: {e}", exe.display()))?;
+        text.push_str(&String::from_utf8_lossy(&run.stdout));
+        text.push_str(&String::from_utf8_lossy(&run.stderr));
+        let failed = if run.status.success() {
+            text.push_str(&format!("test {shown} ... ok\n"));
+            None
         } else {
-            println!("test {shown} ... FAILED (exit status {})", st.code().map_or("signal".to_string(), |c| c.to_string()));
-            failed.push(shown);
+            text.push_str(&format!("test {shown} ... FAILED (exit status {})\n", run.status.code().map_or("signal".to_string(), |c| c.to_string())));
+            Some(shown)
+        };
+        ordered.put(i, text, show);
+        Ok(failed)
+    });
+    if let Some((_, e)) = outcome.first_failure() {
+        return Err(e.clone());
+    }
+    let mut passed = 0;
+    let mut failed = Vec::new();
+    for r in outcome.results.into_iter().flatten().flatten() {
+        match r {
+            Some(name) => failed.push(name),
+            None => passed += 1,
         }
     }
     println!("\ntest result: {}. {passed} passed; {} failed", if failed.is_empty() { "ok" } else { "FAILED" }, failed.len());
@@ -639,10 +741,11 @@ fn cmd_update(argv: &[String]) -> Result<i32, String> {
 }
 
 fn cmd_fetch(argv: &[String]) -> Result<i32, String> {
-    let a = Args::parse(argv, COMMON_VALUED, &["--locked"])?;
+    let a = Args::parse(argv, JOB_VALUED, &["--locked"])?;
     a.no_positional("fetch")?;
+    let jobs = jobs_of(&a)?;
     let mut p = prepare(a.val("--registry"), lock_mode(&a))?;
-    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, true)?;
+    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, &p.m, true, jobs)?;
     status("Fetched", &format!("{} package{}", pkgs.len(), if pkgs.len() == 1 { "" } else { "s" }));
     Ok(0)
 }
@@ -793,8 +896,8 @@ fn cmd_publish(argv: &[String]) -> Result<i32, String> {
             return Err(format!("{} v{} is already published to {url}; bump the version in {}", m.name, m.version, manifest::FILE));
         }
     }
-    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, m, false)?;
-    build_targets(m, &pkgs, false, false)?;
+    let pkgs = workspace::package_dirs(&mut p.ctx, &p.lock, m, false, sched::default_jobs())?;
+    build_targets(m, &pkgs, false, false, sched::default_jobs())?;
     let (tarball, sum, n) = build_tarball(m)?;
     let entry = IndexEntry {
         vers: m.version.clone(),
@@ -875,8 +978,8 @@ fn cmd_install(argv: &[String]) -> Result<i32, String> {
     }
     let mut ctx = Ctx::new(a.val("--registry"))?;
     let lock = workspace::ensure_lock(&mut ctx, &m, lock_mode(&a))?;
-    let pkgs = workspace::package_dirs(&mut ctx, &lock, &m, false)?;
-    let exe = build_targets(&m, &pkgs, true, false)?.ok_or("nothing was built")?;
+    let pkgs = workspace::package_dirs(&mut ctx, &lock, &m, false, sched::default_jobs())?;
+    let exe = build_targets(&m, &pkgs, true, false, sched::default_jobs())?.ok_or("nothing was built")?;
     let bin = ctx.home.join("bin");
     mkdirs(&bin)?;
     let dest = bin.join(&m.name);

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `seto` uses every core: `seto fetch` (and every command that fetches) downloads, verifies and unpacks packages
+  on several threads, `seto test` compiles and runs the tests in parallel with their output shown in test
+  order, and `seto build`/`check` compile the library and the program of a package at the same time.
+  `-j n` / `--jobs n` and `SETO_JOBS` set the number of jobs (default one per CPU; `-j1` is sequential). The
+  results are the same for every job count; a failure stops new work and the first failing item in order is
+  reported. Measured on 12 cores: `seto fetch` of 30 registry packages 416 -> 70 ms (5.9x), `seto test` of 40
+  programs 1019 -> 189 ms (5.4x), `seto build` of a library and a program 47 -> 28 ms (1.7x)
+  (`tests/pkg/bench_parallel.sh`). The scheduler is `tools/seto/src/sched.rs`, with unit tests. New tests:
+  `tests/pkg/run.sh` (parallel cases with a counting fake compiler, 30 registry dependencies) and
+  `tests/cold_cache.sh` (many `setoc` processes starting at once on a cold runtime cache; the existing
+  copy-then-rename publication of the cache holds up, so the compiler is unchanged).
 - Memory safety of the concurrency handles: `Channel`, `Atomic` and `Task` no longer take a raw integer handle.
   The constructors' handle parameter and the handle field are private to the prelude (names starting with
   `__` can be used only by the file that defines them, which also makes `self.__x` fields private in

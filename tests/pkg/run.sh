@@ -276,6 +276,88 @@ run "install" 0 seto_in hello install
 exists "install: binary" "$SETO_HOME/bin/hello"
 run "install needs a program" fail seto_in mylib install
 
+echo "== parallel builds, tests and downloads"
+# peak <prefix>: the most compiler runs seen at the same moment (the fake setoc counts them)
+peak() { sort -n "$1.counts" 2>/dev/null | tail -1; }
+mkpkg par par 0.1.0
+mkdir -p par/tests
+for i in 01 02 03 04 05 06 07 08 09 10 11 12; do printf 'from par import par_value\nprint(par_value())\n' > par/tests/t$i.seto; done
+rm -f "$tmp"/peak*
+export FAKE_SETOC_SLEEP=0.3
+
+FAKE_SETOC_PEAK=$tmp/peak_j1 run "test -j1" 0 seto_in par test -j1
+seq_out=$out
+has "test -j1: summary" "test result: ok. 12 passed; 0 failed"
+[ "$(peak "$tmp/peak_j1")" = 1 ] && pass "-j1 runs one compile at a time" || bad "-j1 overlapped" "peak $(peak "$tmp/peak_j1")"
+FAKE_SETOC_PEAK=$tmp/peak_env SETO_JOBS=1 run "SETO_JOBS=1" 0 seto_in par test
+[ "$(peak "$tmp/peak_env")" = 1 ] && pass "SETO_JOBS=1 is sequential" || bad "SETO_JOBS=1 overlapped" "peak $(peak "$tmp/peak_env")"
+FAKE_SETOC_PEAK=$tmp/peak_j4 run "test -j4" 0 seto_in par test -j4
+par_out=$out
+p4=$(peak "$tmp/peak_j4")
+{ [ "${p4:-0}" -ge 2 ] && [ "${p4:-0}" -le 4 ]; } && pass "-j4 overlaps compiles (peak $p4, at most 4)" || bad "-j4 peak out of range" "peak $p4"
+[ "$par_out" = "$seq_out" ] && pass "test output is identical for -j1 and -j4" || bad "test output differs between -j1 and -j4" "$(diff <(echo "$seq_out") <(echo "$par_out"))"
+printf '%s\n' "$par_out" | grep '^test tests/' | sort -c && pass "test lines come in test order" || bad "test lines are out of order" "$par_out"
+FAKE_SETOC_PEAK=$tmp/peak_j3 run "test -j3 (attached)" 0 seto_in par test -j3
+[ "$(peak "$tmp/peak_j3")" -le 3 ] && pass "-j3 stays within three" || bad "-j3 ran more than three" "peak $(peak "$tmp/peak_j3")"
+run "test --jobs 2" 0 seto_in par test --jobs 2 t0
+has "test --jobs: filter" "test result: ok. 9 passed"
+
+FAKE_SETOC_RUNFAIL='*t05.seto' run "a failing test in parallel" fail seto_in par test -j6
+has "parallel failure is named" "test tests/t05.seto ... FAILED"
+has "parallel failure summary" "11 passed; 1 failed"
+FAKE_SETOC_FAIL='*t03.seto' FAKE_SETOC_RUNFAIL='*t09.seto' run "several failures in parallel" fail seto_in par test -j6
+has "compile failure listed" "test tests/t03.seto ... FAILED (does not compile)"
+has "run failure listed" "test tests/t09.seto ... FAILED (exit status 1)"
+has "two failures counted" "10 passed; 2 failed"
+run "-j 0 is rejected" fail seto_in par test -j0
+has "-j 0 message" "invalid number of jobs"
+run "-j with text is rejected" fail seto_in par test --jobs many
+SETO_JOBS=lots run "a bad SETO_JOBS is rejected" fail seto_in par build
+has "SETO_JOBS message" "invalid number of jobs"
+
+# the library and the program of one package compile at the same time, and the library's errors come first
+mkpkg libbin libbin 0.1.0
+mkdir -p libbin/src && echo 'print("x")' > libbin/src/main.seto
+FAKE_SETOC_PEAK=$tmp/peak_b2 run "build compiles the library and the program together" 0 seto_in libbin build -j2
+[ "$(peak "$tmp/peak_b2")" = 2 ] && pass "the library and the program overlap" || bad "no overlap while building" "peak $(peak "$tmp/peak_b2")"
+FAKE_SETOC_PEAK=$tmp/peak_b1 run "build -j1" 0 seto_in libbin build -j1
+[ "$(peak "$tmp/peak_b1")" = 1 ] && pass "build -j1 compiles one at a time" || bad "build -j1 overlapped" "peak $(peak "$tmp/peak_b1")"
+FAKE_SETOC_FAIL='*' run "both fail: the library's message is shown" fail seto_in libbin build -j2
+has "library error first" "libcheck"
+lacks "program error is not shown as well" "main.seto"
+FAKE_SETOC_FAIL='*main.seto' run "only the program fails" fail seto_in libbin build -j2
+has "program error" "main.seto"
+unset FAKE_SETOC_SLEEP
+
+# many dependencies from a registry: fetched in parallel, the same files whatever the job count
+mkdir -p many_reg && MREG=$tmp/many_reg
+deps=""
+for i in $(seq -w 1 30); do
+    mkpkg pk/many$i many$i 1.0.0
+    head -c 200000 /dev/urandom | od -An -tx1 > pk/many$i/src/data.txt
+    SETO_REGISTRY=$MREG run "publish many$i" 0 seto_in pk/many$i publish || break
+    deps="${deps}many$i = \"1.0\"\n"
+done
+mkdir -p many_app/src && printf '[package]\nname = "many_app"\nversion = "0.1.0"\n\n[dependencies]\n%b' "$deps" > many_app/seto.toml
+echo 'print("x")' > many_app/src/main.seto
+treehash() { (cd "$SETO_HOME/pkg" && find . -type f | sort | xargs sha256sum | sha256sum); }
+export SETO_REGISTRY=$MREG
+rm -rf "$SETO_HOME/pkg"
+run "resolve 30 dependencies" 0 seto_in many_app fetch -j1
+has "fetched all 30" "Fetched 30 packages"
+h1=$(treehash)
+rm -rf "$SETO_HOME/pkg"
+run "fetch 30 dependencies with -j8" 0 seto_in many_app fetch -j8 --locked
+has "fetched all 30 in parallel" "Fetched 30 packages"
+[ "$(treehash)" = "$h1" ] && pass "the unpacked packages are the same for -j1 and -j8" || bad "package files differ between -j1 and -j8" ""
+ls "$SETO_HOME/pkg" | grep -c '^many' | grep -qx 30 && pass "all 30 packages are unpacked" || bad "missing packages" "$(ls "$SETO_HOME/pkg")"
+ls "$SETO_HOME/pkg" | grep -q '^\.tmp' && bad "temporary directories left behind" "$(ls -a "$SETO_HOME/pkg")" || pass "no temporary directories left behind"
+: > "$FAKE_SETOC_LOG"
+rm -rf "$SETO_HOME/pkg"
+run "build with 30 dependencies" 0 seto_in many_app build -j8
+[ "$(grep -o -- '--package many' "$FAKE_SETOC_LOG" | wc -l)" -ge 30 ] && pass "setoc gets all 30 packages" || bad "setoc did not get all 30 packages" "$(head -c 400 "$FAKE_SETOC_LOG")"
+export SETO_REGISTRY=$REG
+
 echo "== real compiler"
 if "$REAL_SETOC" --help 2>&1 | grep -q -- '--package'; then
     export SETOC=$REAL_SETOC

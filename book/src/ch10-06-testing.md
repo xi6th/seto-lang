@@ -57,6 +57,11 @@ Each test is built against the package's library, which is why `from calc import
 imported by the package's own name. `seto test` exits with status 0 when all tests pass and 1 when any fail,
 so it plugs directly into scripts and automated builds.
 
+`seto test` runs the tests in parallel, one per CPU core. Each test is compiled and run on its own, its
+output is captured, and the lines appear in test order, so the report is the same whatever the number of cores.
+A test gets an empty standard input. Use `seto test -j1` (or `SETO_JOBS=1`) to run one test at a time, which
+you need if two tests write to the same file.
+
 If there is no `tests` directory, or it is empty, `seto test` says so:
 
 ```text

@@ -202,6 +202,7 @@ status 3
 | `SETOC` | `seto` | path of the compiler to use; otherwise `setoc` next to `seto`, then in `PATH` |
 | `SETO_HOME` | `seto` | the cache and configuration directory (default `~/.seto`) |
 | `SETO_REGISTRY` | `seto` | the default registry |
+| `SETO_JOBS` | `seto` | how many downloads, compiles or tests run at once (default: one per CPU core; `-j n` overrides it) |
 | `SETO_DEBUG_LEAKS` | your program | set to `1` to make a program report heap objects it did not free |
 | `SETOC_OPT=0` | compiler | skip the optimizer (same as `--no-opt`) |
 | `SETOC_IR=0` | compiler | skip the register-based back end for integer functions |

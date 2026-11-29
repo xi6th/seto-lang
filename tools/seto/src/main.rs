@@ -6,6 +6,7 @@ mod fetch;
 mod lockfile;
 mod manifest;
 mod resolve;
+mod sched;
 mod semver;
 mod sha256;
 mod toml;

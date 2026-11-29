@@ -180,17 +180,17 @@ the printed `[[version]]` table to `index/<name>`, then commit and push or uploa
 |---------|--------------|
 | `seto new <name> [--lib]` | create a package in a new directory (program, or library with a test) |
 | `seto init [--lib] [--name n]` | create a package in the current directory, keeping existing files |
-| `seto build [--release] [--locked]` | resolve, fetch, then compile to `target/debug/<name>` (or `target/release`); a library is checked as well |
-| `seto run [--release] [-- args]` | build, then run the program with the arguments |
-| `seto test [filter]` | compile and run each `tests/*.seto` against the package and its dev-dependencies; exit status 1 if any fails |
-| `seto check` | compile to assembly without linking, for quick error checking |
+| `seto build [-j n] [--release] [--locked]` | resolve, fetch, then compile to `target/debug/<name>` (or `target/release`); a library is checked as well |
+| `seto run [-j n] [--release] [-- args]` | build, then run the program with the arguments |
+| `seto test [filter] [-j n]` | compile and run each `tests/*.seto` against the package and its dev-dependencies; exit status 1 if any fails |
+| `seto check [-j n]` | compile to assembly without linking, for quick error checking |
 | `seto add <name>[@req]` | add a registry dependency (newest release as `^MAJOR.MINOR` without `@req`) |
 | `seto add <name> --git <url> [--tag t \| --branch b \| --rev r]` | add a git dependency |
 | `seto add [<name>] --path <dir>` | add a path dependency |
 | `seto add ... --dev` | add to `[dev-dependencies]` instead |
 | `seto remove <name>` | remove a dependency from the manifest and the lock |
 | `seto update [name]` | re-resolve to newer versions |
-| `seto fetch` | download and verify everything in the lock file |
+| `seto fetch [-j n]` | download and verify everything in the lock file, several packages at a time |
 | `seto tree` | print the dependency tree with versions and sources |
 | `seto package` | create `target/package/<name>-<version>.tar.gz` and print its checksum |
 | `seto publish [--registry r] [--dry-run]` | publish to a registry |
@@ -198,6 +198,39 @@ the printed `[[version]]` table to `index/<name>`, then commit and push or uploa
 | `seto install [--path dir]` | build a program in release mode and copy it to `$SETO_HOME/bin` |
 | `seto clean` | remove `target/` |
 | `seto help [command]` | help |
+
+## Parallel jobs
+
+`seto` uses every CPU core. `-j n` (or `--jobs n`, or the environment variable `SETO_JOBS`) sets how many
+jobs run at once; the default is the number of cores and `-j1` is fully sequential. The commands that fetch,
+compile or test (`build`, `run`, `check`, `test`, `fetch`) take it. A bad value (`-j0`, `-jmany`) is an error.
+
+What runs in parallel:
+
+* **Downloads.** The packages of the lock file are downloaded, checksum-verified and unpacked on several
+  threads. Packages from the same git repository are fetched one after another, because they share a checkout.
+* **Tests.** `seto test` compiles and runs the programs in `tests/` on several threads. Their output is
+  captured and shown in test order as it becomes available, so it reads the same for every `-j`. A test gets an
+  empty standard input, and runs in the package directory, so tests that write to the same file should be run
+  with `-j1`.
+* **The library and the program** of one package are compiled at the same time. If both fail, the library's
+  messages are shown, as when they were compiled one after the other.
+
+The dependencies themselves are not compiled one by one: `setoc` receives every package directory
+(`--package name=dir`) and compiles the program with all of them in one run, so there is no separate compile
+step per dependency to spread over the cores.
+
+Everything else is unchanged by the number of jobs: the same files are produced, the lock file is the same, and
+when something fails the message is that of the first failing item in order (a failure stops new work; the jobs
+already running finish).
+
+Measured with `tests/pkg/bench_parallel.sh` on 12 cores (best of 5, milliseconds):
+
+| | `-j1` | `-j12` | speedup |
+|---|---:|---:|---:|
+| `seto fetch`, 30 registry packages, cold cache | 416 | 70 | 5.9x |
+| `seto test`, 40 test programs | 1019 | 189 | 5.4x |
+| `seto build`, a library and a program | 47 | 28 | 1.7x |
 
 `seto add` and `seto remove` edit `seto.toml` in place, keeping comments and layout, and undo the
 edit if the dependencies then fail to resolve.
@@ -213,7 +246,7 @@ app v0.1.0 (/home/me/app)
 ```
 
 Errors are printed as `seto: error: ...` on stderr and the exit status is 1. The compiler is looked up
-as `$SETOC`, then `setoc` next to the `seto` executable, then in `PATH`.
+as `$SETOC`, then `setoc` next to the `seto` executable, then in `PATH`. `$SETO_JOBS` is the default for `-j`.
 
 ## How packages reach the compiler
 
