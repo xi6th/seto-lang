@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- IR back end: value-range analysis (overflow checks and comparisons proved away), memory promotion in loops,
+  borrowed heap values (class fields, enum `match`, list index and append, methods), strength reduction,
+  unsigned magic division, divisibility tests, copy coalescing, load hoisting, cold-block layout and deeper
+  self-unrolling. Seto now beats `gcc -O2` on five of the eight benchmarks (bench/RESULTS.md).
+  `tools/fuzz/fuzz_heap.py` fuzzes the heap paths; `bench/run.sh` is a pinned, interleaved harness.
 - `install.sh` installs the VS Code extension too (`--no-editor` skips it); `editors/vscode/build-vsix.py`
   builds the `.vsix` without npm.
 - One command: `seto prog.seto` compiles and runs a file, `seto build|check|asm prog.seto` do the rest, and the

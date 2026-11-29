@@ -1,5 +1,27 @@
 # Benchmark results
 
+## Current standing against C
+
+`bench/run.sh`: pinned to one CPU, 15 interleaved runs, minimum (median) CPU seconds. `seto` is the default
+(overflow-checked) build, `seto_rel` is `--release`, `c` is `gcc -O2`, and `c_chk` is the same C with
+overflow-checked arithmetic (`__builtin_*_overflow`), the fair comparison for a checked Seto build.
+`seto/c` below 1.00 means Seto is faster.
+
+| benchmark | seto | seto_rel | c | c_chk | seto/c | seto/c_chk |
+|---|---:|---:|---:|---:|---:|---:|
+| class_calls | 0.025 | 0.022 | 0.062 | 0.063 | 0.41 | 0.40 |
+| fib | 0.045 | 0.046 | 0.047 | 0.088 | 0.96 | 0.51 |
+| float_math | 0.047 | 0.047 | 0.046 | 0.046 | 1.01 | 1.01 |
+| list_ops | 0.012 | 0.012 | 0.010 | 0.011 | 1.13 | 1.04 |
+| loop_sum | 0.083 | 0.083 | 0.102 | 0.106 | 0.82 | 0.78 |
+| match_heavy | 0.023 | 0.023 | 0.035 | 0.031 | 0.65 | 0.73 |
+| nested | 0.013 | 0.013 | 0.011 | 0.018 | 1.19 | 0.73 |
+| string_build | 0.031 | 0.031 | 0.036 | 0.036 | 0.84 | 0.85 |
+
+Seto is faster than plain `gcc -O2` on five of the eight, level on `float_math`, and slower on `list_ops`
+(1.13x) and `nested` (1.19x). Against C with the same overflow checks it is faster or level on all eight.
+The earlier tables below are from before the IR back end and are kept for the history.
+
 Machine: Intel Core i7-10750H @ 2.60 GHz (12 threads), Linux 6.12, gcc `-O2`, Python 3.
 Date: 2026-11-27. Times are the best of 3 runs, in seconds. `bench/run.sh [--no-opt]` reproduces them.
 The Python column runs a smaller input and is scaled up, so it is only a rough comparison.
