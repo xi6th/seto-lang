@@ -21,29 +21,29 @@ use crate::parser::{Arm, Expr, FPiece, Func, Pattern, Program, Stmt, Ty, TypeKin
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// One use of a global variable found in a function body.
-struct Use {
-    name: String,
-    write: bool,
-    line: usize,
+pub(super) struct Use {
+    pub(super) name: String,
+    pub(super) write: bool,
+    pub(super) line: usize,
 }
 
 /// What a function body mentions.
 #[derive(Default)]
-struct Body {
-    uses: Vec<Use>,
-    calls: Vec<String>,   // functions and classes named, methods called (as `.name`)
-    types: Vec<String>,   // class names appearing in type annotations
-    takes_fn: bool,       // a function-typed parameter or variable
-    has_closures: bool,   // contains a lambda or nested function
+pub(super) struct Body {
+    pub(super) uses: Vec<Use>,
+    pub(super) calls: Vec<String>, // functions and classes named, methods called (as `.name`)
+    pub(super) types: Vec<String>, // class names appearing in type annotations
+    pub(super) takes_fn: bool,     // a function-typed parameter or variable
+    pub(super) has_closures: bool, // contains a lambda or nested function
 }
 
-struct Info<'a> {
-    prog: &'a Program,
-    globals: HashSet<String>,
-    constants: HashSet<String>,
-    funcs: HashMap<&'a str, &'a Func>,
-    methods: HashMap<&'a str, Vec<&'a str>>,       // method name -> full names "Class.method"
-    class_methods: HashMap<&'a str, Vec<&'a str>>, // class -> full names
+pub(super) struct Info<'a> {
+    pub(super) prog: &'a Program,
+    pub(super) globals: HashSet<String>,
+    pub(super) constants: HashSet<String>,
+    pub(super) funcs: HashMap<&'a str, &'a Func>,
+    pub(super) methods: HashMap<&'a str, Vec<&'a str>>,       // method name -> full names "Class.method"
+    pub(super) class_methods: HashMap<&'a str, Vec<&'a str>>, // class -> full names
 }
 
 /// Check every `spawn(f, ...)` of the program. Called before code generation.
@@ -209,7 +209,7 @@ fn has_fn(t: &Ty) -> bool {
     }
 }
 
-fn pattern_names(p: &Pattern, out: &mut HashSet<String>) {
+pub(super) fn pattern_names(p: &Pattern, out: &mut HashSet<String>) {
     match p {
         Pattern::Capture(n) => {
             out.insert(n.clone());
@@ -221,7 +221,7 @@ fn pattern_names(p: &Pattern, out: &mut HashSet<String>) {
 }
 
 /// The root variable of `x`, `x[i]`, `x.f`, ... (what an in-place write changes).
-fn root(e: &Expr) -> Option<&str> {
+pub(super) fn root(e: &Expr) -> Option<&str> {
     match e {
         Expr::Var(n, _) => Some(n),
         Expr::Index(a, _, _) | Expr::Field(a, _, _) | Expr::Slice(a, _, _, _) => root(a),
@@ -232,7 +232,7 @@ fn root(e: &Expr) -> Option<&str> {
 // ---- the analysis ------------------------------------------------------------------------------
 
 /// Names a block assigns (declares as locals), and names declared `global`.
-fn declared(body: &[Stmt], locals: &mut HashSet<String>, global_decl: &mut HashSet<String>) {
+pub(super) fn declared(body: &[Stmt], locals: &mut HashSet<String>, global_decl: &mut HashSet<String>) {
     for s in body {
         match s {
             Stmt::Assign(n, _, _) | Stmt::AnnAssign(n, _, _, _) | Stmt::ForRange(n, _, _, _, _, _) | Stmt::ForIn(n, _, _, _) => {
@@ -438,7 +438,7 @@ fn is_literal(e: &Expr) -> bool {
 }
 
 impl<'a> Info<'a> {
-    fn new(prog: &'a Program) -> Self {
+    pub(super) fn new(prog: &'a Program) -> Self {
         // Globals: variables first assigned directly at the top level.
         let mut globals: HashSet<String> = HashSet::new();
         for s in &prog.main {
@@ -485,7 +485,7 @@ impl<'a> Info<'a> {
         Info { prog, globals, constants, funcs, methods, class_methods }
     }
 
-    fn scan(&self, f: &Func) -> Body {
+    pub(super) fn scan(&self, f: &Func) -> Body {
         let mut locals: HashSet<String> = f.params.iter().map(|p| p.0.clone()).collect();
         let mut sc = Scan { globals: &self.globals, global_decl: HashSet::new(), body: Body::default() };
         declared(&f.body, &mut locals, &mut sc.global_decl);
@@ -554,7 +554,7 @@ impl<'a> Info<'a> {
 
     /// A class named in a reachable function: all its methods (destructor, operators), its parent
     /// and the classes of its fields can run in the thread.
-    fn add_class<'b>(&'b self, class: &str, done: &mut HashSet<String>, reach: &mut Vec<&'b str>) {
+    pub(super) fn add_class<'b>(&'b self, class: &str, done: &mut HashSet<String>, reach: &mut Vec<&'b str>) {
         if !done.insert(class.to_string()) {
             return;
         }

@@ -1,0 +1,3 @@
+# expect: uses state shared by the whole process
+for i in parallel(range(2)):
+    s = input("x")

@@ -1,0 +1,6 @@
+# expect: the list 'xs' is stored into with xs[i] = ..., so the body may use it only as xs[i]
+xs: list[i64] = []
+for i in range(10):
+    xs.append(0)
+for i in parallel(range(9)):
+    xs[i] = len(xs)

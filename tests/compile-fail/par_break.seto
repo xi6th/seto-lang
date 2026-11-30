@@ -1,0 +1,4 @@
+# expect: `break` would not stop the other iterations
+for i in parallel(range(9)):
+    if i == 3:
+        break

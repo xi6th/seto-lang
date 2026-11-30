@@ -1,0 +1,6 @@
+# expect: other than as xs[i] = ...
+xs: list[i64] = []
+for i in range(10):
+    xs.append(0)
+for i in parallel(range(9)):
+    xs[0] = i

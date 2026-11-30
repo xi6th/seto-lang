@@ -1,0 +1,6 @@
+# expect: integer division or modulo by zero
+out: list[i64] = []
+for i in range(500):
+    out.append(0)
+for i in parallel(range(500)):
+    out[i] = 100 // (i - 321)

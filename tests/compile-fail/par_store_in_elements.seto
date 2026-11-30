@@ -1,0 +1,6 @@
+# expect: cannot store into an outer list
+xs: list[i64] = []
+for i in range(10):
+    xs.append(0)
+for x in parallel(xs):
+    xs[0] = x

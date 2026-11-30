@@ -1,0 +1,4 @@
+# expect: the body declares a variable `global`
+n = 0
+for i in parallel(range(9)):
+    global n

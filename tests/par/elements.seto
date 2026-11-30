@@ -1,0 +1,40 @@
+# A parallel loop over the elements of a list of numbers or booleans: x is a copy of the element, the
+# results are shared through an Atomic.
+nums: list[i64] = []
+for i in range(10000):
+    nums.append(i % 17)
+
+total = Atomic(0)
+big = Atomic(0)
+for x in parallel(nums):
+    total.add(x)
+    if x > 10:
+        big.add(1)
+print(total.get(), big.get())
+
+flags: list[bool] = []
+for i in range(5000):
+    flags.append(i % 3 == 0)
+hits = Atomic(0)
+for f in parallel(flags):
+    if f:
+        hits.add(1)
+print(hits.get())
+
+vals: list[f64] = []
+for i in range(1000):
+    vals.append(f64(i) * 0.5)
+whole = Atomic(0)
+for v in parallel(vals):
+    if v == f64(i64(v)):
+        whole.add(1)
+print(whole.get())
+
+def count_above(xs: ref[list[i64]], limit: i64) -> i64:
+    c = Atomic(0)
+    for x in parallel(xs):
+        if x > limit:
+            c.add(1)
+    return c.get()
+
+print(count_above(nums, 5), count_above(nums, 15), count_above(nums, 99))

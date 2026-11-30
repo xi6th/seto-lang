@@ -1,0 +1,4 @@
+# expect: walks a list of numbers or booleans
+words: list[str] = ["a", "b"]
+for w in parallel(words):
+    print(w)

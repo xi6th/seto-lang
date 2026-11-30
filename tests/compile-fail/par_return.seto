@@ -1,0 +1,6 @@
+# expect: `return` would only end the current chunk
+def f() -> i64:
+    for i in parallel(range(9)):
+        return i
+    return 0
+print(f())

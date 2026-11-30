@@ -21,6 +21,8 @@ mod fstring;
 mod generics;
 mod intrinsics;
 mod numeric;
+mod parallel;
+mod parcheck;
 mod rtglobals;
 mod spawncheck;
 mod stdlib;
@@ -341,6 +343,7 @@ impl Gen {
     pub fn compile(mut self, prog: &Program) -> R<String> {
         if !self.runtime {
             spawncheck::check(prog)?;
+            parcheck::check(prog)?;
         }
         // Pass 1a: register the classes and enums. Generic ones are templates, set aside until used.
         let mut concrete: Vec<TypeDef> = Vec::new();
@@ -1619,6 +1622,9 @@ impl Gen {
     /// `for v in <list or str>:` The loop borrows the iterable (an rvalue iterable is owned by the
     /// loop), so items of a list are borrowed and the list cannot be changed while it runs.
     fn for_in(&mut self, var: &str, iter: &Expr, body: &[Stmt], line: usize) -> R<()> {
+        if self.is_parallel_loop(iter) {
+            return self.parallel_for(var, iter, body, line);
+        }
         if let Ok(Ty::Dict(..)) = self.type_of(iter) {
             // for k in d: walk a copy of the keys (so the loop body may change the dict)
             let keys = Expr::Method(Box::new(iter.clone()), "keys".to_string(), vec![], line);
@@ -1870,6 +1876,9 @@ impl Gen {
 
     fn call_named(&mut self, name: &str, args: &[Expr], line: usize, hint: Option<&Ty>) -> R<Option<Ty>> {
         self.require_library_intrinsic(name, line)?;
+        if name == "parallel" && !self.sigs.contains_key("parallel") && !self.vars.contains_key("parallel") {
+            return Err(format!("line {line}: parallel(...) can only be the iterable of a for loop: for i in parallel(range(n)):"));
+        }
         // A variable (or parameter) holding a function value: f(x)
         if let Some(Ty::Fn(ps, ret)) = self.fn_variable_type(name) {
             return self.call_fn_value(&Expr::Var(name.to_string(), line), args, &ps, ret.as_deref(), line);
