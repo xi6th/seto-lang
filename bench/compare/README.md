@@ -13,12 +13,12 @@ and `--release` (wraps). C++ is `g++ -O2`, Rust is `rustc -O`, Python is CPython
 
 | workload | what it does | Seto | Seto `--release` | C++ | Rust | Python |
 |---|---|---:|---:|---:|---:|---:|
-| fib | `fib(38)`, recursion | 0.070 | 0.069 | 0.064 | 0.096 | 4.739 |
-| sieve | primes below 10M in a list | 0.180 | 0.179 | 0.123 | 0.123 | 3.079 |
-| collatz | longest chain below 300k | 0.063 | 0.072 | 0.049 | 0.028 | 4.464 |
-| mandelbrot | 600x600 grid, 200 iterations, `f64` | 0.062 | 0.063 | 0.062 | 0.058 | 6.456 |
-| matmul | 250x250 integer matrix product | 0.064 | 0.058 | 0.011 | 0.010 | 2.612 |
+| fib | `fib(38)`, recursion | 0.070 | 0.072 | 0.066 | 0.098 | 4.763 |
+| sieve | primes below 10M in a list | 0.138 | 0.132 | 0.138 | 0.140 | 3.184 |
+| collatz | longest chain below 300k | 0.051 | 0.060 | 0.048 | 0.027 | 4.418 |
+| mandelbrot | 600x600 grid, 200 iterations, `f64` | 0.060 | 0.059 | 0.062 | 0.058 | 5.829 |
+| matmul | 250x250 integer matrix product | 0.016 | 0.015 | 0.011 | 0.010 | 2.717 |
 
-Seconds, i7-10750H pinned to one core. Seto is level with C++ on `fib` and `mandelbrot`, 1.3 to 1.5x slower on
-`sieve` and `collatz`, and 5.7x slower on `matmul`, where `g++` unrolls and vectorizes the inner loop and Seto
-checks every list index. Python is 25 to 230 times slower than C++ on all five.
+CPU seconds, i7-10750H pinned to one core, best of 11. Seto is ahead of C++ on `mandelbrot`, level on `sieve`, within 6% on
+`fib` and `collatz`, and 1.5x slower on `matmul`, where the inner loop does two overflow checks per element that C++ does not.
+Seto's default build checks integer overflow and list indexes. Python is 20 to 250 times slower than C++.

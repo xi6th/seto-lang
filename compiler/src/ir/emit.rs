@@ -42,6 +42,8 @@ struct E<'a> {
     fused: Option<&'static str>,
     /// How many loops enclose each block.
     depth: Vec<u32>,
+    /// The blocks that are the header of a loop (aligned, so the loop's first fetch is one line).
+    headers: Vec<bool>,
 }
 
 pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
@@ -60,7 +62,7 @@ pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
             reads[u] += 1;
         }
     }
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None, depth: super::range::loop_depth(f) };
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None, depth: super::range::loop_depth(f), headers: loop_headers(f) };
     e.function();
     Compiled { text: e.out, msgs: f.msgs.clone(), needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
@@ -81,6 +83,7 @@ fn choose_consts(f: &IrFunc, a: &Alloc) -> HashMap<i64, &'static str> {
         let w = 10u64.pow(depth[bi].min(4));
         for i in &b.insts {
             let wide: Vec<i64> = match i {
+                Inst::DivTest(_, _, c) if *c > 1 && *c & (*c - 1) == 0 => vec![],
                 Inst::DivTest(_, _, c) => {
                     let (inv, _, limit) = crate::optimize::divisibility_test(*c);
                     vec![if inv == 1 { 0 } else { inv as i64 }, limit as i64]
@@ -108,6 +111,15 @@ fn choose_consts(f: &IrFunc, a: &Alloc) -> HashMap<i64, &'static str> {
         }
     }
     out
+}
+
+fn loop_headers(f: &IrFunc) -> Vec<bool> {
+    let dom = super::range::dominators(f);
+    let mut h = vec![false; f.blocks.len()];
+    for l in super::range::find_loops(f, &dom) {
+        h[l.header] = true;
+    }
+    h
 }
 
 fn fits32(n: i64) -> bool {
@@ -172,6 +184,17 @@ impl E<'_> {
             Src::Reg(r) if r == x => {}
             Src::Reg(r) => self.line(&format!("movaps {x}, {r}")),
             Src::Mem(m) => self.line(&format!("movsd {x}, qword ptr [rbp - {}]", 8 * (m + 1))),
+        }
+    }
+
+    /// The SSE register holding an `f64` operand: its own when it lives in one, else `scratch` (loaded).
+    fn freg(&mut self, s: Src, scratch: &'static str) -> &'static str {
+        match s {
+            Src::Reg(r) if r.starts_with("xmm") => r,
+            s => {
+                self.fload(scratch, s);
+                scratch
+            }
         }
     }
 
@@ -281,6 +304,9 @@ impl E<'_> {
             self.line(&format!("mov {r}, {k}"));
         }
         for (b, blk) in f.blocks.iter().enumerate() {
+            if self.headers[b] {
+                self.line(".p2align 5");
+            }
             let _ = writeln!(self.out, "{}:", self.block_label(b));
             if matches!(&self.wrap, Some((e, _)) if *e == b) {
                 if self.defer_frame {
@@ -896,8 +922,31 @@ impl E<'_> {
     /// The comparison that decides divisibility by `c` (see `optimize::divisibility_test`): afterwards CF is
     /// set when `a` is NOT divisible (`jae`/`setae` mean divisible).
     fn div_test(&mut self, a: Val, c: i64) {
-        let (inv, rot, limit) = crate::optimize::divisibility_test(c);
         let sa = self.src(a);
+        // a power of two: the low bits decide, whatever the sign. `bt` copies the lowest bit into CF (set when odd, so
+        // not divisible by 2); for 4, 8, ... the masked bits are negated, which sets CF unless they are all zero
+        if c > 1 && c & (c - 1) == 0 {
+            if c == 2 {
+                match sa {
+                    Src::Reg(r) if !r.starts_with("xmm") => self.line(&format!("bt {r}, 0")),
+                    s => {
+                        self.load("rax", s);
+                        self.line("bt rax, 0");
+                    }
+                }
+            } else {
+                self.load("rax", sa);
+                if fits32(c - 1) {
+                    self.line(&format!("and rax, {}", c - 1));
+                } else {
+                    self.line(&format!("mov rcx, {}", c - 1));
+                    self.line("and rax, rcx");
+                }
+                self.line("neg rax");
+            }
+            return;
+        }
+        let (inv, rot, limit) = crate::optimize::divisibility_test(c);
         // a register nobody reads afterwards can be multiplied in place
         let own = match (a, sa) {
             (Val::V(x), Src::Reg(r)) if !r.starts_with("xmm") && self.dead_after(x) => Some(r),
@@ -1102,17 +1151,18 @@ impl E<'_> {
             }
             Term::FBr(cc, a, c, yes, no) => {
                 let (sa, sc) = (self.src(*a), self.src(*c));
-                self.fload("xmm0", sa);
-                self.fload("xmm1", sc);
+                // an operand already in an SSE register is compared where it is
+                let xa = self.freg(sa, "xmm0");
+                let xc = self.freg(sc, "xmm1");
                 let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
                 // jump to `yes` when the comparison holds; an unordered result (a NaN) never holds, except for `!=`
                 match cc {
                     Cc::Lt | Cc::Le | Cc::Gt | Cc::Ge => {
                         let (ops, hold, fail) = match cc {
-                            Cc::Lt => ("xmm1, xmm0", "a", "be"),
-                            Cc::Le => ("xmm1, xmm0", "ae", "b"),
-                            Cc::Gt => ("xmm0, xmm1", "a", "be"),
-                            _ => ("xmm0, xmm1", "ae", "b"),
+                            Cc::Lt => (format!("{xc}, {xa}"), "a", "be"),
+                            Cc::Le => (format!("{xc}, {xa}"), "ae", "b"),
+                            Cc::Gt => (format!("{xa}, {xc}"), "a", "be"),
+                            _ => (format!("{xa}, {xc}"), "ae", "b"),
                         };
                         self.line(&format!("ucomisd {ops}"));
                         if *yes == next {
@@ -1125,7 +1175,7 @@ impl E<'_> {
                         }
                     }
                     Cc::Eq => {
-                        self.line("ucomisd xmm0, xmm1");
+                        self.line(&format!("ucomisd {xa}, {xc}"));
                         self.line(&format!("jp {ln}"));
                         if *yes == next {
                             self.line(&format!("jne {ln}"));
@@ -1137,7 +1187,7 @@ impl E<'_> {
                         }
                     }
                     Cc::Ne => {
-                        self.line("ucomisd xmm0, xmm1");
+                        self.line(&format!("ucomisd {xa}, {xc}"));
                         self.line(&format!("jp {ly}"));
                         if *no == next {
                             self.line(&format!("jne {ly}"));

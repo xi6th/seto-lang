@@ -16,7 +16,7 @@ done
 for f in "$tmp"/*.seto; do
     [ -f "$f" ] || continue
     n=$((n + 1))
-    if ./target/debug/setoc "$f" -o "$tmp/prog" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 "$tmp/prog" >/dev/null 2>>"$tmp/err" && [ ! -s "$tmp/err" ]; then
+    if ./target/debug/setoc "$f" -o "$tmp/prog" 2>"$tmp/err" && SETO_DEBUG_LEAKS=1 "$tmp/prog" </dev/null >/dev/null 2>>"$tmp/err" && [ ! -s "$tmp/err" ]; then
         echo "ok    $(basename "$f")"
     else
         echo "FAIL  $(basename "$f")"; cat "$tmp/err"; fail=1

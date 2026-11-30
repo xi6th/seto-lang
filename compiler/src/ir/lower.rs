@@ -38,6 +38,8 @@ struct L<'a> {
     outlined: bool,
     /// The type a pointer variable (a borrowed heap parameter) points to.
     ptys: HashMap<String, Ty>,
+    /// The lists this function owns (created by `xs: list[T] = []` at the top of its body): dropped before every return.
+    owned: Vec<V>,
     /// The texts of the `Trap` messages used so far.
     msgs: Vec<String>,
     /// The function returns nothing.
@@ -82,7 +84,26 @@ pub fn lower(f: &Func, env: &Env) -> Option<IrFunc> {
             l.nonnull.insert(i); // a borrowed parameter is never null: its caller checked it
         }
     }
-    l.stmts(&f.body)?;
+    for s in &f.body {
+        // `xs: list[T] = []` directly in the function body: the list belongs to this function and is dropped when it
+        // returns. Anything that would move it (returning it, passing it by value, assigning it) is not in the subset.
+        if let Stmt::AnnAssign(name, ty @ Ty::List(elem), Expr::List(items, _), _) = s {
+            if items.is_empty() && to_t(elem).is_some() && !l.vars.contains_key(name) {
+                let v = l.fresh_t(T::I64);
+                l.emit(Inst::Call(Some(v), "rt_list_from_rev".to_string(), vec![Val::Imm(0), Val::Imm(elem.tag()), Val::Imm(0)]));
+                l.vars.insert(name.clone(), (v, T::I64));
+                l.ptys.insert(name.clone(), ty.clone());
+                l.nonnull.insert(v);
+                l.owned.push(v);
+                continue;
+            }
+        }
+        l.stmt(s)?;
+    }
+    if l.blocks[l.cur].term.is_none() {
+        l.drop_owned();
+        l.terminate(Term::Ret(Val::Imm(0)));
+    }
     let blocks = l
         .blocks
         .into_iter()
@@ -131,6 +152,7 @@ fn new_l<'a>(env: &'a Env<'a>, nv: usize, ret: T, top: String, outlined: bool) -
         entry_loads: 0,
         outlined,
         ptys: HashMap::new(),
+        owned: Vec::new(),
         msgs: Vec::new(),
         void: false,
         hg: HashMap::new(),
@@ -192,7 +214,61 @@ impl L<'_> {
         Some(())
     }
 
+    /// Free the lists this function owns (before a return).
+    fn drop_owned(&mut self) {
+        for v in self.owned.clone() {
+            self.emit(Inst::Call(None, "rt_drop".to_string(), vec![Val::V(v)]));
+        }
+    }
+
+    /// `for x in xs:` over a list of integers, floats or bools: the items are read by index, the list is borrowed (the
+    /// checker guarantees the body does not change it), so the length is read on every test and the loop needs no copy.
+    fn for_in(&mut self, name: &str, iter: &Expr, body: &[Stmt]) -> Option<()> {
+        let (p, ty) = self.ptr_expr(iter)?;
+        let Ty::List(elem) = &ty else { return None };
+        let et = to_t(elem)?;
+        let existing = self.vars.contains_key(name) || (self.outlined && self.inl.is_empty() && self.env.outer.contains_key(name));
+        if self.ptys.contains_key(name) {
+            return None;
+        }
+        let idx = self.fresh();
+        self.emit(Inst::Mov(idx, Val::Imm(0)));
+        let (top, body_b, cont, end) = (self.new_block(), self.new_block(), self.new_block(), self.new_block());
+        self.terminate(Term::Jmp(top));
+        self.cur = top;
+        let len = self.fresh();
+        self.emit(Inst::Load(len, p, None, 16, Mem::ListHdr));
+        self.terminate(Term::Br(Cc::Ge, Val::V(idx), Val::V(len), end, body_b));
+        self.cur = body_b;
+        let data = self.fresh();
+        self.emit(Inst::Load(data, p, None, 40, Mem::ListHdr));
+        let item = self.fresh_t(et);
+        self.emit(Inst::Load(item, Val::V(data), Some(Val::V(idx)), 0, Mem::ListData));
+        self.loops.push((cont, end));
+        let r = if existing {
+            self.assign(name, Val::V(item), et).and_then(|_| self.stmts(body))
+        } else {
+            let lv = self.fresh_t(et);
+            self.emit(Inst::Mov(lv, Val::V(item)));
+            self.vars.insert(name.to_string(), (lv, et));
+            let r = self.stmts(body);
+            self.vars.remove(name);
+            r
+        };
+        self.loops.pop();
+        r?;
+        self.terminate(Term::Jmp(cont));
+        self.cur = cont;
+        self.emit(Inst::Bin(idx, BinOp::AddW, Val::V(idx), Val::Imm(1)));
+        self.terminate(Term::Jmp(top));
+        self.cur = end;
+        Some(())
+    }
+
     fn assign(&mut self, name: &str, val: Val, t: T) -> Option<()> {
+        if self.ptys.contains_key(name) {
+            return None; // a list the function owns (or borrows) cannot be assigned
+        }
         let v = match self.lookup(name) {
             Some((v, vt)) => {
                 if vt != t {
@@ -320,6 +396,7 @@ impl L<'_> {
                 if let Some(&(_, _, join)) = self.inl.last() {
                     self.terminate(Term::Jmp(join));
                 } else {
+                    self.drop_owned();
                     self.terminate(Term::Ret(Val::Imm(0)));
                 }
                 self.kill();
@@ -337,11 +414,13 @@ impl L<'_> {
                     self.emit(Inst::Mov(rv, v));
                     self.terminate(Term::Jmp(join));
                 } else {
+                    self.drop_owned();
                     self.terminate(Term::Ret(v));
                 }
                 self.kill();
                 Some(())
             }
+            Stmt::ForIn(name, iter, body, _) => self.for_in(name, iter, body),
             Stmt::Expr(Expr::Call(name, args, _)) => {
                 self.call(name, args)?;
                 Some(())

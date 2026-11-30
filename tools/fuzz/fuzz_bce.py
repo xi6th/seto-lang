@@ -90,6 +90,20 @@ def program(seed):
         return L
 
     out = []
+    # a function that owns its lists (created with `[]`, appended to, indexed, iterated with `for v in c`, dropped when it
+    # returns), sometimes leaving early from inside the loops
+    early = rng.random() < 0.3
+    out += ["def own(n: i64, m: i64, x: i64) -> i64:"]
+    for name in ("a", "b", "c"):
+        elem = "q * 3000000000000000000" if big_elems else "q * 3 - 5"
+        out += ["    " + name + ": list[i64] = []", "    for q in range(" + str(lens[name]) + "):", "        " + name + ".append(" + elem + ")"]
+    out += ["    s = 0"]
+    own_loops = loops(1)
+    if early:
+        own_loops.append("    " * (1 + depth) + "if s > " + str(rng.randint(-50, 400)) + ":")
+        own_loops.append("    " * (2 + depth) + "return s")
+    out += own_loops
+    out += ["    for v in c:", "        s += v", "    return s", ""]
     # a function version
     out += ["def work(a: ref[list[i64]], b: ref[list[i64]], c: mut[list[i64]], n: i64, m: i64, x: i64) -> i64:", "    s = 0"]
     out += loops(1)
@@ -100,7 +114,7 @@ def program(seed):
         out += [name + ": list[i64] = []"]
         elem = "q * 3000000000000000000" if big_elems else "q * 3 - 5"
         out += ["for q in range(" + str(lens[name]) + "):", "    " + name + ".append(" + elem + ")"]
-    out += ["print(work(a, b, c, n, m, x))", "s = 0"]
+    out += ["print(work(a, b, c, n, m, x))", "print(own(n, m, x))", "s = 0"]
     out += loops(0)
     out += ["print(s)"]
     out += ["t0 = 0", "for q in range(" + str(lens["c"]) + "):", "    t0 += c[q]", "print(t0)"]
