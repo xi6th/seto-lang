@@ -27,4 +27,17 @@ for t in conc_stress threads; do
     ./target/debug/setoc "tests/run-pass/$t.seto" -o "$tmp/$t" || { fail=1; continue; }
     repeat "tests/run-pass/$t" "tests/run-pass/$t.out" "$tmp/$t"
 done
+# The worker pool and the data-parallel features, with a few thread counts (the output must not depend on it).
+for t in par_pool par_sort; do
+    ./target/debug/setoc "tests/runtime/$t.seto" --runtime --no-libc -o "$tmp/$t" || { fail=1; continue; }
+    repeat "tests/runtime/$t" "tests/runtime/$t.out" "$tmp/$t"
+done
+for t in range_basic shared elements floats calls; do
+    ./target/debug/setoc "tests/par/$t.seto" -o "$tmp/$t" || { fail=1; continue; }
+    for threads in 3 12; do
+        export SETO_THREADS=$threads
+        repeat "tests/par/$t (SETO_THREADS=$threads)" "tests/par/$t.out" "$tmp/$t"
+    done
+    unset SETO_THREADS
+done
 exit $fail
