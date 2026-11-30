@@ -1,0 +1,6 @@
+# expect: calls .append() on a value that exists outside the loop
+xs: list[i64] = []
+for i in range(10):
+    xs.append(0)
+for i in parallel(range(9)):
+    xs.append(i)

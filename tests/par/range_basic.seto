@@ -1,0 +1,88 @@
+# A parallel loop over a range: every iteration stores into its own slot of an outer list. Top level (global
+# lists), inside a function (a mut[list] parameter), with a start that is not zero, with loops and branches
+# in the body, with `continue`, and with variables and lists of its own.
+n = 3000
+squares: list[i64] = []
+for i in range(n):
+    squares.append(0)
+
+for i in parallel(range(n)):
+    squares[i] = i * i
+
+total = 0
+for v in squares:
+    total += v
+print(total)
+
+def fill(out: mut[list[i64]], scale: i64):
+    for i in parallel(range(len(out))):
+        out[i] = i * scale + 1
+
+xs: list[i64] = []
+for i in range(5000):
+    xs.append(0)
+fill(xs, 3)
+print(xs[0], xs[4999], sum(xs))
+
+# a start that is not zero: only slots 100..199 change
+ys: list[i64] = []
+for i in range(300):
+    ys.append(-1)
+for i in parallel(range(100, 200)):
+    ys[i] = i
+print(ys[99], ys[100], ys[199], ys[200], sum(ys))
+
+# loops, branches, continue and variables of the body's own
+def collatz_steps(start: i64) -> i64:
+    k = start
+    steps = 0
+    while k != 1:
+        if k % 2 == 0:
+            k = k // 2
+        else:
+            k = 3 * k + 1
+        steps += 1
+    return steps
+
+steps: list[i64] = []
+for i in range(2000):
+    steps.append(0)
+for i in parallel(range(1, 2000)):
+    if i % 10 == 0:
+        continue
+    best = 0
+    for j in range(3):
+        s = collatz_steps(i + j)
+        if s > best:
+            best = s
+    steps[i] = best
+longest = 0
+at = 0
+for i in range(2000):
+    if steps[i] > longest:
+        longest = steps[i]
+        at = i
+print(longest, at, steps[10], steps[11])
+
+# a body that makes a list of its own
+def triangle(k: i64) -> i64:
+    row: list[i64] = []
+    for j in range(k):
+        row.append(j + 1)
+    return sum(row)
+
+tri: list[i64] = []
+for i in range(400):
+    tri.append(0)
+for i in parallel(range(400)):
+    tri[i] = triangle(i)
+print(tri[0], tri[1], tri[99], tri[399])
+
+# empty and one-element ranges do nothing / one thing
+for i in parallel(range(0)):
+    tri[i] = 99
+for i in parallel(range(5, 5)):
+    tri[i] = 99
+for i in parallel(range(7, 8)):
+    tri[i] = 123456
+print(tri[0], tri[7])

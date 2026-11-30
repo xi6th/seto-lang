@@ -1,0 +1,8 @@
+# expect: integer overflow
+xs: list[i64] = []
+for i in range(500000):
+    if i == 250000:
+        xs.append(9223372036854775807)
+    else:
+        xs.append(1)
+print(sum(xs))

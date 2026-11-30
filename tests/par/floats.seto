@@ -1,0 +1,44 @@
+# Floating point in a parallel body: a Mandelbrot grid and a per-element map. Floats are computed by the
+# same instructions on every thread, so the result does not depend on how the rows are split.
+size = 120
+limit = 60
+depth: list[i64] = []
+for i in range(size * size):
+    depth.append(0)
+
+for idx in parallel(range(size * size)):
+    py = idx // size
+    px = idx % size
+    ci = 2.0 * f64(py) / f64(size) - 1.0
+    cr = 3.0 * f64(px) / f64(size) - 2.0
+    zr = 0.0
+    zi = 0.0
+    k = 0
+    while k < limit and zr * zr + zi * zi <= 4.0:
+        t = zr * zr - zi * zi + cr
+        zi = 2.0 * zr * zi + ci
+        zr = t
+        k += 1
+    depth[idx] = k
+
+inside = 0
+checksum = 0
+for i in range(size * size):
+    if depth[i] == limit:
+        inside += 1
+    checksum += depth[i] * (i % 13 + 1)
+print(inside, checksum)
+
+# a per-element map: out[i] = f(xs[i])
+xs: list[f64] = []
+ys: list[f64] = []
+for i in range(2000):
+    xs.append(f64(i) / 100.0)
+    ys.append(0.0)
+for i in parallel(range(len(xs))):
+    ys[i] = sqrt(xs[i]) * 2.0 + sin(xs[i])
+acc = 0.0
+for v in ys:
+    acc += v
+print(acc)
+print(ys[0], ys[1999])

@@ -1,0 +1,8 @@
+# expect: not supported inside a nested function or a lambda
+def run():
+    k = 3
+    def inner():
+        for i in parallel(range(k)):
+            print(i)
+    inner()
+run()

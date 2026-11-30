@@ -1,0 +1,14 @@
+# A per-element floating-point map with a parallel loop: out[i] = f(xs[i]) over 4 million numbers.
+n = 4000000
+xs: list[f64] = []
+out: list[f64] = []
+for i in range(n):
+    xs.append(f64(i) / 1000.0)
+    out.append(0.0)
+for i in parallel(range(n)):
+    x = xs[i]
+    out[i] = sqrt(x) * 2.0 + sin(x) * cos(x) + log(x + 1.0)
+total = 0.0
+for i in range(n):
+    total += out[i]
+print(total)

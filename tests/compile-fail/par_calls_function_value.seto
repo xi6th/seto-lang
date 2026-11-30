@@ -1,0 +1,4 @@
+# expect: a variable that holds a function value
+f: Callable[[i64], i64] = lambda x: x + 1
+for i in parallel(range(9)):
+    print(f(i))

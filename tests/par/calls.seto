@@ -1,0 +1,58 @@
+# What a body may call and read: functions, methods that only read, strings and lists of strings borrowed
+# from outside, f-strings, classes made inside the body, and library functions.
+class Point:
+    def __init__(self, x: i64, y: i64):
+        self.x = x
+        self.y = y
+
+    def norm1(self) -> i64:
+        return abs(self.x) + abs(self.y)
+
+    def scaled(self, k: i64) -> Point:
+        return Point(self.x * k, self.y * k)
+
+def classify(n: i64) -> i64:
+    if n % 15 == 0:
+        return 3
+    if n % 5 == 0:
+        return 2
+    if n % 3 == 0:
+        return 1
+    return 0
+
+words: list[str] = []
+for i in range(600):
+    words.append("w" + str(i * 7))
+lengths: list[i64] = []
+labels: list[i64] = []
+norms: list[i64] = []
+widths: list[i64] = []
+for i in range(600):
+    lengths.append(0)
+    labels.append(0)
+    norms.append(0)
+    widths.append(0)
+
+origin = Point(3, -4)
+text = "the quick brown fox"
+
+for i in parallel(range(600)):
+    lengths[i] = len(words[i])
+    labels[i] = classify(i)
+    p = Point(i, -i)
+    q = p.scaled(2)
+    norms[i] = q.norm1() + origin.norm1()
+    line = f"{words[i]}:{i}:{text.upper()}"
+    widths[i] = len(line) + text.find("quick")
+
+print(sum(lengths), sum(labels), sum(norms), sum(widths))
+print(lengths[0], lengths[599], labels[15], labels[14], norms[10], widths[5])
+
+# the body reads a global the loop does not change
+bonus = 1000
+adjusted: list[i64] = []
+for i in range(100):
+    adjusted.append(0)
+for i in parallel(range(100)):
+    adjusted[i] = i + bonus
+print(sum(adjusted))

@@ -1,0 +1,5 @@
+# expect: can only store into a list
+d: dict[i64, i64] = {}
+d[0] = 1
+for i in parallel(range(9)):
+    d[i] = i

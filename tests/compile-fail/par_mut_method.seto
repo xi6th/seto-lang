@@ -1,0 +1,9 @@
+# expect: calls .bump() on a value that exists outside the loop
+class Counter:
+    def __init__(self):
+        self.n = 0
+    def bump(self: mut[Counter]):
+        self.n += 1
+c = Counter()
+for i in parallel(range(9)):
+    c.bump()

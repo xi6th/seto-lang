@@ -112,10 +112,11 @@ def sort_words_ref(data: ptr, n: i64, signed: i64):
 def sort_list(l: ptr):
     tag = load64(l + 32)
     n = load64(l + 16)
-    if n >= 64 and (tag == 0 or tag == 1):
+    # integer and float lists: the assembly radix sort up to the size where the parallel merge sort pays off
+    if n >= 64 and n < PAR_SORT_MIN and (tag == 0 or tag == 1):
         sort_words(load64(l + 40), n, 1 - tag)
         return
-    merge_sort(load64(l + 40), n, addr_of(cmp_val), tag)
+    par_merge_sort(load64(l + 40), n, addr_of(cmp_val), tag, PAR_SORT_MIN)   # par.seto
 
 @export("rt_list_sort")
 def rt_list_sort(l: ptr):
@@ -304,6 +305,13 @@ def sum_overflow():
 def rt_list_sum_int(l: ptr, bits: i64, is_signed: i64) -> i64:
     n = load64(l + 16)
     data = load64(l + 40)
+    if u64(n) >= PAR_SUM_MIN:                       # a big list: the pool, if it can promise the same answer
+        out = rt_alloc(8)
+        ok = try_par_sum(l, bits, is_signed, out)
+        r = load64(out)
+        rt_free(out)
+        if ok != 0:
+            return r
     if is_signed != 0:
         lo = 0 - (1 << (bits - 1))
         hi = (1 << (bits - 1)) - 1

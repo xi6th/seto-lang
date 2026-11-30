@@ -23,6 +23,7 @@ const RT_SETO: &[(&str, &str)] = &[
     ("runtime/core/strings.seto", include_str!("../../runtime/core/strings.seto")),
     ("runtime/core/lists.seto", include_str!("../../runtime/core/lists.seto")),
     ("runtime/core/conc.seto", include_str!("../../runtime/core/conc.seto")),
+    ("runtime/core/par.seto", include_str!("../../runtime/core/par.seto")),
     ("runtime/core/io.seto", include_str!("../../runtime/core/io.seto")),
     ("runtime/core/net.seto", include_str!("../../runtime/core/net.seto")),
     ("runtime/core/bignum.seto", include_str!("../../runtime/core/bignum.seto")),

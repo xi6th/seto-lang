@@ -1,0 +1,7 @@
+# expect: a nested function is not supported in a parallel body
+def run():
+    for i in parallel(range(9)):
+        def inner(x: i64) -> i64:
+            return x
+        print(inner(i))
+run()

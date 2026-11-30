@@ -1,0 +1,98 @@
+# The parallel merge sort of the runtime: sorted by the key (the high half of each word), stable (words with
+# equal keys keep their order: the low half is the position they started at), a permutation of the input, for
+# many lengths including the ones around the chunk and slice sizes. The output does not depend on the CPU count.
+from lib.rtest import check, alloc, free
+from lib.conc import par_threads
+
+@extern("rt_par_merge_sort")
+def par_merge_sort(data: ptr, n: i64, cmp: ptr, ctx: i64, min: i64):
+    pass
+
+# Compare two words by their key only.
+def by_key(a: i64, b: i64, ctx: i64) -> i64:
+    ka = a >> 32
+    kb = b >> 32
+    if ka < kb:
+        return -1
+    if ka > kb:
+        return 1
+    return 0
+
+def fill(data: ptr, n: i64, modulus: i64, seed: i64) -> i64:
+    x = seed
+    i = 0
+    xor = 0
+    while i < n:
+        x = (x * 1103515245 + 12345) % 2147483648
+        w = ((x % modulus) << 32) | i
+        store64(data + i * 8, w)
+        xor = xor ^ (w * 31 + i)
+        i += 1
+    return xor
+
+# 1 when the n words are in key order, ties in their original order, and are the words that were put in.
+def verify(data: ptr, n: i64, xor: i64) -> bool:
+    i = 1
+    got = 0
+    if n > 0:
+        got = load64(data) * 31
+    while i < n:
+        a = load64(data + (i - 1) * 8)
+        b = load64(data + i * 8)
+        if (a >> 32) > (b >> 32):
+            return False
+        if (a >> 32) == (b >> 32) and (a & 4294967295) > (b & 4294967295):
+            return False
+        i += 1
+    # the same words: recompute the xor with the original positions (the low half of each word)
+    i = 0
+    got = 0
+    while i < n:
+        w = load64(data + i * 8)
+        got = got ^ (w * 31 + (w & 4294967295))
+        i += 1
+    return got == xor
+
+def run(n: i64, modulus: i64, min: i64) -> bool:
+    data = alloc(n * 8 + 8)
+    xor = fill(data, n, modulus, n * 7 + modulus)
+    par_merge_sort(data, n, addr_of(by_key), 0, min)
+    ok = verify(data, n, xor)
+    free(data)
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("at least one thread"), par_threads() >= 1)
+    sizes = alloc(16 * 8)
+    store64(sizes, 0)
+    store64(sizes + 8, 1)
+    store64(sizes + 16, 2)
+    store64(sizes + 24, 3)
+    store64(sizes + 32, 7)
+    store64(sizes + 40, 100)
+    store64(sizes + 48, 511)
+    store64(sizes + 56, 512)
+    store64(sizes + 64, 4095)
+    store64(sizes + 72, 4096)
+    store64(sizes + 80, 4097)
+    store64(sizes + 88, 20000)
+    store64(sizes + 96, 65536)
+    store64(sizes + 104, 99991)
+    store64(sizes + 112, 250000)
+    store64(sizes + 120, 1000003)
+    ok = True
+    i = 0
+    while i < 16:
+        n = load64(sizes + i * 8)
+        # many keys, few keys (lots of ties: stability matters), one key
+        if not run(n, 1000003, 0):
+            ok = False
+        if not run(n, 17, 0):
+            ok = False
+        if not run(n, 1, 0):
+            ok = False
+        i += 1
+    check(lit("sorted, stable, a permutation, for 16 lengths and 3 key ranges"), ok)
+    free(sizes)
+    return 0

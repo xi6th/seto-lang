@@ -1,0 +1,8 @@
+# expect: to a `mut[...]` parameter of 'grow'
+xs: list[i64] = []
+for i in range(10):
+    xs.append(0)
+def grow(v: mut[list[i64]]):
+    v.append(1)
+for i in parallel(range(9)):
+    grow(xs)

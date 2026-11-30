@@ -1,0 +1,324 @@
+# Seto runtime: parallel sort and sum of big lists, on the worker pool of conc.seto (rt_par_for).
+#
+# The results are the same as the sequential ones. The merge sort is stable, and the integer sum checks exactly
+# what the sequential loop checks: if anything could be an overflow, it gives up and the sequential loop runs
+# and stops where it would have stopped. The float sum of the automatic path stays sequential, because adding
+# in another order rounds differently; par_sum on floats adds fixed blocks of 8192 numbers and then the blocks
+# in order, so its answer does not depend on the number of threads (but differs from sum() in the last digits).
+
+PAR_SORT_MIN: u64 = 20000          # lists at least this long are sorted in parallel by sort() and sorted()
+PAR_SUM_MIN: u64 = 65536          # integer lists at least this long are summed in parallel by sum()
+SUM_BLOCK: u64 = 8192
+
+# ---- sort. Job environment: +0 data +8 scratch +16 n +24 chunks (a power of two) +32 cmp +40 ctx
+#      +48 source of this round +56 destination +64 chunks per run +72 slices per merge
+
+def sort_bound(env: ptr, i: i64) -> i64:
+    return i * load64(env + 16) // load64(env + 24)
+
+def sort_chunks(env: ptr, lo: i64, hi: i64):
+    c = lo
+    while c < hi:
+        a = sort_bound(env, c)
+        b = sort_bound(env, c + 1)
+        merge_sort(load64(env) + a * 8, b - a, load64(env + 32), load64(env + 40))
+        c += 1
+
+# A merge of the runs A and B is described by a block: +0 A, +8 na, +16 B, +24 nb, +32 cmp, +40 ctx.
+#
+# How many of the first k items of the merge come from A. Items of A go first on ties, which is what
+# makes the merge stable.
+def corank(mg: ptr, k: i64) -> i64:
+    a = load64(mg)
+    b = load64(mg + 16)
+    cmp = load64(mg + 32)
+    ctx = load64(mg + 40)
+    lo = k - load64(mg + 24)
+    if lo < 0:
+        lo = 0
+    hi = k
+    if hi > load64(mg + 8):
+        hi = load64(mg + 8)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if i64(call_ptr(cmp, load64(b + (k - mid - 1) * 8), load64(a + mid * 8), ctx)) >= 0:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+# Items k0 to k1 of the merge, written to out + k0.
+def merge_slice(mg: ptr, out: ptr, k0: i64, k1: i64):
+    a = load64(mg)
+    b = load64(mg + 16)
+    cmp = load64(mg + 32)
+    ctx = load64(mg + 40)
+    i = corank(mg, k0)
+    j = k0 - i
+    i1 = corank(mg, k1)
+    j1 = k1 - i1
+    k = k0
+    while i < i1 and j < j1:
+        if i64(call_ptr(cmp, load64(b + j * 8), load64(a + i * 8), ctx)) < 0:
+            store64(out + k * 8, load64(b + j * 8))
+            j += 1
+        else:
+            store64(out + k * 8, load64(a + i * 8))
+            i += 1
+        k += 1
+    while i < i1:
+        store64(out + k * 8, load64(a + i * 8))
+        i += 1
+        k += 1
+    while j < j1:
+        store64(out + k * 8, load64(b + j * 8))
+        j += 1
+        k += 1
+
+def merge_parts(env: ptr, lo: i64, hi: i64):
+    parts = load64(env + 72)
+    run = load64(env + 64)
+    src = load64(env + 48)
+    dst = load64(env + 56)
+    mg = rt_alloc(48)
+    store64(mg + 32, load64(env + 32))
+    store64(mg + 40, load64(env + 40))
+    t = lo
+    while t < hi:
+        p = t // parts
+        q = t % parts
+        first = 2 * p * run
+        a0 = sort_bound(env, first)
+        b0 = sort_bound(env, first + run)
+        b1 = sort_bound(env, first + 2 * run)
+        store64(mg, src + a0 * 8)
+        store64(mg + 8, b0 - a0)
+        store64(mg + 16, src + b0 * 8)
+        store64(mg + 24, b1 - b0)
+        m = b1 - a0
+        merge_slice(mg, dst + a0 * 8, q * m // parts, (q + 1) * m // parts)
+        t += 1
+    rt_free(mg)
+
+# Stable merge sort of the n words at data on the worker pool: the list is cut into one sorted chunk per
+# thread (rounded up to a power of two), then neighbouring runs are merged round by round, each merge
+# cut into slices so that every thread has work even in the last round. A list shorter than `min`, or one
+# sorted from a thread of the pool itself, is sorted sequentially.
+def par_merge_sort(data: ptr, n: i64, cmp: ptr, ctx: i64, min: i64):
+    threads = 1
+    if n >= min and tls_load(8) == 0:
+        threads = rt_par_threads()
+    if threads < 2:
+        merge_sort(data, n, cmp, ctx)
+        return
+    chunks = 1
+    while chunks < threads:
+        chunks = chunks * 2
+    while chunks > 1 and n < chunks * 512:
+        chunks = chunks // 2
+    scratch = rt_alloc(n * 8)
+    env = rt_alloc(80)
+    store64(env, data)
+    store64(env + 8, scratch)
+    store64(env + 16, n)
+    store64(env + 24, chunks)
+    store64(env + 32, cmp)
+    store64(env + 40, ctx)
+    rt_par_for(addr_of(sort_chunks), env, 0, chunks)
+    src = data
+    dst = scratch
+    run = 1
+    while run < chunks:
+        pairs = chunks // (2 * run)
+        parts = (threads * 4 + pairs - 1) // pairs
+        room = n * 2 * run // chunks // 4096         # slices of at least 4096 items
+        if parts > room:
+            parts = room
+        if parts < 1:
+            parts = 1
+        store64(env + 48, src)
+        store64(env + 56, dst)
+        store64(env + 64, run)
+        store64(env + 72, parts)
+        rt_par_for(addr_of(merge_parts), env, 0, pairs * parts)
+        t = src
+        src = dst
+        dst = t
+        run = run * 2
+    if src != data:
+        memcpy(data, src, n * 8)
+    rt_free(scratch)
+    rt_free(env)
+
+@export("rt_list_par_sort")
+def rt_list_par_sort(l: ptr):
+    par_merge_sort(load64(l + 40), load64(l + 16), addr_of(cmp_val), load64(l + 32), 4096)
+
+# ---- sum. Job environment: +0 data +8 n +16 signed +24 results (4 words per block: sum, lowest prefix,
+#      highest prefix, overflow flag)
+
+def sum_blocks(env: ptr, lo: i64, hi: i64):
+    data = load64(env)
+    n = load64(env + 8)
+    signed = load64(env + 16)
+    res = load64(env + 24)
+    b = lo
+    while b < hi:
+        i = b * SUM_BLOCK
+        end = i + SUM_BLOCK
+        if end > n:
+            end = n
+        r = res + b * 32
+        flag = 0
+        if signed != 0:
+            s = 0
+            mn = 9223372036854775807
+            mx = 0 - 9223372036854775807 - 1
+            while i < end:
+                x = i64(load64(data + i * 8))
+                t = s + x
+                if ((s ^ t) & (x ^ t)) < 0:
+                    flag = 1
+                    break
+                s = t
+                if t < mn:
+                    mn = t
+                if t > mx:
+                    mx = t
+                i += 1
+            store64(r, s)
+            store64(r + 8, mn)
+            store64(r + 16, mx)
+        else:
+            u = u64(0)
+            while i < end:
+                t = u + load64(data + i * 8)
+                if t < u:
+                    flag = 1
+                    break
+                u = t
+                i += 1
+            store64(r, i64(u))
+        store64(r + 24, flag)
+        b += 1
+
+# Does s + x overflow i64 (t = s + x)?
+def add_overflows(s: i64, x: i64, t: i64) -> bool:
+    return ((s ^ t) & (x ^ t)) < 0
+
+# The sum of an integer list on the pool, stored in *out, or 0 when it cannot be certain that the
+# sequential loop would not have stopped: the caller then runs the sequential loop.
+def par_sum_int(l: ptr, bits: i64, is_signed: i64, out: ptr) -> i64:
+    n = load64(l + 16)
+    blocks = (n + SUM_BLOCK - 1) // SUM_BLOCK
+    res = rt_alloc(blocks * 32 + 8)
+    env = rt_alloc(32)
+    store64(env, load64(l + 40))
+    store64(env + 8, n)
+    store64(env + 16, is_signed)
+    store64(env + 24, res)
+    rt_par_for(addr_of(sum_blocks), env, 0, blocks)
+    ok = 1
+    b = 0
+    if is_signed != 0:
+        lo = 0 - (1 << (bits - 1))
+        hi = (1 << (bits - 1)) - 1
+        s = 0
+        while b < blocks and ok != 0:
+            r = res + b * 32
+            if load64(r + 24) != 0:
+                ok = 0
+            else:
+                total = i64(load64(r))
+                low = i64(load64(r + 8))
+                high = i64(load64(r + 16))
+                a = s + low
+                c = s + high
+                t = s + total
+                if add_overflows(s, low, a) or add_overflows(s, high, c) or add_overflows(s, total, t):
+                    ok = 0
+                elif a < lo or c > hi or t < lo or t > hi:
+                    ok = 0
+                s = t
+            b += 1
+        if ok != 0:
+            store64(out, s)
+    else:
+        hi = -1
+        if bits < 64:
+            hi = (1 << bits) - 1
+        u = u64(0)
+        while b < blocks and ok != 0:
+            r = res + b * 32
+            if load64(r + 24) != 0:
+                ok = 0
+            else:
+                t = u + load64(r)
+                if t < u or t > u64(hi):
+                    ok = 0
+                u = t
+            b += 1
+        if ok != 0:
+            store64(out, i64(u))
+    rt_free(res)
+    rt_free(env)
+    return ok
+
+# sum() of a big integer list: the parallel sum when it applies; 0 when the caller must run the sequential loop.
+def try_par_sum(l: ptr, bits: i64, is_signed: i64, out: ptr) -> i64:
+    if tls_load(8) != 0:
+        return 0
+    if rt_par_threads() < 2:
+        return 0
+    return par_sum_int(l, bits, is_signed, out)
+
+@export("rt_list_par_sum_int")
+def rt_list_par_sum_int(l: ptr, bits: i64, is_signed: i64) -> i64:
+    out = rt_alloc(8)
+    ok = par_sum_int(l, bits, is_signed, out)
+    r = load64(out)
+    rt_free(out)
+    if ok == 0:
+        return rt_list_sum_int(l, bits, is_signed)
+    return r
+
+def sum_float_blocks(env: ptr, lo: i64, hi: i64):
+    data = load64(env)
+    n = load64(env + 8)
+    res = load64(env + 24)
+    b = lo
+    while b < hi:
+        i = b * SUM_BLOCK
+        end = i + SUM_BLOCK
+        if end > n:
+            end = n
+        s = 0.0
+        while i < end:
+            s = s + f64_from_bits(load64(data + i * 8))
+            i += 1
+        store64(res + b * 8, f64_bits(s))
+        b += 1
+
+# par_sum of a float list: blocks of SUM_BLOCK numbers are added on the pool, then the block sums in order.
+@export("rt_list_par_sum_float")
+def rt_list_par_sum_float(l: ptr) -> i64:
+    n = load64(l + 16)
+    blocks = (n + SUM_BLOCK - 1) // SUM_BLOCK
+    res = rt_alloc(blocks * 8 + 8)
+    env = rt_alloc(32)
+    store64(env, load64(l + 40))
+    store64(env + 8, n)
+    store64(env + 24, res)
+    rt_par_for(addr_of(sum_float_blocks), env, 0, blocks)
+    s = 0.0
+    b = 0
+    while b < blocks:
+        s = s + f64_from_bits(load64(res + b * 8))
+        b += 1
+    rt_free(res)
+    rt_free(env)
+    return f64_bits(s)
+
+@export("rt_par_merge_sort")
+def rt_par_merge_sort(data: ptr, n: i64, cmp: ptr, ctx: i64, min: i64):
+    par_merge_sort(data, n, cmp, ctx, min)

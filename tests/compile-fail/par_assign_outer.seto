@@ -1,0 +1,7 @@
+# expect: assigns 'total', which exists outside the loop
+xs: list[i64] = []
+for i in range(10):
+    xs.append(0)
+total = 0
+for i in parallel(range(10)):
+    total = total + i

@@ -393,7 +393,7 @@ impl Gen {
     }
 
     /// Build the closure object for a lambda or nested def (its pointer ends up in rax).
-    fn make_closure(&mut self, params: Vec<(String, Ty)>, ret: Option<Ty>, body: Vec<Stmt>, line: usize, borrow: bool) -> R<(Ty, Own)> {
+    pub(super) fn make_closure(&mut self, params: Vec<(String, Ty)>, ret: Option<Ty>, body: Vec<Stmt>, line: usize, borrow: bool) -> R<(Ty, Own)> {
         let id = self.label();
         let pnames: Vec<String> = params.iter().map(|p| p.0.clone()).collect();
         let (free, nonlocal) = free_vars(&pnames, &body);

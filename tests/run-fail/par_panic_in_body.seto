@@ -1,0 +1,10 @@
+# expect: panic: bad value 77
+def check(n: i64) -> i64:
+    if n == 77:
+        panic("bad value 77")
+    return n
+out: list[i64] = []
+for i in range(400):
+    out.append(0)
+for i in parallel(range(400)):
+    out[i] = check(i)

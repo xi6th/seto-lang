@@ -1,0 +1,26 @@
+# A Mandelbrot set, 1200 x 1200 points, up to 300 iterations each, one row per index of a parallel loop.
+size = 1200
+limit = 300
+rows: list[i64] = []
+for i in range(size):
+    rows.append(0)
+for py in parallel(range(size)):
+    ci = 2.0 * f64(py) / f64(size) - 1.0
+    inside = 0
+    for px in range(size):
+        cr = 3.0 * f64(px) / f64(size) - 2.0
+        zr = 0.0
+        zi = 0.0
+        k = 0
+        while k < limit and zr * zr + zi * zi <= 4.0:
+            t = zr * zr - zi * zi + cr
+            zi = 2.0 * zr * zi + ci
+            zr = t
+            k += 1
+        if k == limit:
+            inside += 1
+    rows[py] = inside
+total = 0
+for r in rows:
+    total += r
+print(total)

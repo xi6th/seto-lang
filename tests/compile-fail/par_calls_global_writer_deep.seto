@@ -1,0 +1,9 @@
+# expect: assigns the global variable 'hits'
+hits = 0
+def touch():
+    global hits
+    hits += 1
+def outer():
+    touch()
+for i in parallel(range(9)):
+    outer()

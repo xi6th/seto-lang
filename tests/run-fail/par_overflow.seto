@@ -1,0 +1,7 @@
+# expect: integer overflow
+out: list[i64] = []
+for i in range(1000):
+    out.append(0)
+big = 9223372036854775800
+for i in parallel(range(1000)):
+    out[i] = big + i

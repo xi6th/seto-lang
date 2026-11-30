@@ -251,6 +251,7 @@ def rt_wait_all():
         i += 1
         if atomic_xchg(t + 8, 1) == 0:
             wait_task(t)
+    pool_shutdown()                                  # no task is left that could still use the worker pool
     mu_lock(global_addr(TASKS_MU))
     i = 0
     while i < TASKS_LEN:
@@ -477,6 +478,240 @@ def rt_atomic_add(h: i64, n: i64) -> i64:
 def rt_atomic_get(h: i64) -> i64:
     atomic_check(h)
     return atomic_load(h)
+
+# ---- the worker pool ------------------------------------------------------------------------------
+#
+# Data parallelism ("for i in parallel(range(n))", par_sum, par_sort and the automatic parallel sort and
+# sum of big lists) runs on a pool of worker threads. It starts on the first use, with one worker fewer
+# than there are CPUs (the caller works too): the CPU count comes from sched_getaffinity, so a program
+# restricted by taskset or a container sees only its CPUs, and SETO_THREADS=n overrides it (1 means
+# everything runs on the calling thread, with no thread ever created). The workers are reused by every
+# later call and are stopped and joined when the program ends (rt_wait_all).
+#
+# A job is a function code(env, lo, hi) and the index range [lo, hi). The range is cut into chunks that
+# the threads (the workers and the caller) take from one atomic cursor, so a thread that gets fast
+# iterations simply takes more chunks. Only one job runs at a time; a parallel call that finds the pool
+# busy, that is made from inside a parallel body, or that is too small, runs sequentially on its caller
+# instead of waiting, so nesting cannot deadlock.
+#
+#   Pool  +0 state (0 not started, 1 running, 2 sequential only, 3 shut down)   +8 workers
+#         +16 sequence word (32 bits: a new job or the stop request bumps it, sleeping workers wake)
+#         +24 stop flag   +32 code   +40 env   +48 lo   +56 n   +64 chunk
+#         +128 next chunk cursor (its own cache line)   +192 pending (32 bits: workers that have not yet
+#         finished the job)   +200 worker records   +208 start mutex   +216 job mutex
+#   Worker record (32 bytes)  +0 tid word (the kernel clears it at exit)  +8 thread-local block  +16 stack
+#
+# Thread-local word 1 (+8) is 1 on a worker: a parallel call made there runs sequentially.
+
+P_STATE: u64 = 0
+P_WORKERS: u64 = 8
+P_SEQ: u64 = 16
+P_STOP: u64 = 24
+P_CODE: u64 = 32
+P_ENV: u64 = 40
+P_LO: u64 = 48
+P_N: u64 = 56
+P_CHUNK: u64 = 64
+P_NEXT: u64 = 128
+P_PENDING: u64 = 192
+P_RECS: u64 = 200
+P_START_MU: u64 = 208
+P_JOB_MU: u64 = 216
+POOL: ptr = zeros(256)
+ENV_THREADS: ptr = cstr("SETO_THREADS")
+MAX_THREADS: u64 = 64
+SPIN_WAIT: u64 = 4000              # pauses before a worker or the caller goes to sleep on the futex
+
+# The CPUs this process may run on.
+def cpu_count() -> i64:
+    mask = rt_calloc(1, 128)
+    r = syscall(204, 0, 128, mask)                   # sched_getaffinity(0, 128, mask): bytes written
+    n = 0
+    if r > 0:
+        i = 0
+        while i < r:
+            b = load8(mask + i)
+            while b != 0:
+                n += b & 1
+                b = b >> 1
+            i += 1
+    rt_free(mask)
+    if n < 1:
+        n = 1
+    return n
+
+# The number of threads the pool uses (workers plus the caller): SETO_THREADS or the CPU count.
+def thread_count() -> i64:
+    n = cpu_count()
+    v = rt_getenv(ENV_THREADS)
+    if v != 0:
+        k = 0
+        i = 0
+        c = load8(v)
+        while c >= 48 and c <= 57 and k < 100000:
+            k = k * 10 + (c - 48)
+            i += 1
+            c = load8(v + i)
+        if i > 0 and c == 0 and k >= 1:
+            n = k
+    if n > MAX_THREADS:
+        n = MAX_THREADS
+    return n
+
+# Take chunks of the current job until the cursor is past the end.
+def pool_participate():
+    n = load64(POOL + P_N)
+    chunk = load64(POOL + P_CHUNK)
+    lo = load64(POOL + P_LO)
+    code = load64(POOL + P_CODE)
+    env = load64(POOL + P_ENV)
+    while True:
+        s = atomic_add(POOL + P_NEXT, chunk)         # the cursor before the addition
+        if s >= n:
+            break
+        e = s + chunk
+        if e > n:
+            e = n
+        call_ptr(code, env, lo + s, lo + e)
+
+# A worker (or the caller) says it is done with the job; the last one wakes the caller.
+def pool_check_in():
+    if atomic_add32(POOL + P_PENDING, -1) == 1:
+        futex(POOL + P_PENDING, FUTEX_WAKE_PRIVATE, 1)
+
+# Wait until the sequence word is not `seen` any more; spin a little first, because the next job often
+# follows at once.
+def pool_wait_seq(seen: i64) -> i64:
+    spins = 0
+    s = atomic_load32(POOL + P_SEQ)
+    while s == seen:
+        if spins < SPIN_WAIT:
+            cpu_pause()
+            spins += 1
+        else:
+            futex(POOL + P_SEQ, FUTEX_WAIT_PRIVATE, seen)
+        s = atomic_load32(POOL + P_SEQ)
+    return s
+
+def worker_main(rec: ptr) -> i64:
+    tls_install(load64(rec + 8))
+    tls_store(8, 1)
+    seen = 0
+    while True:
+        seen = pool_wait_seq(seen)
+        if load64(POOL + P_STOP) != 0:
+            break
+        pool_participate()
+        pool_check_in()
+    return 0
+
+def pool_start():
+    w = thread_count() - 1
+    if w < 1:
+        store64(POOL + P_STATE, 2)
+        return
+    rt_alloc_set_threaded()                          # from now on the allocator locks
+    recs = rt_calloc(w, 32)
+    store64(POOL + P_RECS, recs)
+    store64(POOL + P_WORKERS, w)
+    i = 0
+    while i < w:
+        rec = recs + i * 32
+        store64(rec + 8, rt_calloc(1, 64))
+        store32(rec, 1)
+        mu_lock(global_addr(TASKS_MU))
+        stack = stack_get()
+        store64(rec + 16, stack)
+        r = clone(addr_of(worker_main), rec, stack + STACK_SIZE, THREAD_FLAGS, rec)
+        mu_unlock(global_addr(TASKS_MU))
+        if r < 0:
+            rt_fatal(lit("cannot start a thread") + 24)
+        i += 1
+    store64(POOL + P_STATE, 1)
+
+# The number of threads that run parallel loops (1 when everything is sequential). Starts the pool.
+@export("rt_par_threads")
+def rt_par_threads() -> i64:
+    pool_ensure()
+    if load64(POOL + P_STATE) == 1:
+        return load64(POOL + P_WORKERS) + 1
+    return 1
+
+def pool_ensure():
+    if load64(POOL + P_STATE) == 0:
+        mu_lock(POOL + P_START_MU)
+        if load64(POOL + P_STATE) == 0:
+            pool_start()
+        mu_unlock(POOL + P_START_MU)
+
+# Run code(env, lo, hi) over chunks of [lo, hi) on the pool, and return when every chunk is done. The
+# order of the chunks is not defined, and code must be safe to run on several threads at once (the
+# compiler checks that for `parallel` loops). Anything that stops the program inside a chunk (a failed
+# overflow or bounds check) stops the whole process with the usual message.
+@export("rt_par_for")
+def rt_par_for(code: ptr, env: ptr, lo: i64, hi: i64):
+    n = hi - lo
+    if n <= 0:
+        return
+    if n == 1 or tls_load(8) != 0:
+        call_ptr(code, env, lo, hi)
+        return
+    pool_ensure()
+    if load64(POOL + P_STATE) != 1:
+        call_ptr(code, env, lo, hi)
+        return
+    if atomic_cmpxchg32(POOL + P_JOB_MU, 0, 1) != 0:        # the pool is busy with another job
+        call_ptr(code, env, lo, hi)
+        return
+    w = load64(POOL + P_WORKERS)
+    chunk = n // ((w + 1) * 8)                       # about eight chunks per thread
+    if chunk < 1:
+        chunk = 1
+    store64(POOL + P_CODE, code)
+    store64(POOL + P_ENV, env)
+    store64(POOL + P_LO, lo)
+    store64(POOL + P_N, n)
+    store64(POOL + P_CHUNK, chunk)
+    store64(POOL + P_NEXT, 0)
+    atomic_store32(POOL + P_PENDING, w)
+    atomic_add32(POOL + P_SEQ, 1)                    # publishes the job
+    futex(POOL + P_SEQ, FUTEX_WAKE_PRIVATE, WAKE_ALL)
+    pool_participate()
+    spins = 0
+    p = atomic_load32(POOL + P_PENDING)
+    while p != 0:
+        if spins < SPIN_WAIT:
+            cpu_pause()
+            spins += 1
+        else:
+            futex(POOL + P_PENDING, FUTEX_WAIT_PRIVATE, p)
+        p = atomic_load32(POOL + P_PENDING)
+    mu_unlock(POOL + P_JOB_MU)
+
+# Stop and join the workers (called by rt_wait_all, when no task is left that could start a parallel loop).
+def pool_shutdown():
+    if load64(POOL + P_STATE) != 1:
+        return
+    store64(POOL + P_STATE, 3)
+    store64(POOL + P_STOP, 1)
+    atomic_add32(POOL + P_SEQ, 1)
+    futex(POOL + P_SEQ, FUTEX_WAKE_PRIVATE, WAKE_ALL)
+    w = load64(POOL + P_WORKERS)
+    recs = load64(POOL + P_RECS)
+    i = 0
+    while i < w:
+        rec = recs + i * 32
+        v = atomic_load32(rec)
+        while v != 0:
+            futex(rec, FUTEX_WAIT, v)
+            v = atomic_load32(rec)
+        mu_lock(global_addr(TASKS_MU))
+        stack_put(load64(rec + 16))
+        mu_unlock(global_addr(TASKS_MU))
+        rt_free(load64(rec + 8))
+        i += 1
+    rt_free(recs)
+    store64(POOL + P_RECS, 0)
 
 # ---- time and the leak count ------------------------------------------------------------------------
 

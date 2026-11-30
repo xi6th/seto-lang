@@ -1,0 +1,5 @@
+# expect: `spawn` is not supported in a parallel body
+def w():
+    print(1)
+for i in parallel(range(2)):
+    spawn(w)

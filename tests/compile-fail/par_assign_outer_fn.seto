@@ -1,0 +1,7 @@
+# expect: assigns 'count', which exists outside the loop
+def f(n: i64) -> i64:
+    count = 0
+    for i in parallel(range(n)):
+        count += i
+    return count
+print(f(5))

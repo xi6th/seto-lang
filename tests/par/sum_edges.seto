@@ -1,0 +1,26 @@
+# Lists whose partial sums come close to the limits: the sequential loop accepts them, so the parallel sum must.
+big: list[i64] = []
+for i in range(600000):
+    if i % 2 == 0:
+        big.append(9223372036854775807)
+    else:
+        big.append(-9223372036854775807)
+print(sum(big), par_sum(big))
+
+neg: list[i64] = []
+for i in range(500000):
+    neg.append(-1)
+print(sum(neg), par_sum(neg))
+
+wide: list[u64] = []
+for i in range(500000):
+    wide.append(u64(36893488147419))
+print(sum(wide), par_sum(wide))
+
+edge: list[i64] = []
+for i in range(500000):
+    edge.append(0)
+edge[8191] = 9223372036854775807
+edge[8192] = -1
+edge[8193] = 1
+print(sum(edge), par_sum(edge))

@@ -1,0 +1,2 @@
+# expect: can only be the iterable of a for loop
+x = parallel(range(3))

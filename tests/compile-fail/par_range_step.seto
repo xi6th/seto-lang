@@ -1,0 +1,3 @@
+# expect: with no step
+for i in parallel(range(0, 10, 2)):
+    print(i)

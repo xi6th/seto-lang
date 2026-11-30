@@ -1,0 +1,29 @@
+# Shared state in a parallel body goes through an Atomic, a Mutex or a Channel. The order in which the
+# iterations reach them is not defined, so the results are sorted or summed before printing.
+hits = Atomic(0)
+for i in parallel(range(5000)):
+    hits.add(i % 7)
+print(hits.get())
+
+m = mutex([0])
+for i in parallel(range(300)):
+    v = m.lock()
+    v.append(i)
+    m.unlock(v)
+all_values = m.lock()
+all_values.sort()
+print(len(all_values), all_values[0], all_values[1], all_values[299], all_values[300])
+
+results = Channel[i64]()
+for i in parallel(range(1000)):
+    results.send(i * 2)
+results.close()
+got: list[i64] = []
+while True:
+    match results.recv():
+        case Some(v):
+            got.append(v)
+        case None:
+            break
+got.sort()
+print(len(got), got[0], got[999], sum(got))

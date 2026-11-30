@@ -1,0 +1,4 @@
+# expect: a lambda is not supported in a parallel body
+for i in parallel(range(9)):
+    g = lambda x: x + i
+    print(g(1))

@@ -33,6 +33,7 @@ pub(super) fn std_sig(name: &str) -> Option<Sig> {
         "pow" | "atan2" | "hypot" => sig(rt(name), vec![f.clone(), f.clone()], Some(f)),
         "gcd" => sig(rt(name), vec![i.clone(), i.clone()], Some(i)),
         "time_ms" => sig(rt(name), vec![], Some(i)),
+        "par_threads" => sig(rt(name), vec![], Some(i)),
         "rand_seed" => sig(rt(name), vec![i], None),
         "rand_int" => sig(rt(name), vec![i.clone(), i.clone()], Some(i)),
         "exit" => sig(rt(name), vec![i], None),
@@ -55,7 +56,7 @@ pub(super) fn std_sig(name: &str) -> Option<Sig> {
 
 /// Names the compiler itself gives meaning to (a program cannot redefine them).
 pub(super) fn is_std_special(name: &str) -> bool {
-    matches!(name, "abs" | "sum" | "sorted" | "reversed" | "enumerate" | "zip" | "_dict_take")
+    matches!(name, "abs" | "sum" | "par_sum" | "sorted" | "reversed" | "enumerate" | "zip" | "_dict_take")
 }
 
 /// The signature of a `str` method: (runtime function, parameters after self, result).
@@ -101,7 +102,7 @@ fn is_std_method(name: &str) -> bool {
         name,
         "upper" | "lower" | "capitalize" | "strip" | "lstrip" | "rstrip" | "startswith" | "endswith" | "find"
             | "rfind" | "count" | "replace" | "split" | "splitlines" | "join" | "isdigit" | "isalpha" | "isalnum"
-            | "isspace" | "isupper" | "islower" | "ljust" | "rjust" | "zfill" | "sort" | "reverse" | "clear" | "insert"
+            | "isspace" | "isupper" | "islower" | "ljust" | "rjust" | "zfill" | "sort" | "par_sort" | "reverse" | "clear" | "insert"
             | "remove" | "pop" | "extend" | "index" | "copy" | "keys" | "values" | "get" | "update" | "clone" | "items"
     )
 }
@@ -118,6 +119,7 @@ fn list_method_sig(e: &Ty, name: &str, nargs: usize) -> Option<Sig> {
     let re = Ty::Ref(Box::new(e.clone()));
     let (sym, params, ret): (&str, Vec<Ty>, Option<Ty>) = match (name, nargs) {
         ("sort", 0) => ("rt_list_sort", vec![mutl], None),
+        ("par_sort", 0) => ("rt_list_par_sort", vec![mutl], None),
         ("reverse", 0) => ("rt_list_reverse", vec![mutl], None),
         ("clear", 0) => ("rt_list_clear", vec![mutl], None),
         ("insert", 2) => ("rt_list_insert", vec![mutl, Ty::INT, e.clone()], None),
@@ -151,7 +153,7 @@ impl Gen {
             },
             Ty::List(e) => match list_method_sig(e, name, args.len()) {
                 Some(s) => {
-                    if name == "sort" && !orderable(e) {
+                    if (name == "sort" || name == "par_sort") && !orderable(e) {
                         return Err(format!("line {line}: a list of {e} cannot be sorted (only integers, floats and strings)"));
                     }
                     s
@@ -193,8 +195,8 @@ impl Gen {
                 }
                 Ok(Some(Some(t)))
             }
-            "sorted" | "reversed" | "sum" | "min" | "max" => {
-                if name != "sum" && name != "sorted" && name != "reversed" && args.len() != 1 {
+            "sorted" | "reversed" | "sum" | "par_sum" | "min" | "max" => {
+                if name != "sum" && name != "par_sum" && name != "sorted" && name != "reversed" && args.len() != 1 {
                     return Ok(None); // min(a, b) / max(a, b) are the generic functions in stdlib.seto
                 }
                 let [arg] = args else {
@@ -217,9 +219,9 @@ impl Gen {
                     (_, Ty::Int(it)) => {
                         self.emit(&format!("mov rsi, {}", it.bits()));
                         self.emit(&format!("mov rdx, {}", i32::from(it.signed())));
-                        self.call("rt_list_sum_int");
+                        self.call(if name == "par_sum" { "rt_list_par_sum_int" } else { "rt_list_sum_int" });
                     }
-                    (_, Ty::Float) => self.call("rt_list_sum_float"),
+                    (_, Ty::Float) => self.call(if name == "par_sum" { "rt_list_par_sum_float" } else { "rt_list_sum_float" }),
                     _ => return Err(format!("line {line}: sum needs a list of numbers, found {t}")),
                 }
                 Ok(Some(Some(if matches!(name, "sorted" | "reversed") { t } else { e })))
