@@ -49,6 +49,28 @@ class, `print`, a default argument, a decorator, a method, a call of a built-in)
 to the stack-machine code. A call is only compiled when the name is an ordinary function that no
 special form of the language (`call_named` in `codegen.rs`) would claim first.
 
+**Lists.** A function may own lists of integers, floats or bools: `xs: list[T] = []` directly in its body creates
+one, `xs.append`, `xs[i]`, `xs[i] = v`, `len(xs)` and `for v in xs` work on it (and on borrowed lists), and the
+function drops it before every return. Anything that would move the list (returning it, passing it by value,
+assigning it) leaves the function to the stack machine. Loops of `main` over lists are outlined the same way.
+Several outlined loops may share globals; a function other than `main` that mentions one still keeps the loop
+in `main`.
+
+**Loop versioning (`ir/versioning.rs`).** An innermost counted loop whose list indexes are affine in its counter
+(`a[i*n + k]`, `b[k*n + j]`) gets a guard in front of it that checks, once, that every value the indexes are built
+from is below 2^29 in magnitude, that the loop runs at least once, and that the first and the last index of each
+access are inside the list. When the guard holds the loop runs as a copy with no bounds checks, no overflow checks
+on the index arithmetic, and the index registers computed once before the loop and stepped by one `add` each
+iteration; when it does not, the original loop runs and traps (or normalizes a negative index) exactly as
+before. `tools/fuzz/fuzz_bce.py` compares the two on random affine loops, with lists that are too short and
+values on both sides of the 2^29 limit.
+
+Smaller passes: loops are promoted once each (`mempromo.rs`); the slow paths of list access (`COLD_CALLS`) save and
+restore the allocated caller-saved registers, so hot values stay in registers across them; a register that
+starts at a small constant and is only stepped by one has no overflow check; `x % 2^k == 0` is a bit test for any
+sign; common subexpressions are shared across a block and its only predecessor; `f64` constants used in loops
+live in registers; short loop tails are copied into the branches that jump to them; loop headers are aligned.
+
 **Top-level loops.** A `for` or `while` statement at the top level of `main` is compiled by the stack
 machine like everything else; then, if the IR accepts it, the loop becomes a function of its own
 (`seto_loop_N`, no parameters, no result) and `main` calls it. The top-level variables the loop reads
@@ -211,9 +233,9 @@ SETOC_IR=0 setoc prog.seto ...             everything except the IR back end
   enums, closures, `print`, and everything in the top-level code of a program that is not a loop over such
   variables still go through the stack machine and the assembly passes. Extending the IR means giving
   it more types and calls into the runtime, with explicit moves and drops for the heap values.
-* **More IR optimizations.** There is no global value numbering, strength reduction other than division
-  by constants, induction-variable elimination, or loop unrolling, and CSE and LICM only see pure
-  operations on registers (not loads).
+* **More IR optimizations.** There is no global value numbering, loop unrolling or vectorization, versioning
+  handles only counted loops with one counter stepped by one (not `while j <= n: ... j += i`), and CSE and LICM
+  only see pure operations on registers (not loads).
 * **A register allocator for the stack-machine code.** There, promotion gives each hot variable one
   register for the whole function; expression temporaries still flow through `rax`, `rcx` and the
   stack, and live ranges are not split. The IR allocator is linear scan over flat intervals, without

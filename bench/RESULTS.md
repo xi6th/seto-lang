@@ -1,5 +1,41 @@
 # Benchmark results
 
+## Four languages (bench/compare)
+
+`python3 bench/compare/run.py -n 11`: the same five programs in Seto, C++ (`g++ -O2`), Rust (`rustc -O`) and
+Python, CPU seconds (user + system), pinned to one CPU, best of 11. Seto's default build checks integer overflow
+and every list index; C++ and Rust do not.
+
+| workload | seto | seto `--release` | C++ | Rust | Python | seto / C++ |
+|---|---:|---:|---:|---:|---:|---:|
+| fib(38) | 0.070 | 0.072 | 0.066 | 0.098 | 4.763 | 1.06 |
+| sieve (10M) | 0.138 | 0.132 | 0.138 | 0.140 | 3.184 | 1.00 |
+| collatz (300k) | 0.051 | 0.060 | 0.048 | 0.027 | 4.418 | 1.06 |
+| mandelbrot (600x600) | 0.060 | 0.059 | 0.062 | 0.058 | 5.829 | **0.97** |
+| matmul (250^3) | 0.016 | 0.015 | 0.011 | 0.010 | 2.717 | 1.48 |
+
+Before these passes `sieve` was 1.46x and `matmul` 5.7x of g++. Seto is now ahead of g++ only on `mandelbrot`; the rest is
+within 6% except `matmul`, whose inner loop does two checked adds and a checked multiply per element (g++ has no checks
+and keeps `n` as the constant 250).
+
+## The older suite (bench/run.sh)
+
+Pinned, interleaved, CPU seconds; `c` is `gcc -O2`, `c_chk` is the same C with overflow-checked arithmetic.
+
+| benchmark | seto | c | seto / c | seto / c_chk |
+|---|---:|---:|---:|---:|
+| class_calls | 0.025 | 0.061 | 0.41 | 0.40 |
+| fib | 0.045 | 0.047 | 0.96 | 0.52 |
+| float_math | 0.046 | 0.046 | 1.00 | 0.99 |
+| list_ops | 0.018 | 0.016 | 1.10 | 1.03 |
+| loop_sum | 0.081 | 0.100 | 0.81 | 0.77 |
+| match_heavy | 0.013 | 0.034 | 0.39 | 0.45 |
+| nested | 0.014 | 0.011 | 1.24 | 0.75 |
+| string_build | 0.030 | 0.036 | 0.83 | 0.83 |
+
+Still slower than plain C: `list_ops` (the append loop pays a capacity check per element) and `nested` (the same
+seven instructions per iteration as gcc's loop, 20% slower for a reason not yet found).
+
 ## Current standing against C
 
 `bench/run.sh`: pinned to one CPU, 15 interleaved runs, minimum (median) CPU seconds. `seto` is the default

@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- IR back end, speed: functions that own lists (`xs: list[T] = []`, append, index, `for v in xs`) and top-level
+  loops over lists compile through the IR; loop versioning proves a counted loop's bounds checks and index
+  overflow checks once at entry and strength-reduces its index registers (matmul 5.7x -> 1.4x of g++ -O2);
+  slow-path list calls no longer force values out of registers; each loop is promoted once (a function with
+  several list loops used to starve all but the first); unit counters, `x % 2^k` bit tests, CSE across
+  blocks, float constants in registers, tail duplication in loops, loop alignment. `tools/fuzz/fuzz_bce.py`
+  fuzzes the versioning. `tests/check_docs.sh` runs the examples with no stdin.
 - Fixes: `try_()` inside a `for`/`while` loop no longer leaks the empty `Ok`/`Some` shell once per iteration;
   `.clone()` of a function value copies it like an object (it copied the pointer and freed it twice);
   `match move(x):` records the move at compile time, so a later use of `x` is a compile error (it was a run-time

@@ -42,6 +42,8 @@ struct E<'a> {
     fused: Option<&'static str>,
     /// How many loops enclose each block.
     depth: Vec<u32>,
+    /// The blocks that are the header of a loop (aligned, so the loop's first fetch is one line).
+    headers: Vec<bool>,
 }
 
 pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
@@ -60,7 +62,7 @@ pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
             reads[u] += 1;
         }
     }
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None, depth: super::range::loop_depth(f) };
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None, depth: super::range::loop_depth(f), headers: loop_headers(f) };
     e.function();
     Compiled { text: e.out, msgs: f.msgs.clone(), needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
@@ -109,6 +111,15 @@ fn choose_consts(f: &IrFunc, a: &Alloc) -> HashMap<i64, &'static str> {
         }
     }
     out
+}
+
+fn loop_headers(f: &IrFunc) -> Vec<bool> {
+    let dom = super::range::dominators(f);
+    let mut h = vec![false; f.blocks.len()];
+    for l in super::range::find_loops(f, &dom) {
+        h[l.header] = true;
+    }
+    h
 }
 
 fn fits32(n: i64) -> bool {
@@ -293,6 +304,9 @@ impl E<'_> {
             self.line(&format!("mov {r}, {k}"));
         }
         for (b, blk) in f.blocks.iter().enumerate() {
+            if self.headers[b] {
+                self.line(".p2align 5");
+            }
             let _ = writeln!(self.out, "{}:", self.block_label(b));
             if matches!(&self.wrap, Some((e, _)) if *e == b) {
                 if self.defer_frame {
