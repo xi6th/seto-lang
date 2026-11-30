@@ -176,6 +176,17 @@ impl E<'_> {
         }
     }
 
+    /// The SSE register holding an `f64` operand: its own when it lives in one, else `scratch` (loaded).
+    fn freg(&mut self, s: Src, scratch: &'static str) -> &'static str {
+        match s {
+            Src::Reg(r) if r.starts_with("xmm") => r,
+            s => {
+                self.fload(scratch, s);
+                scratch
+            }
+        }
+    }
+
     /// Put the `f64` in the SSE register `x` into the location of `d`.
     fn fstore(&mut self, d: V, x: &str) {
         match self.a.loc[d] {
@@ -1126,17 +1137,18 @@ impl E<'_> {
             }
             Term::FBr(cc, a, c, yes, no) => {
                 let (sa, sc) = (self.src(*a), self.src(*c));
-                self.fload("xmm0", sa);
-                self.fload("xmm1", sc);
+                // an operand already in an SSE register is compared where it is
+                let xa = self.freg(sa, "xmm0");
+                let xc = self.freg(sc, "xmm1");
                 let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
                 // jump to `yes` when the comparison holds; an unordered result (a NaN) never holds, except for `!=`
                 match cc {
                     Cc::Lt | Cc::Le | Cc::Gt | Cc::Ge => {
                         let (ops, hold, fail) = match cc {
-                            Cc::Lt => ("xmm1, xmm0", "a", "be"),
-                            Cc::Le => ("xmm1, xmm0", "ae", "b"),
-                            Cc::Gt => ("xmm0, xmm1", "a", "be"),
-                            _ => ("xmm0, xmm1", "ae", "b"),
+                            Cc::Lt => (format!("{xc}, {xa}"), "a", "be"),
+                            Cc::Le => (format!("{xc}, {xa}"), "ae", "b"),
+                            Cc::Gt => (format!("{xa}, {xc}"), "a", "be"),
+                            _ => (format!("{xa}, {xc}"), "ae", "b"),
                         };
                         self.line(&format!("ucomisd {ops}"));
                         if *yes == next {
@@ -1149,7 +1161,7 @@ impl E<'_> {
                         }
                     }
                     Cc::Eq => {
-                        self.line("ucomisd xmm0, xmm1");
+                        self.line(&format!("ucomisd {xa}, {xc}"));
                         self.line(&format!("jp {ln}"));
                         if *yes == next {
                             self.line(&format!("jne {ln}"));
@@ -1161,7 +1173,7 @@ impl E<'_> {
                         }
                     }
                     Cc::Ne => {
-                        self.line("ucomisd xmm0, xmm1");
+                        self.line(&format!("ucomisd {xa}, {xc}"));
                         self.line(&format!("jp {ly}"));
                         if *no == next {
                             self.line(&format!("jne {ly}"));

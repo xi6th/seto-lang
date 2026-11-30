@@ -31,11 +31,83 @@ fn fixpoint(f: &mut IrFunc) {
     }
 }
 
+/// The `f64` constants a loop uses (`2.0`, `4.0`) are loaded into registers once, at the start of the function, instead
+/// of being rebuilt (a 64-bit immediate moved through a general register) on every iteration.
+fn hoist_fconsts(f: &mut IrFunc) -> bool {
+    let depth = super::range::loop_depth(f);
+    let mut weight: HashMap<i64, u64> = HashMap::new();
+    for (b, blk) in f.blocks.iter().enumerate() {
+        if depth[b] == 0 {
+            continue;
+        }
+        let w = 10u64.pow(depth[b].min(4));
+        let mut note = |x: &Val| {
+            if let Val::Imm(bits) = x {
+                if *bits != 0 {
+                    *weight.entry(*bits).or_insert(0) += w;
+                }
+            }
+        };
+        for i in &blk.insts {
+            if let Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) = i {
+                note(a);
+                note(c);
+            }
+        }
+        if let Term::FBr(_, a, c, ..) = &blk.term {
+            note(a);
+            note(c);
+        }
+    }
+    let mut ks: Vec<(i64, u64)> = weight.into_iter().collect();
+    ks.sort_by_key(|&(k, w)| (std::cmp::Reverse(w), k));
+    ks.truncate(4);
+    if ks.is_empty() {
+        return false;
+    }
+    let mut regs: HashMap<i64, V> = HashMap::new();
+    let mut movs: Vec<Inst> = Vec::new();
+    for (bits, _) in ks {
+        let r = f.nvregs;
+        f.nvregs += 1;
+        f.vt.push(T::F64);
+        regs.insert(bits, r);
+        movs.push(Inst::Mov(r, Val::Imm(bits)));
+    }
+    let sub = |x: &mut Val| {
+        if let Val::Imm(bits) = x {
+            if let Some(&r) = regs.get(bits) {
+                *x = Val::V(r);
+            }
+        }
+    };
+    for (b, blk) in f.blocks.iter_mut().enumerate() {
+        if depth[b] == 0 {
+            continue;
+        }
+        for i in &mut blk.insts {
+            if let Inst::FBin(_, _, a, c) | Inst::FCmp(_, _, a, c) = i {
+                sub(a);
+                sub(c);
+            }
+        }
+        if let Term::FBr(_, a, c, ..) = &mut blk.term {
+            sub(a);
+            sub(c);
+        }
+    }
+    let mut head = movs;
+    head.append(&mut f.blocks[0].insts);
+    f.blocks[0].insts = head;
+    true
+}
+
 /// A block that ends in `jmp x`, where `x` is a short block with two or more predecessors that ends in a conditional
 /// branch (the tail of an `if`/`else` inside a loop: an increment and the loop test), gets its own copy of `x`: one
 /// taken jump fewer on that path.
 fn dup_tails(f: &mut IrFunc) -> bool {
     let n = f.blocks.len();
+    let depth = super::range::loop_depth(f);
     let mut preds = vec![0usize; n];
     for blk in &f.blocks {
         for s in succs(&blk.term) {
@@ -45,7 +117,8 @@ fn dup_tails(f: &mut IrFunc) -> bool {
     let mut changed = false;
     for b in 0..n {
         let Term::Jmp(x) = f.blocks[b].term else { continue };
-        if x == b || preds[x] < 2 || b == 0 {
+        // only inside loops: elsewhere the copy is code growth for a jump that is taken once
+        if x == b || preds[x] < 2 || b == 0 || depth[b] == 0 || depth[x] == 0 {
             continue;
         }
         let tail = &f.blocks[x];
@@ -150,6 +223,7 @@ pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
         simplify_cfg(f);
     }
     dup_tails(f);
+    hoist_fconsts(f);
     layout(f);
     shrink_wrap(f);
 }
@@ -510,13 +584,39 @@ fn expr_key(i: &Inst) -> Option<String> {
     }
 }
 
-/// Local common-subexpression elimination.
+/// Common-subexpression elimination over extended basic blocks: a block whose only predecessor is another block starts
+/// with the expressions that block had computed (the squares a loop test computes are not computed again in the body).
 fn cse(f: &mut IrFunc) -> bool {
+    type Avail = HashMap<String, (V, Vec<V>)>;
+    let n = f.blocks.len();
+    let mut preds: Vec<Vec<usize>> = vec![vec![]; n];
+    for (b, blk) in f.blocks.iter().enumerate() {
+        for s in succs(&blk.term) {
+            preds[s].push(b);
+        }
+    }
+    // depth-first order from the entry: a block comes after its only predecessor
+    let mut order: Vec<usize> = Vec::new();
+    let mut seen = vec![false; n];
+    let mut stack = vec![0usize];
+    while let Some(b) = stack.pop() {
+        if std::mem::replace(&mut seen[b], true) {
+            continue;
+        }
+        order.push(b);
+        for s in succs(&f.blocks[b].term).into_iter().rev() {
+            stack.push(s);
+        }
+    }
+    let mut out: Vec<Option<Avail>> = vec![None; n];
     let mut changed = false;
-    for b in &mut f.blocks {
+    for b in order.into_iter().chain((0..n).filter(|&x| !seen[x])) {
         // key -> (register holding the value, the registers the key reads)
-        let mut avail: HashMap<String, (V, Vec<V>)> = HashMap::new();
-        for inst in &mut b.insts {
+        let mut avail: Avail = match preds[b].as_slice() {
+            [p] if *p != b => out[*p].clone().unwrap_or_default(),
+            _ => Avail::new(),
+        };
+        for inst in &mut f.blocks[b].insts {
             let key = expr_key(inst);
             let d = def(inst);
             if let (Some(k), Some(d)) = (&key, d) {
@@ -535,6 +635,7 @@ fn cse(f: &mut IrFunc) -> bool {
                 }
             }
         }
+        out[b] = Some(avail);
     }
     changed
 }
