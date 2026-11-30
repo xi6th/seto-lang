@@ -1,0 +1,5 @@
+# expect: integer overflow
+xs: list[i32] = []
+for i in range(500000):
+    xs.append(i32(10000))
+print(sum(xs))

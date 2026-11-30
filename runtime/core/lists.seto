@@ -95,7 +95,7 @@ def merge_sort(data: ptr, n: i64, cmp: ptr, ctx: i64):
     rt_free(tmp)
 
 def sort_list(l: ptr):
-    merge_sort(load64(l + 40), load64(l + 16), addr_of(cmp_val), load64(l + 32))
+    par_merge_sort(load64(l + 40), load64(l + 16), addr_of(cmp_val), load64(l + 32), PAR_SORT_MIN)   # par.seto
 
 @export("rt_list_sort")
 def rt_list_sort(l: ptr):
@@ -284,6 +284,13 @@ def sum_overflow():
 def rt_list_sum_int(l: ptr, bits: i64, is_signed: i64) -> i64:
     n = load64(l + 16)
     data = load64(l + 40)
+    if u64(n) >= PAR_SUM_MIN:                       # a big list: the pool, if it can promise the same answer
+        out = rt_alloc(8)
+        ok = try_par_sum(l, bits, is_signed, out)
+        r = load64(out)
+        rt_free(out)
+        if ok != 0:
+            return r
     if is_signed != 0:
         lo = 0 - (1 << (bits - 1))
         hi = (1 << (bits - 1)) - 1

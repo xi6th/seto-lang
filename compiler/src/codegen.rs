@@ -771,7 +771,7 @@ impl Gen {
             let is_method = method_keys.contains(name);
             let special = matches!(
                 name.as_str(),
-                "isinstance" | "spawn" | "move" | "Some" | "Ok" | "Err" | "cls" | "abs" | "max" | "min" | "sum" | "sorted" | "reversed" | "print" | "range" | "defer" | "panic" | "exit"
+                "isinstance" | "spawn" | "move" | "Some" | "Ok" | "Err" | "cls" | "abs" | "max" | "min" | "sum" | "par_sum" | "sorted" | "reversed" | "print" | "range" | "defer" | "panic" | "exit"
             );
             if special
                 || sig.vslot.is_some()

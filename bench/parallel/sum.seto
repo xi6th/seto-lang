@@ -1,0 +1,9 @@
+# Sum a list of 20 million integers ten times.
+n = 20000000
+xs: list[i64] = []
+for i in range(n):
+    xs.append(i % 1000)
+total = 0
+for r in range(10):
+    total += sum(xs)
+print(total)

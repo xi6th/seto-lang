@@ -1,0 +1,12 @@
+# expect: integer overflow
+xs: list[i64] = []
+for i in range(500000):
+    if i == 8191:
+        xs.append(9223372036854775807)
+    elif i == 8192:
+        xs.append(1)
+    elif i == 8193:
+        xs.append(-1)
+    else:
+        xs.append(0)
+print(sum(xs))

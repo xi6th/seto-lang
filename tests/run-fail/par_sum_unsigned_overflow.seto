@@ -1,0 +1,5 @@
+# expect: integer overflow
+xs: list[u8] = []
+for i in range(500000):
+    xs.append(u8(255))
+print(par_sum(xs))
