@@ -2,6 +2,8 @@
   "Function": { "prefix": "def", "body": ["def ${1:name}(${2:x}: ${3:i64}) -> ${4:i64}:", "\t${0:return x}"], "description": "Function" },
   "Class": { "prefix": "class", "body": ["class ${1:Name}:", "\tdef __init__(self, ${2:x}: ${3:i64}):", "\t\tself.$2 = $2", "", "\tdef ${4:method}(self: ref[$1]) -> ${5:i64}:", "\t\treturn ${0:self.$2}"], "description": "Class with a method" },
   "Mutating method": { "prefix": "defmut", "body": ["def ${1:name}(self: mut[${2:Name}]${3}):", "\t${0:pass}"], "description": "Method that mutates self" },
+  "Parallel loop": { "prefix": "forpar", "body": ["for ${1:i} in parallel(range(${2:n})):", "\t${3:out}[$1] = ${0:$1}"], "description": "for loop whose iterations run on all CPUs; store results with out[i] = ..." },
+  "Parallel loop over elements": { "prefix": "forparx", "body": ["for ${1:x} in parallel(${2:xs}):", "\t${0:total.add($1)}"], "description": "parallel loop over a list of numbers" },
   "Main loop": { "prefix": "forr", "body": ["for ${1:i} in range(${2:10}):", "\t${0:print($1)}"], "description": "for over a range" },
   "For each": { "prefix": "fore", "body": ["for ${1:item} in ${2:items}:", "\t${0:print($1)}"], "description": "for over a collection" },
   "If / else": { "prefix": "ife", "body": ["if ${1:cond}:", "\t${2:pass}", "else:", "\t${0:pass}"], "description": "if / else" },

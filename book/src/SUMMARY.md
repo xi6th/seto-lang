@@ -49,6 +49,7 @@
   - [Channels](ch08-02-channels.md)
   - [Mutex and Atomic](ch08-03-mutex-and-atomic.md)
   - [defer and with](ch08-04-defer-and-with.md)
+  - [Data Parallelism](ch08-05-data-parallelism.md)
 - [The Standard Library](ch09-00-standard-library.md)
   - [String Methods](ch09-01-strings.md)
   - [List Methods](ch09-02-lists.md)

@@ -91,7 +91,7 @@
     },
     "builtin": {
       "name": "support.function.builtin.seto",
-      "match": "\\b(print|len|range|abs|min|max|sum|sorted|reversed|enumerate|zip|map|filter|input|open|assert_eq|clone|append|pop|push|insert|remove|keys|values|items|join|split|strip|format|repr|swap)\\b(?=\\()"
+      "match": "\\b(print|len|range|abs|min|max|sum|par_sum|par_sort|par_threads|parallel|sorted|reversed|enumerate|zip|map|filter|input|open|assert_eq|clone|append|pop|push|insert|remove|keys|values|items|join|split|strip|format|repr|swap)\\b(?=\\()"
     },
     "call": {
       "patterns": [

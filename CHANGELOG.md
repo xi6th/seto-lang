@@ -13,6 +13,18 @@
   `tests/pkg/run.sh` (parallel cases with a counting fake compiler, 30 registry dependencies) and
   `tests/cold_cache.sh` (many `setoc` processes starting at once on a cold runtime cache; the existing
   copy-then-rename publication of the cache holds up, so the compiler is unchanged).
+- Data parallelism. A worker pool in the runtime (one thread per CPU the process may use, created on first use,
+  `SETO_THREADS=n` to choose, `1` for none) and, on it:
+  `for i in parallel(range(n)):` and `for x in parallel(xs):`, which the compiler accepts only when the iterations
+  cannot depend on each other (no assignment to outer variables, stores only as `out[i] = ...`, no mutating calls
+  on outer values, no callee that assigns a global, no function values, lambdas, `return`, `break` or nested
+  parallel loops; see `compiler/src/codegen/parcheck.rs`); `par_sum(xs)` for integer and float lists,
+  `xs.par_sort()`, `par_threads()`; and `sort()`, `sorted()` and `sum()` switch to parallel versions on big lists
+  (20000 and 65536 items) with the same results (stable sort, the integer sum falls back to the sequential loop
+  whenever an overflow could be involved). Only the first thread that stops the program with an error prints its
+  message. Tests: `tests/par` (run at 1, 2, 4, 7 and all threads by `tests/run_par.sh`, `./x par`),
+  `tools/fuzz/fuzz_par.py`, 30 compile-fail and 10 run-fail programs, `tests/runtime/par_pool.seto` and
+  `par_sort.seto`; benchmarks in `bench/parallel`.
 - Memory safety of the concurrency handles: `Channel`, `Atomic` and `Task` no longer take a raw integer handle.
   The constructors' handle parameter and the handle field are private to the prelude (names starting with
   `__` can be used only by the file that defines them, which also makes `self.__x` fields private in
