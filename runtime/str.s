@@ -202,4 +202,107 @@ rt_obj_new:
     ret
 .size rt_obj_new, . - rt_obj_new
 
+# Str *rt_str_from_int(long v rdi), rt_str_from_uint(unsigned long v rdi): the decimal text of v as a new string
+# (str(i), and the {i} of an f-string). The digits are written into a 40-byte buffer on the stack by
+# rt_u64_to_buf (runtime/text.s) and copied into the string, so no temporary heap block is allocated.
+.globl rt_str_from_int
+.type rt_str_from_int, @function
+rt_str_from_int:
+    mov rsi, rdi
+    mov edx, 1                          # signed
+    test rdi, rdi
+    jns .Lfromint_go
+    neg rsi                             # the magnitude (the smallest number negates to itself: 2^63 unsigned)
+    jmp .Lfromint_go
+.size rt_str_from_int, . - rt_str_from_int
+
+.globl rt_str_from_uint
+.type rt_str_from_uint, @function
+rt_str_from_uint:
+    mov rsi, rdi
+    xor edx, edx                        # unsigned: never a minus sign
+    jmp .Lfromint_go
+.size rt_str_from_uint, . - rt_str_from_uint
+
+.Lfromint_go:                           # rsi = the magnitude, edx = 1 when the value was negative-capable
+    push rbx
+    push r12
+    sub rsp, 40                         # two pushes and 40: aligned for the calls; 32 bytes of digits at rsp
+    xor ebx, ebx
+    test edx, edx
+    jz .Lfromint_digits
+    cmp rdi, 0
+    setl bl                             # rbx = 1 when the value is negative
+.Lfromint_digits:
+    lea rdi, [rsp + 32]                 # the digits end here
+    call rt_u64_to_buf
+    test ebx, ebx
+    jz .Lfromint_copy
+    dec rax
+    mov byte ptr [rax], 45              # '-'
+.Lfromint_copy:
+    mov r12, rax                        # the first character
+    lea rbx, [rsp + 32]
+    sub rbx, rax                        # the length
+    mov rdi, rbx
+    call rt_str_alloc
+    mov rbx, rax
+    lea rdi, [rax + 24]
+    mov rsi, r12
+    mov rdx, [rax + 16]
+    call rt_mem_copy
+    mov rax, rbx
+    add rsp, 40
+    pop r12
+    pop rbx
+    ret
+
+# Str *rt_fstr_join(long n rdi, Str **rev rsi): the concatenation of n strings that lie in REVERSE on the machine
+# stack (rev[n-1] is the first piece); the pieces are borrowed. One allocation of the total length, then a copy of
+# each piece.
+.globl rt_fstr_join
+.type rt_fstr_join, @function
+rt_fstr_join:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15                            # five pushes: aligned for the calls
+    mov rbx, rdi                        # n
+    mov r12, rsi                        # rev
+    xor r13d, r13d                      # the total length
+    xor ecx, ecx
+.Lfjoin_sum:
+    cmp rcx, rbx
+    jae .Lfjoin_alloc
+    mov rax, [r12 + rcx*8]
+    add r13, [rax + 16]
+    inc rcx
+    jmp .Lfjoin_sum
+.Lfjoin_alloc:
+    mov rdi, r13
+    call rt_str_alloc
+    mov r14, rax                        # the result
+    lea r15, [rax + 24]                 # where the next piece goes
+.Lfjoin_copy:
+    test rbx, rbx
+    jz .Lfjoin_done
+    dec rbx                             # the pieces from rev[n-1] down to rev[0]
+    mov rax, [r12 + rbx*8]
+    mov rdx, [rax + 16]
+    lea rsi, [rax + 24]
+    mov rdi, r15
+    add r15, rdx
+    call rt_mem_copy
+    jmp .Lfjoin_copy
+.Lfjoin_done:
+    mov rax, r14
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.size rt_fstr_join, . - rt_fstr_join
+
 .section .note.GNU-stack,"",@progbits

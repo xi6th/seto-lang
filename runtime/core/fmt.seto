@@ -350,8 +350,9 @@ def rt_fmt_str(s: ptr, fill: i64, align: i64, width: i64, prec: i64) -> ptr:
     return fm_compose(fm_mode(0, False, 60), p, n, fill, align, width)
 
 # Concatenate n strings that are laid out in REVERSE on the machine stack.
-@export("rt_fstr_join")
-def rt_fstr_join(n: i64, rev: ptr) -> ptr:
+# Assembly (runtime/str.s: rt_fstr_join); this is the reference.
+@export("rt_fstr_join_ref")
+def fstr_join_ref(n: i64, rev: ptr) -> ptr:
     total = 0
     i = 0
     while i < n:
