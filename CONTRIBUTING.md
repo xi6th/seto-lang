@@ -66,7 +66,9 @@ library/             the language's own library, written in Seto
   std/stdlib.seto           assert, string and list helpers on top of the runtime
 runtime/             what every program links with
   core/*.seto               the runtime written in Seto: allocator, process, objects, strings, lists, dicts, numbers, I/O, tasks
-  *.s                       hand-written assembly: `_start`, `rt_clone`, the SSE2 memory routines, list fast paths
+  *.s                       hand-written assembly: `_start`, `rt_clone`, the SSE2 memory routines, list fast paths, and the
+                            hot routines of the allocator, strings, dicts and sorting (each with a Seto reference and a
+                            differential test in tests/runtime/asm_*.seto; see docs/RUNTIME.md)
 tools/
   seto/                     the seto package manager (toml, semver, resolver, lock file, registry)
   fuzz/  testgen/           fuzzers (optimizer, IR, ownership) and generators of the committed tests

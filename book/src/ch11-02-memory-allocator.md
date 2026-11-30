@@ -199,7 +199,8 @@ and in worklist order beyond it.)
 ## The allocator
 
 Under `rt_drop` is `rt_free`, and under every constructor is `rt_alloc`. They are in
-`runtime/core/mem.seto`, about 250 lines. The design aims at one thing: **the common case, an allocation
+`runtime/core/mem.seto`, about 250 lines, which hold the complete logic; the common case of each is also written
+in assembly in `runtime/alloc.s`, which jumps to the Seto code for everything else. The design aims at one thing: **the common case, an allocation
 in a single-threaded program that reuses a block just freed, should be a few instructions.**
 
 ### Size classes
@@ -254,11 +255,14 @@ out**. The next request of the same class takes it straight back.
 
 ### The fast path
 
-Here is `rt_alloc`, as written in the runtime:
+Here is the Seto version of `rt_alloc` (`rt_alloc_slow` in the runtime, the complete logic and the reference).
+The assembly `rt_alloc` of `runtime/alloc.s` does exactly the steps of its "common case, inline" part, in a dozen
+instructions without a stack frame, and jumps to this function for a request over 1024 bytes, for a program with
+several threads, for an empty free list, and for anything odd:
 
 ```text
-@export("rt_alloc")
-def rt_alloc(n: i64) -> ptr:
+@export("rt_alloc_slow")
+def alloc_entry(n: i64) -> ptr:
     if n > 1024:
         if n > 262144:
             return big_alloc(n)

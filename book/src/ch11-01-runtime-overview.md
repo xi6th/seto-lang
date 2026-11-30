@@ -18,8 +18,8 @@ The runtime is:
 
 * about **8,000 lines of Seto** in `runtime/core/*.seto`, which compile to more than 230 exported functions
   whose names start with `rt_` (`rt_alloc`, `rt_free`, `rt_print_str`, `rt_list_append`, `rt_spawn`, ...);
-* about **400 lines of hand-written assembly** in four files, `runtime/start.s`, `thread.s`, `mem.s` and
-  `fast.s`;
+* about **1,500 lines of hand-written assembly** in ten files: `runtime/start.s`, `thread.s`, `mem.s`,
+  `fast.s` and six files of hot routines (`alloc.s`, `str.s`, `text.s`, `buf.s`, `dict.s`, `sort.s`);
 * **embedded in the compiler**: `setoc` contains the runtime sources as text, compiles them when needed,
   and links the result into every program it builds.
 
@@ -65,6 +65,7 @@ runtime/
   thread.s             rt_clone (start a thread) and the per-thread register
   mem.s                SSE2 routines under memcpy, memmove, memset, memcmp, memchr
   fast.s               the hot paths of list indexing, append and length
+  alloc.s str.s text.s buf.s dict.s sort.s    hot routines: allocator, strings, text, buffers, dicts, sorting
 ```
 
 The Seto files form **one compilation unit**: names are global, so a function in `fmt.seto` may call any
@@ -281,7 +282,8 @@ copies, compares or prints an object of that type: its name, kind, variants, the
 
 ## The hand-written assembly
 
-Four files are assembly, each for a reason that Seto itself cannot satisfy:
+Ten files are assembly. Two are there for a reason that Seto itself cannot satisfy, and the other eight because the
+compiler's output for a small hot function is measurably slower than a hand-written version:
 
 * **`start.s`**: the entry point above. The kernel does not call `_start` like a function, so no Seto
   function could be it.
@@ -298,6 +300,14 @@ Four files are assembly, each for a reason that Seto itself cannot satisfy:
   three-line functions, so the first few instructions are hand-written and everything unusual jumps to the
   Seto function of the same job (`rt_list_get_slow` handles a negative index or an error). Page 5
   describes the optimizer that makes this unnecessary in compiled loops.
+* **`alloc.s`, `str.s`, `text.s`, `buf.s`, `dict.s` and `sort.s`**: the routines that a sampling profile of
+  string, object, dictionary and sorting programs showed at the top. The allocator's common case (a small
+  block, one thread, a block on the free list) is a dozen instructions; string construction and equality skip
+  the frames of the compiled versions; integers are turned into digits two at a time without a division;
+  dictionary lookup hashes and compares inline; a list of integers is sorted by a radix sort. Each routine
+  keeps its Seto version as the reference, hands everything unusual to it, and has a test in
+  `tests/runtime/asm_*.seto` that runs both on boundary sizes and random inputs. `docs/RUNTIME.md` lists them
+  with the measured speedups (for example `str(i)` is about 7x and a million-integer sort about 8x faster).
 
 ## How the runtime gets into your program
 
