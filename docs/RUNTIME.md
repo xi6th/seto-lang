@@ -3,8 +3,11 @@
 A Seto program is machine code from the first instruction to the last. The compiler writes x86-64
 assembly for your program; the **runtime** is the library of functions that code calls: memory,
 strings, lists, printing, the process, threads. The runtime is written in Seto too, compiled by the same compiler, and linked with nothing but `ld`:
-no libc, no C++, no `g++`. The only hand-written assembly is `start.s` (`_start`), `thread.s` (`rt_clone`
-and the per-thread register), `mem.s` (the memory routines) and `fast.s` (the hot list paths).
+no libc, no C++, no `g++`. The hand-written assembly is `start.s` (`_start`), `thread.s` (`rt_clone`
+and the per-thread register), `mem.s` (the memory routines), `fast.s` (the hot list paths) and six files of hot
+routines that replaced compiled Seto where the compiler's output was measurably slower (`alloc.s`, `str.s`,
+`text.s`, `buf.s`, `dict.s`, `sort.s`; see "Hand-written assembly" below). Each has its Seto version kept as the
+reference that a differential test compares it with.
 
 ## Layout
 
@@ -31,6 +34,12 @@ runtime/
   thread.s             rt_clone (start a thread), the per-thread register (rt_tls_*), a weak rt_drop
   mem.s                rt_mem_copy/move/set/cmp/chr: the SSE2 routines under the memory intrinsics
   fast.s               the fast paths of rt_list_get, rt_list_append and the length functions
+  alloc.s              rt_alloc / rt_free / rt_drop fast paths, the live-object counter
+  str.s                rt_str_alloc, rt_mkstr, rt_str_concat, rt_str_eq, rt_obj_new, str(int), the f-string join
+  text.s               integer to decimal, s.split(), substring search (rt_mem_find)
+  buf.s                the append paths of the output buffer
+  dict.s               dictionary hashing and lookup
+  sort.s               the radix sort of integer lists
   rt.cpp               the start-up glue of a program linked with libc (the only C++ left)
 tests/runtime/         tests of the low-level layer and of the runtime, linked without libc
 ```
@@ -243,10 +252,38 @@ blocks above 32 KiB it was 13x slower.
 `rt_print_str`, `rt_print_int`, `rt_print_uint`, `rt_print_bool`, each as a single `write` so lines from
 different threads never mix.
 
-### Hand-written assembly (`mem.s`, `fast.s`, `thread.s`, `start.s`)
+### Hand-written assembly (`mem.s`, `fast.s`, `alloc.s`, `str.s`, `text.s`, `buf.s`, `dict.s`, `sort.s`, `thread.s`, `start.s`)
 
-`mem.s` and `fast.s` are appended to the assembly of the Seto runtime (`compile_runtime_sources`), so they
-are always linked and `--emit-runtime` shows them.
+All of these except `start.s` and `thread.s` are appended to the assembly of the Seto runtime
+(`compile_runtime_sources`), so they are always linked and `--emit-runtime` shows them.
+
+**The rule for hand-written code.** Assembly is written only where profiling shows the compiler's output is
+much slower (`tools/accuracy/sample_profile.py` is a sampling profiler for Seto programs; `bench/micro` times
+the runtime operations). Every routine
+keeps its Seto version as the reference: the fast path handles the common case and jumps, with the arguments and
+the state untouched, to the Seto function of the same job (`rt_alloc_slow`, `rt_free_slow`, `rt_drop_slow`,
+`rt_buf_append_slow`, `rt_dict_find_slow`), or the Seto version is renamed `*_ref`. A differential test in
+`tests/runtime/asm_*.seto` runs both on boundary sizes and random inputs and requires the same result
+(`tests/runtime/run_one.sh NAME` runs one test). The routines are System V functions that preserve `rbx`, `rbp`
+and `r12` to `r15` (the register allocator keeps values there across calls), keep the stack 16-byte aligned at
+every `call`, and have `.type` / `.size` so a profiler can name them. Floats are passed as raw bits as everywhere
+else. A routine may rely on the Seto global names `seto_g_THREADED`, `seto_g_POISON`, `seto_g_FREE_LISTS` and
+`seto_g_LIVE`.
+
+| File | Routines | Why it is faster | Measured (before / after) |
+|---|---|---|---|
+| `text.s` | `rt_u64_to_buf` | two digits per step, division by multiplication (the Seto loop did a 64-bit `div` per digit) | `str(i)` 0.33 s / 0.05 s |
+| `alloc.s` | `rt_alloc`, `rt_free`, `rt_drop`, `rt_live_inc/dec` | a dozen instructions for the small-block, one-thread case instead of a frame and helper calls; the leak counter is a plain add until a second thread exists (it was a locked add, about 20 cycles, per allocation and per drop) | 8M objects 0.29 s / 0.10 s |
+| `str.s` | `rt_str_alloc`, `rt_mkstr`, `rt_str_concat`, `rt_str_eq`, `rt_obj_new`, `rt_str_from_int/uint`, `rt_fstr_join` | no frames or spills around three real calls; digits go to a stack buffer, not a heap block; equality uses overlapping loads and SSE2 | concatenation 0.25 s / 0.10 s |
+| `buf.s` | `rt_buf_append`, `rt_buf_append_str`, `rt_buf_push8` | the fits-in-the-room case inline, tail call into `rt_mem_copy` | `split` + `join` 0.46 s / 0.16 s (with the split routine) |
+| `text.s` | `rt_str_split_ws`, `rt_mem_find` | the whitespace scan inline (the Seto loop called a function per byte); sixteen start positions per step for the search | find in 5.7 KB 0.07 s / 0.03 s |
+| `dict.s` | `rt_hash_key`, `rt_dict_find` | hash and key comparison inlined in the probe loop; strings hash eight bytes at a time (the entries stay in insertion order, so the hash is free to change) | int keys 0.35 s / 0.20 s, string keys 0.14 s / 0.07 s |
+| `sort.s` | `rt_sort_words` | an eight-pass byte radix sort for lists of integers instead of a merge sort that calls a comparison through a pointer | 1M integers 0.15 s / 0.02 s |
+
+(Times are `bench/micro/run.py --vs`, minimum CPU time of 11 runs pinned to one core; the full table is in
+`bench/RESULTS.md`.) Tried and not done: float printing (`bench/micro/float_to_text`) spends its time in the
+bignum arithmetic of the exact shortest-digits algorithm, so the fix is a different algorithm (Ryu or Grisu
+with a bignum fallback), not assembly; the memory routines of `mem.s` were measured against glibc when they were written (see above) and left alone.
 
 * **`mem.s`** is what the memory intrinsics call. Small sizes use two overlapping loads and stores (every
   load comes before the first store, which is what makes the small cases of `memmove` safe), sizes up to 511

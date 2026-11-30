@@ -1,5 +1,37 @@
 # Benchmark results
 
+## Runtime routines in assembly
+
+`bench/micro/run.py --vs OLD_SETOC` builds each runtime microbenchmark (`bench/micro/*.seto`) with this compiler and
+with an older one, alternates their runs pinned to one core, and reports the minimum CPU time of 11 runs. "Before"
+is the compiler at `2460964`, before any of the routines in `docs/RUNTIME.md` ("Hand-written assembly") existed.
+The checksum each program prints must be identical.
+
+| benchmark | what it does | before (s) | after (s) | speedup |
+|---|---|---:|---:|---:|
+| alloc_strings | `str(i)` 3M times | 0.323 | 0.043 | **7.46x** |
+| list_sort | sort 1M integers | 0.147 | 0.019 | **7.59x** |
+| int_to_text | 2M f-strings with two integers | 0.500 | 0.093 | **5.40x** |
+| alloc_objects | create and drop 8M two-field instances | 0.290 | 0.098 | **2.96x** |
+| str_split_join | `split()` and `"-".join` of a 20-word line, 300k times | 0.455 | 0.164 | **2.78x** |
+| str_concat | five-piece string concatenation, 2M times | 0.250 | 0.102 | **2.45x** |
+| str_find_long | `find` in a 5.7 KB text, 60k times | 0.074 | 0.034 | **2.20x** |
+| dict_str | 2M lookups of 100k string keys | 0.142 | 0.071 | **1.99x** |
+| mem_sizes | copy 8 B to 64 KB with slices | 0.036 | 0.019 | **1.88x** |
+| dict_int | 3M lookups in a 1M-entry dict | 0.346 | 0.199 | **1.74x** |
+| str_find | `find` in a 100-byte text, 3M times | 0.063 | 0.044 | **1.44x** |
+| str_eq_sizes | string equality at 4, 12, 24, 100 and 1000 bytes | 0.293 | 0.211 | **1.39x** |
+| str_cmp | 300k x 1000 x 28 string comparisons | 0.098 | 0.084 | 1.16x |
+| float_to_text | 500k f-strings of a float | 1.229 | 1.191 | 1.03x |
+
+Where the time went (from `tools/accuracy/sample_profile.py`, a ptrace sampling profiler): `str(i)` spent 59% in
+the digit loop (a 64-bit `div` per digit); every object paid two locked adds on the leak counter; `split()` called a
+function per byte; the integer sort spent 98% in the merge sort's indirect comparison calls. `float_to_text` is
+unchanged on purpose: 80% of its time is the bignum arithmetic of the exact shortest-digits algorithm, which needs a
+different algorithm (Ryu or Grisu with a bignum fallback), not assembly. The compiled-code benchmarks below
+(`class_calls`, `list_ops`, `string_build`, `match_heavy`) did not change: they spend their time in generated loops
+(or, for `string_build`, in `rt_mem_copy`, which was already assembly).
+
 ## Current standing against C
 
 `bench/run.sh`: pinned to one CPU, 15 interleaved runs, minimum (median) CPU seconds. `seto` is the default

@@ -36,6 +36,14 @@
   allowed). A thread reading a global that main replaced could use freed memory.
 - The allocator rejects negative and overflowing sizes (`rt_calloc` count * size, `rt_realloc`, huge blocks)
   with a message instead of wrapping around.
+- Hot runtime routines in assembly, each with its Seto version kept as the reference and a differential test:
+  `rt_alloc` / `rt_free` / `rt_drop` fast paths and a leak counter that is a plain add until a second thread exists
+  (`alloc.s`), string construction, equality, `str(int)` and the f-string join (`str.s`), integer to decimal, `split()`
+  and substring search (`text.s`), buffer appends (`buf.s`), dict hashing and lookup (`dict.s`) and a radix sort of
+  integer lists (`sort.s`). `str(i)` 7x, integer `list.sort()` 8x, objects 3x, string concatenation 2.5x, `split` + `join`
+  2.8x, dict lookups 1.7 to 2x (`bench/RESULTS.md`). New: `bench/micro` (runtime microbenchmarks with an A/B runner),
+  `tools/accuracy/sample_profile.py` (sampling profiler), `tests/runtime/run_one.sh`, `tests/runtime/asm_*.seto`.
+  Behaviour change: strings hash with a new function (dict iteration order is insertion order, so nothing visible).
 - Fixes: `try_()` inside a `for`/`while` loop no longer leaks the empty `Ok`/`Some` shell once per iteration;
   `.clone()` of a function value copies it like an object (it copied the pointer and freed it twice);
   `match move(x):` records the move at compile time, so a later use of `x` is a compile error (it was a run-time
