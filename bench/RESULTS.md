@@ -26,6 +26,24 @@ Machine: Intel Core i7-10750H @ 2.60 GHz (12 threads), Linux 6.12, gcc `-O2`, Py
 Date: 2026-11-27. Times are the best of 3 runs, in seconds. `bench/run.sh [--no-opt]` reproduces them.
 The Python column runs a smaller input and is scaled up, so it is only a rough comparison.
 
+## Data parallelism (bench/parallel)
+
+`bench/parallel/run.sh`: each program with `SETO_THREADS=1` (everything sequential, no thread created) and with
+all 12 hardware threads of the i7-10750H (6 cores), best of 3 wall-clock seconds. The answers are identical.
+
+| program | what it does | 1 thread | 12 threads | speedup |
+|---|---|---:|---:|---:|
+| mandelbrot | 1200 x 1200 points, 300 iterations, one row per iteration of a `parallel` loop | 0.895 | 0.118 | 7.6x |
+| map | `out[i] = f(xs[i])` over 4 million floats (sqrt, sin, cos, log), a `parallel` loop | 1.561 | 0.275 | 5.7x |
+| sort | `xs.sort()` of 5 million integers (the automatic parallel sort) | 0.813 | 0.175 | 4.6x |
+| sum | `sum(xs)` of 20 million integers, ten times (the automatic parallel sum) | 0.477 | 0.122 | 3.9x |
+
+The thresholds at which `sort()` and `sum()` leave one thread were chosen from measurements of the time per
+call (microseconds, 1 thread / 12 threads): sorting 8000 integers 715 / 281, 16000 1585 / 1414, 32000 3319 /
+1659, 64000 7170 / 2297, 256000 32583 / 7416, so `PAR_SORT_MIN` is 20000; `par_sum` of 20000 integers 32 / 37,
+50000 82 / 61, 100000 169 / 32, 800000 1352 / 274, so `PAR_SUM_MIN` is 65536. The sum is memory-bound, which is
+why it scales less than the sort.
+
 ## Before and after the peephole optimizer
 
 Two back-to-back runs of the same build (`--no-opt` is the original code generator output):

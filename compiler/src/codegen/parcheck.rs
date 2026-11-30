@@ -425,9 +425,10 @@ impl<'a> Checker<'a> {
     fn call_writes_global(&self, what: &str, starts: &[&str], line: usize) -> R {
         for s in starts {
             if let Some((g, f)) = self.writes_global(s) {
+                let how = if f == *s { String::new() } else { format!(" reaches '{f}', and '{f}'") };
                 return self.err(
                     line,
-                    &format!("it calls {what}, which reaches '{f}', and '{f}' assigns the global variable '{g}'; a function called from a parallel body may only read globals"),
+                    &format!("it calls {what}, which{how} assigns the global variable '{g}'; a function called from a parallel body may only read globals"),
                 );
             }
         }

@@ -606,6 +606,54 @@ ping-pong over capacity-one channels, 100000 round trips: 0.70 s (was 0.82 s); o
 consumer over an unbounded channel, a million words: 0.17 s (0.22 s); a `Mutex` contended by eight
 tasks: 0.30 s (0.68 s); 20000 spawn-and-join rounds: 0.39 s (0.46 s).
 
+### The worker pool (`core/conc.seto`, `core/par.seto`)
+
+Data parallelism (`for i in parallel(range(n))`, `par_sum`, `par_sort`, and `sort()`, `sorted()`, `sum()` on big
+lists) runs on a pool of worker threads that lives in `conc.seto`.
+
+* **Start and size.** The pool starts on the first parallel call (`pool_ensure`, under a start mutex). The thread
+  count is the number of CPUs in the process's affinity mask (`sched_getaffinity`, syscall 204), capped at 64, or
+  `SETO_THREADS=n` when that is set; the pool has that many threads *including the caller*, so it creates
+  `threads - 1` workers. One thread means state 2 ("sequential only"): nothing is created and every call runs
+  its code on the caller. The workers are ordinary `clone` threads (the stack cache and `rt_clone` of the tasks,
+  each with a thread-local block) that are *not* in the task table, so `rt_wait_all` can join the user's tasks
+  first and then `pool_shutdown` stops and joins the workers.
+* **A job** is `rt_par_for(code, env, lo, hi)`: call `code(env, a, b)` for chunks `[a, b)` of `[lo, hi)`. The job
+  record is a few words of the pool block (`POOL`): code, environment, `lo`, count `n`, chunk size and an atomic
+  cursor. Chunk size is `n / (8 * threads)` (at least 1), taken from the cursor with `atomic_add`, so a thread
+  that finishes early simply takes more. The caller publishes the job (stores, then a bump of the 32-bit sequence
+  word and a futex wake of all workers), takes chunks itself, then waits until the `pending` word, which every
+  worker decrements once per job, reaches 0. Workers and the caller spin about 4000 pauses before sleeping on
+  the futex, because the next job usually follows at once.
+* **One job at a time.** `P_JOB_MU` is taken with a compare-and-swap, never waited for. A parallel call that does
+  not get it (another thread's job is running, or this is the caller of a job whose chunk started a nested loop),
+  that is made on a worker (thread-local word 1 is set on workers), or that has one iteration or none, runs
+  `code(env, lo, hi)` directly. That makes nesting and concurrent callers safe without any waiting.
+* **Allocation and leaks.** Starting the pool calls `rt_alloc_set_threaded()`. The pool's own memory is not
+  counted in `LIVE` (it is not a language object) and is freed at shutdown, so `SETO_DEBUG_LEAKS=1` reports
+  nothing for it.
+* **Failure.** A trap or panic inside a chunk calls `rt_fatal`, `rt_die` or `rt_panic`, which print the message
+  and `exit_group` the whole process. Several threads can fail at once, so those three first call `die_enter()`:
+  only the first thread to arrive prints and exits, the others sleep until the process ends.
+
+`par.seto` builds on `rt_par_for`:
+
+* **Sort.** `par_merge_sort(data, n, cmp, ctx, min)` (the list methods use `PAR_SORT_MIN` = 20000): one sorted
+  chunk per thread (the count rounded up to a power of two, with the sequential `merge_sort` per chunk), then
+  `log2(chunks)` merge rounds ping-ponging between the list and a scratch buffer. Each pair merge is cut into
+  slices found by *co-ranking* (a binary search for how many of the first `k` outputs come from the left run),
+  so every thread has work even in the last round. The left run wins ties, so the sort is stable and its result
+  is the sequential result.
+* **Integer sum.** Blocks of 8192 items give (sum, lowest prefix, highest prefix) computed with overflow checks;
+  the blocks are then combined in order, checking that `running + lowest` and `running + highest` stay inside the
+  type's range. If any check fails, the parallel answer is discarded and the sequential loop runs, which stops
+  at exactly the item where the sequential `sum` always did. `sum()` uses this from `PAR_SUM_MIN` = 65536 items.
+* **Float sum.** `par_sum` on floats adds the same 8192-item blocks left to right and then the block sums in
+  order, so the answer is independent of the thread count. `sum()` of floats stays sequential.
+
+The compiler side is `compiler/src/codegen/parcheck.rs` (what a parallel body may do) and `parallel.rs` (the body
+becomes a closure that borrows its captures; the loop calls `rt_par_for` with its code pointer).
+
 ## Adding a runtime function
 
 1. Write it in the right `runtime/core/*.seto` file (or a new one: add it to `RT_SETO` in

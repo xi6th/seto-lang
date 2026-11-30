@@ -342,6 +342,12 @@ main.seto: error: line 2: a list of bool cannot be sorted (only integers, floats
 
 The methods always sort ascending; for descending order, sort and then reverse.
 
+`sort()` and `sorted()` use all CPUs by themselves for lists of 20,000 items or more, with the same result as
+the sequential sort (it is stable), and `xs.par_sort()` asks for the parallel sort for any list above a few
+thousand items. `sum()` does the same for integer lists of 65,536 items or more, and `par_sum(xs)` is the
+explicit form (it also adds floats, in a fixed order that does not depend on the number of threads). See
+[Data Parallelism](ch08-05-data-parallelism.md).
+
 ### Copying
 
 Assigning a list to another variable does not copy it. It *moves* it, as every owned value moves, and the

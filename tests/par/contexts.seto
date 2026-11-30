@@ -1,0 +1,77 @@
+# Where a parallel loop can appear: in a method that reads the object, in a loop that runs it many times, in a
+# generic function, inside a branch, and in tasks that all start parallel loops at once (the pool serves one of
+# them, the others run their loops on their own thread, with the same result).
+class Table:
+    def __init__(self, k: i64):
+        self.k = k
+        self.name = "table"
+
+    def fill(self, out: mut[list[i64]]):
+        for i in parallel(range(len(out))):
+            out[i] = i * self.k + len(self.name)
+
+t = Table(3)
+cells: list[i64] = []
+for i in range(1000):
+    cells.append(0)
+t.fill(cells)
+print(cells[0], cells[1], cells[999], sum(cells))
+
+# many short parallel loops, each with a closure made and dropped
+acc = 0
+buf: list[i64] = []
+for i in range(64):
+    buf.append(0)
+for round in range(300):
+    for i in parallel(range(64)):
+        buf[i] = i + round
+    acc += buf[0] + buf[63]
+print(acc)
+
+# in a generic function
+def apply_scale[T](xs: ref[list[T]], out: mut[list[T]], k: T):
+    for i in parallel(range(len(xs))):
+        out[i] = xs[i] * k
+
+ints: list[i64] = [1, 2, 3, 4, 5]
+iout: list[i64] = [0, 0, 0, 0, 0]
+apply_scale(ints, iout, 10)
+floats: list[f64] = [0.5, 1.5]
+fout: list[f64] = [0.0, 0.0]
+apply_scale(floats, fout, 4.0)
+print(iout, fout)
+
+# inside a branch and with a body that returns early from a nested loop of its own
+flag = True
+res: list[i64] = []
+for i in range(50):
+    res.append(0)
+if flag:
+    for i in parallel(range(50)):
+        found = -1
+        for j in range(10):
+            if (i + j) % 7 == 0:
+                found = j
+                break
+        res[i] = found
+print(res[0], res[1], res[6], sum(res))
+
+# loops started from several tasks at once
+def worker(total: Atomic, seed: i64):
+    part: list[i64] = []
+    for i in range(500):
+        part.append(0)
+    for i in parallel(range(500)):
+        part[i] = (i * seed) % 101
+    s = 0
+    for v in part:
+        s += v
+    total.add(s)
+
+total = Atomic(0)
+tasks: list[Task] = []
+for k in range(1, 7):
+    tasks.append(spawn(worker, total.share(), k))
+for tk in tasks:
+    tk.join()
+print(total.get())

@@ -43,6 +43,9 @@ subject of this chapter:
 * A `Channel` carries values from one thread to another.
 * A `Mutex` lets threads take turns changing one shared value, and an `Atomic` is a shared counter.
 * `defer` and `with` make sure cleanup happens however a function ends.
+* Data parallelism, the last page, runs the *same* work on many elements at once with
+  `for i in parallel(range(n)):`, and sorts and adds big lists on every core, with the same answers whatever the
+  number of CPUs.
 
 ## Why concurrent programs are hard, and what Seto does about it
 
