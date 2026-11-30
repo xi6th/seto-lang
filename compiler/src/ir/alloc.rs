@@ -260,7 +260,9 @@ pub fn allocate(f: &IrFunc) -> Alloc {
             alive[u] = true;
         }
         for i in blk.insts.iter().rev() {
-            if matches!(i, Inst::Call(..)) {
+            // the slow paths of list access (COLD_CALLS) keep every register: the emitter saves and restores the
+            // allocated caller-saved ones around them, so values may live in any register across them
+            if matches!(i, Inst::Call(_, s, _) if !super::opt::COLD_CALLS.contains(&s.as_str())) {
                 for (v, &a) in alive.iter().enumerate() {
                     if a && def(i) != Some(v) {
                         crossing[v] = true;

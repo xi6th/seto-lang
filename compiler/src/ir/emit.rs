@@ -40,6 +40,8 @@ struct E<'a> {
     defs: Vec<usize>,
     /// The block that ends in a test whose flags the branch uses directly: the condition for `yes`.
     fused: Option<&'static str>,
+    /// How many loops enclose each block.
+    depth: Vec<u32>,
 }
 
 pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
@@ -58,7 +60,7 @@ pub fn emit(f: &IrFunc, a: &Alloc) -> Compiled {
             reads[u] += 1;
         }
     }
-    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None };
+    let mut e = E { f, a, out: String::new(), labels: 0, needs_ovf: false, needs_div0: false, wrap: None, defer_frame: false, consts: choose_consts(f, a), live_out: super::alloc::liveness(f).live_out, at: (0, 0), reads, defs, fused: None, depth: super::range::loop_depth(f) };
     e.function();
     Compiled { text: e.out, msgs: f.msgs.clone(), needs_ovf: e.needs_ovf, needs_div0: e.needs_div0 }
 }
@@ -243,7 +245,7 @@ impl E<'_> {
 
     fn function(&mut self) {
         let f = self.f;
-        let slots = self.a.nspill + self.a.saved.len();
+        let slots = self.a.nspill + self.a.saved.len() + self.cold_regs().len();
         let frame = (slots * 8).div_ceil(16) * 16;
         let _ = writeln!(self.out, "{}:", f.sym);
         self.wrap = self.check_wrap();
@@ -343,6 +345,38 @@ impl E<'_> {
         }
     }
 
+    /// The caller-saved registers some value lives in: the ones saved around a slow-path call (`opt::COLD_CALLS`).
+    fn cold_regs(&self) -> Vec<&'static str> {
+        if !self.f.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, Inst::Call(_, s, _) if super::opt::COLD_CALLS.contains(&s.as_str())))) {
+            return Vec::new();
+        }
+        let mut regs: Vec<&'static str> = Vec::new();
+        for l in &self.a.loc {
+            if let Loc::Reg(r) = l {
+                if !super::alloc::CS.contains(r) && !regs.contains(r) {
+                    regs.push(r);
+                }
+            }
+        }
+        regs.sort();
+        regs
+    }
+
+    /// Save (`restore` false) or restore every register of `cold_regs` to its slot behind the spills and the saved registers.
+    fn cold_move(&mut self, restore: bool) {
+        let base = self.a.nspill + self.a.saved.len();
+        for (k, r) in self.cold_regs().into_iter().enumerate() {
+            let m = mem(base + k);
+            let line = match (r.starts_with("xmm"), restore) {
+                (false, false) => format!("mov {m}, {r}"),
+                (false, true) => format!("mov {r}, {m}"),
+                (true, false) => format!("movsd {m}, {r}"),
+                (true, true) => format!("movsd {r}, {m}"),
+            };
+            self.line(&line);
+        }
+    }
+
     fn save_regs(&mut self) {
         for (j, r) in self.a.saved.clone().into_iter().enumerate() {
             let m = mem(self.a.nspill + j);
@@ -364,6 +398,9 @@ impl E<'_> {
             }
             for i in &blk.insts {
                 if super::alloc::uses(i).into_iter().chain(super::alloc::def(i)).any(spilled) {
+                    return false;
+                }
+                if matches!(i, Inst::Call(_, s, _) if super::opt::COLD_CALLS.contains(&s.as_str())) {
                     return false;
                 }
             }
@@ -640,6 +677,10 @@ impl E<'_> {
                 }
             }
             Inst::Call(d, sym, args) => {
+                let cold = super::opt::COLD_CALLS.contains(&sym.as_str());
+                if cold {
+                    self.cold_move(false);
+                }
                 // f64 arguments travel as raw bits in the integer argument registers
                 let mut moves: Vec<(&'static str, Src)> = Vec::new();
                 let mut xmoves: Vec<(&'static str, &'static str)> = Vec::new();
@@ -654,6 +695,9 @@ impl E<'_> {
                     self.line(&format!("movq {g}, {x}"));
                 }
                 self.line(&format!("call {sym}"));
+                if cold {
+                    self.cold_move(true);
+                }
                 if let Some(d) = d {
                     if self.is_f(*d) {
                         match self.a.loc[*d] {
@@ -1044,6 +1088,11 @@ impl E<'_> {
                 let (ly, ln) = (self.block_label(*yes), self.block_label(*no));
                 if *yes == next {
                     self.line(&format!("j{inv} {ln}"));
+                } else if *no != next && self.depth[*no] > self.depth[*yes] {
+                    // neither follows: the conditional jump goes to the one in the deeper loop (the loop's own
+                    // header, normally), so that an iteration costs one taken branch
+                    self.line(&format!("j{inv} {ln}"));
+                    self.line(&format!("jmp {ly}"));
                 } else {
                     self.line(&format!("j{sfx} {ly}"));
                     if *no != next {

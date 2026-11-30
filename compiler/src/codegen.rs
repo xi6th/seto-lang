@@ -586,12 +586,13 @@ impl Gen {
         let others = text[main_len..].to_string(); // everything but main
         for (k, o) in outlines.into_iter().enumerate() {
             let marker = format!("    #OUTLINE{k}#\n");
-            let shared = o.globals.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)) || mentions_symbol(&extra, &Self::global_sym(g)))
-                || o.read_only.iter().any(|g| mentions_symbol(&others, &Self::global_sym(g)));
+            // Another outlined loop may use the same globals: each loads them on entry and stores them on exit, and
+            // the loops never run at the same time. A function that `main` calls may not (it could run in the middle
+            // of this loop and see a stale value), so only the functions of the program count here.
+            let shared = o.globals.iter().chain(&o.read_only).any(|g| mentions_symbol(&others, &Self::global_sym(g)));
             if shared {
                 if std::env::var("SETOC_IR_DEBUG").is_ok() {
-                    eprintln!("loop {k} not outlined: shares {:?} / {:?}", o.globals, o.read_only);
-                    for g in o.globals.iter().chain(&o.read_only) { if let Some(i) = others.find(&Self::global_sym(g)) { eprintln!("  others[{i}]: {:?}", &others[i.saturating_sub(200)..(i + 80).min(others.len())]); } }
+                    eprintln!("loop {k} not outlined: a function shares {:?} / {:?}", o.globals, o.read_only);
                 }
                 text = text.replace(&marker, &o.orig);
             } else {

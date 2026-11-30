@@ -3,14 +3,14 @@
 
 Each workload exists as NAME.seto, NAME.cpp, NAME.rs and NAME.py and prints the same answer. This script
 compiles them, checks that every language printed the same answer, then times each program (best of N runs,
-pinned to one CPU when taskset is available) and prints a table.
+pinned to one CPU when taskset is available; CPU time, not wall time) and prints a table.
 
     bench/compare/run.py [-n RUNS] [workload ...]
 
 Columns: seto = default (overflow-checked) build, seto_rel = `seto --release`, cpp = g++ -O2,
 rust = rustc -O, python = python3 (the interpreter). `x cpp` is the time divided by the C++ time.
 """
-import argparse, os, shutil, subprocess, sys, tempfile, time
+import argparse, os, resource, shutil, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -53,9 +53,11 @@ def build(name, tmp, seto):
 
 
 def timed(cmd):
-    t = time.perf_counter()
+    """CPU seconds (user + system) of one run, so other load on the machine matters less than with the wall clock."""
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
     r = subprocess.run(TASKSET + cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
-    return time.perf_counter() - t, r
+    after = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime), r
 
 
 def main():

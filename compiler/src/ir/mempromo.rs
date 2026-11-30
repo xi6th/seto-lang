@@ -114,16 +114,28 @@ fn promote_loop(f: &mut IrFunc, body: &[bool], header: usize) -> bool {
     for c in &calls {
         match call_effect(c) {
             Some(e) => effects.push(e),
-            None => return false,
+            None => {
+                if std::env::var("SETOC_IR_DUMP").is_ok() {
+                    eprintln!("promote: loop at b{header} stopped by call {c}");
+                }
+                return false;
+            }
         }
+    }
+    if std::env::var("SETOC_IR_DUMP").is_ok() {
+        eprintln!("promote: loop at b{header}: keys {keys:?} nonnull {:?} written {:?}", f.nonnull, written.iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect::<Vec<_>>());
     }
     let mut good: Vec<Key> = Vec::new();
     'keys: for k in &keys {
         if written[k.base] || !f.nonnull.contains(&k.base) {
             continue;
         }
-        // all accesses of this word go through this register
-        if accesses.iter().any(|&(m, o, b)| m == k.mem && o == k.off && b != k.base) {
+        // all accesses of this word go through this register: two registers could hold the same address, so a word
+        // that is stored somewhere in the loop must have one name. A word nothing in the loop stores can be kept
+        // in a register per base (the headers of two lists that are only read, say): a call that rewrites it
+        // reloads every copy.
+        let stored_somewhere = stored.iter().any(|s| s.mem == k.mem && s.off == k.off);
+        if stored_somewhere && accesses.iter().any(|&(m, o, b)| m == k.mem && o == k.off && b != k.base) {
             continue;
         }
         let dirty = stored.contains(k);

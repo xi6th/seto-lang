@@ -25,6 +25,7 @@ mod lower;
 mod mempromo;
 mod opt;
 mod range;
+mod versioning;
 
 use crate::parser::{Func, IntTy, Ty};
 use std::collections::HashMap;
@@ -368,13 +369,18 @@ pub fn compile_loop(s: &crate::parser::Stmt, env: &Env) -> Option<(Compiled, Vec
         return None;
     }
     let (mut ir, touched) = lower::lower_loop(s, env)?;
+    if std::env::var("SETOC_IR_DUMP").is_ok() {
+        eprintln!("== {} before\n{}nonnull {:?}", env.sym, dump(&ir), ir.nonnull);
+    }
     opt::optimize(&mut ir, env.init);
+    if std::env::var("SETOC_IR_DUMP").is_ok() {
+        eprintln!("== {} after\n{}nonnull {:?}", env.sym, dump(&ir), ir.nonnull);
+    }
     let alloc = alloc::allocate(&ir);
     Some((emit::emit(&ir, &alloc), touched))
 }
 
 /// A readable dump of the IR (for tests and debugging).
-#[allow(dead_code)]
 pub fn dump(f: &IrFunc) -> String {
     use std::fmt::Write;
     let mut s = String::new();
