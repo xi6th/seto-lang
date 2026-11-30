@@ -1,0 +1,146 @@
+# The assembly str(int), str(uint) and f-string join (runtime/str.s: rt_str_from_int, rt_str_from_uint,
+# rt_fstr_join) against their Seto references (rt_str_from_int_ref, rt_str_from_uint_ref, rt_fstr_join_ref): every
+# value from -3000 to 3000, the neighbourhoods of every power of ten, of two and the extremes of both types,
+# 100000 random values, and f-strings of 0 to 9 pieces of 0 to 40 bytes. The text, the length, the terminating NUL
+# and the live-object counter must all agree.
+from lib.rtest import check, num
+
+@extern("rt_str_from_int")
+def asm_int(v: i64) -> ptr:
+    pass
+
+@extern("rt_str_from_int_ref")
+def ref_int(v: i64) -> ptr:
+    pass
+
+@extern("rt_str_from_uint")
+def asm_uint(v: i64) -> ptr:
+    pass
+
+@extern("rt_str_from_uint_ref")
+def ref_uint(v: i64) -> ptr:
+    pass
+
+@extern("rt_fstr_join")
+def asm_join(n: i64, rev: ptr) -> ptr:
+    pass
+
+@extern("rt_fstr_join_ref")
+def ref_join(n: i64, rev: ptr) -> ptr:
+    pass
+
+@extern("rt_mkstr_ref")
+def mkstr(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+@extern("rt_live_objects")
+def live() -> i64:
+    pass
+
+BYTES: ptr = zeros(64)
+PIECES: ptr = zeros(128)
+FS_RNG: u64 = 0xC6BC279692B5C323
+
+def next_rand() -> u64:
+    global FS_RNG
+    x: u64 = FS_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    FS_RNG = x
+    return x
+
+def same(a: ptr, b: ptr) -> bool:
+    if load64(a) != 1 or load64(b) != 1 or load64(a + 8) != 1 or load64(b + 8) != 1:
+        return False
+    n = load64(a + 16)
+    if n != load64(b + 16):
+        return False
+    i = 0
+    while i <= n:                              # the bytes and the NUL after them
+        if load8(a + 24 + i) != load8(b + 24 + i):
+            return False
+        i += 1
+    return True
+
+def one_int(v: i64) -> bool:
+    a = asm_int(v)
+    b = ref_int(v)
+    c = asm_uint(v)
+    d = ref_uint(v)
+    ok = same(a, b) and same(c, d)
+    drop(a)
+    drop(b)
+    drop(c)
+    drop(d)
+    return ok
+
+def ints_ok() -> bool:
+    ok = True
+    before = live()
+    v = -3000
+    while v <= 3000:
+        if not one_int(v):
+            ok = False
+        v += 1
+    p: i64 = 1
+    k = 0
+    while k < 19:
+        if not one_int(p) or not one_int(p - 1) or not one_int(p + 1) or not one_int(0 - p) or not one_int(0 - p - 1):
+            ok = False
+        p = p * 10
+        k += 1
+    q: i64 = 1
+    k = 0
+    while k < 62:
+        if not one_int(q) or not one_int(q - 1) or not one_int(q + 1) or not one_int(0 - q):
+            ok = False
+        q = q * 2
+        k += 1
+    if not one_int(-9223372036854775807 - 1) or not one_int(9223372036854775807) or not one_int(-9223372036854775807):
+        ok = False
+    i = 0
+    while i < 100000:
+        x = i64(next_rand() >> (i % 64))
+        if not one_int(x) or not one_int(0 - x):
+            ok = False
+        i += 1
+    return ok and live() == before
+
+def join_ok() -> bool:
+    ok = True
+    before = live()
+    round = 0
+    while round < 4000:
+        n = round % 10
+        i = 0
+        while i < n:
+            len = i64(next_rand() % 41)
+            j = 0
+            while j < len:
+                store8(BYTES + j, 1 + i64(next_rand() % 250))
+                j += 1
+            store64(PIECES + i * 8, mkstr(BYTES, len))
+            i += 1
+        a = asm_join(n, PIECES)
+        b = ref_join(n, PIECES)
+        if not same(a, b):
+            ok = False
+        drop(a)
+        drop(b)
+        i = 0
+        while i < n:
+            drop(load64(PIECES + i * 8))
+            i += 1
+        round += 1
+    return ok and live() == before
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_str_from_int / rt_str_from_uint: boundaries and random values"), ints_ok())
+    check(lit("rt_fstr_join: 0 to 9 pieces of 0 to 40 bytes"), join_ok())
+    return 0

@@ -1,0 +1,4 @@
+ok    rt_str_alloc: header, NUL, live counter
+ok    rt_mkstr: copies at every length and alignment
+ok    rt_str_concat: every pair of lengths
+ok    rt_str_eq: equal strings and one differing byte at every position

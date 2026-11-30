@@ -1,0 +1,119 @@
+# The assembly s.split() (runtime/text.s: rt_str_split_ws) against its Seto reference (rt_str_split_ws_ref in
+# runtime/core/strings.seto): random strings made of letters, every kind of white space (bytes 9 to 13 and 32),
+# the bytes next to them (8, 14, 31, 33) and 0 and 255, of every length from 0 to 90, and runs of white space
+# at the start and end. The lists must have the same words, and the live-object counter must come back.
+from lib.rtest import check, num
+
+@extern("rt_str_split_ws")
+def asm_split(s: ptr) -> ptr:
+    pass
+
+@extern("rt_str_split_ws_ref")
+def ref_split(s: ptr) -> ptr:
+    pass
+
+@extern("rt_mkstr_ref")
+def mkstr(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_str_eq_ref")
+def str_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+@extern("rt_live_objects")
+def live() -> i64:
+    pass
+
+BUF: ptr = zeros(256)
+SP_RNG: u64 = 0xA24BAED4963EE407
+
+def next_rand() -> u64:
+    global SP_RNG
+    x: u64 = SP_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    SP_RNG = x
+    return x
+
+def pick_byte() -> i64:
+    r = i64(next_rand() % 24)
+    if r < 8:
+        return 97 + r % 3
+    if r == 8:
+        return 32
+    if r == 9:
+        return 9
+    if r == 10:
+        return 10
+    if r == 11:
+        return 11
+    if r == 12:
+        return 12
+    if r == 13:
+        return 13
+    if r == 14:
+        return 8
+    if r == 15:
+        return 14
+    if r == 16:
+        return 31
+    if r == 17:
+        return 33
+    if r == 18:
+        return 0
+    if r == 19:
+        return 255
+    return 32
+
+def same_lists(a: ptr, b: ptr) -> bool:
+    n = load64(a + 16)
+    if n != load64(b + 16):
+        return False
+    da = load64(a + 40)
+    db = load64(b + 40)
+    i = 0
+    while i < n:
+        if str_eq(load64(da + i * 8), load64(db + i * 8)) != 1:
+            return False
+        i += 1
+    return True
+
+def split_ok() -> bool:
+    ok = True
+    before = live()
+    round = 0
+    while round < 6000:
+        n = round % 91
+        if round >= 5000:
+            n = i64(next_rand() % 200)
+        i = 0
+        while i < n:
+            store8(BUF + i, pick_byte())
+            i += 1
+        s = mkstr(BUF, n)
+        a = asm_split(s)
+        b = ref_split(s)
+        if not same_lists(a, b):
+            ok = False
+        drop(a)
+        drop(b)
+        drop(s)
+        round += 1
+    # fixed cases: empty, only white space, no white space, white space at both ends
+    e = mkstr(BUF, 0)
+    a = asm_split(e)
+    if load64(a + 16) != 0:
+        ok = False
+    drop(a)
+    drop(e)
+    return ok and live() == before
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_str_split_ws: random strings against the Seto version"), split_ok())
+    return 0

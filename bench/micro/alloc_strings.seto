@@ -1,0 +1,5 @@
+total = 0
+for i in range(3000000):
+    s = str(i)
+    total += len(s)
+print(total)

@@ -1,0 +1,106 @@
+# The assembly substring search (runtime/text.s: rt_mem_find) against the Seto version (rt_mem_find_ref in
+# runtime/core/objects.seto): random haystacks over tiny alphabets (so there are many partial matches), of every
+# length from 0 to 150 and some of thousands of bytes, with needles of 0 to 40 bytes taken from the haystack (at
+# the start, at the very end, in the middle) or random; and a run with the haystack ending exactly at the end of a
+# mapped page that is followed by an inaccessible one, which no load may cross.
+from lib.rtest import check, num
+
+@extern("rt_mem_find")
+def asm_find(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
+    pass
+
+@extern("rt_mem_find_ref")
+def ref_find(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
+    pass
+
+HAY: ptr = zeros(8192)
+NEEDLE: ptr = zeros(256)
+FD_RNG: u64 = 0xDA942042E4DD58B5
+
+def next_rand() -> u64:
+    global FD_RNG
+    x: u64 = FD_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    FD_RNG = x
+    return x
+
+def fill_hay(p: ptr, n: i64, alphabet: i64):
+    i = 0
+    while i < n:
+        store8(p + i, 97 + i64(next_rand() % u64(alphabet)))
+        i += 1
+
+def copy_needle(from_p: ptr, n: i64):
+    i = 0
+    while i < n:
+        store8(NEEDLE + i, load8(from_p + i))
+        i += 1
+
+def random_ok() -> bool:
+    ok = True
+    round = 0
+    while round < 9000:
+        hn = round % 151
+        if round >= 8000:
+            hn = 150 + i64(next_rand() % 4000)
+        alphabet = 1 + i64(next_rand() % 4)
+        fill_hay(HAY, hn, alphabet)
+        nn = i64(next_rand() % 41)
+        kind = i64(next_rand() % 4)
+        if kind == 0 and hn >= nn:
+            copy_needle(HAY, nn)                                     # the needle starts the haystack
+        elif kind == 1 and hn >= nn:
+            copy_needle(HAY + hn - nn, nn)                           # ... ends it
+        elif kind == 2 and hn >= nn:
+            at = 0
+            if hn > nn:
+                at = i64(next_rand() % u64(hn - nn + 1))
+            copy_needle(HAY + at, nn)                                # ... sits somewhere inside
+        else:
+            fill_hay(NEEDLE, nn, alphabet)
+        if asm_find(HAY, hn, NEEDLE, nn) != ref_find(HAY, hn, NEEDLE, nn):
+            ok = False
+        round += 1
+    return ok
+
+# The haystack ends at the end of the first page; the second page is inaccessible.
+def page_ok() -> bool:
+    ok = True
+    m = syscall(9, 0, 8192, 3, 34, -1, 0)
+    syscall(10, m + 4096, 4096, 0)
+    hn = 1
+    while hn <= 300:
+        h = m + 4096 - hn
+        fill_hay(h, hn, 3)
+        nn = 2 + i64(next_rand() % 20)
+        if nn > hn:
+            nn = hn
+        copy_needle(h + hn - nn, nn)
+        if asm_find(h, hn, NEEDLE, nn) != ref_find(h, hn, NEEDLE, nn):
+            ok = False
+        # a needle that is not there: every start is tried right up to the end of the page
+        store8(NEEDLE, 120)
+        if asm_find(h, hn, NEEDLE, nn) != ref_find(h, hn, NEEDLE, nn):
+            ok = False
+        hn += 1
+    syscall(11, m, 8192)
+    return ok
+
+def edge_ok() -> bool:
+    fill_hay(HAY, 64, 2)
+    if asm_find(HAY, 64, NEEDLE, 0) != 0:
+        return False
+    if asm_find(HAY, 0, NEEDLE, 0) != 0:
+        return False
+    if asm_find(HAY, 5, NEEDLE, 6) != -1:
+        return False
+    return True
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_mem_find: edge cases"), edge_ok())
+    check(lit("rt_mem_find: random haystacks and needles against the Seto version"), random_ok())
+    check(lit("rt_mem_find: never reads past the end of the haystack"), page_ok())
+    return 0

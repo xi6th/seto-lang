@@ -15,8 +15,11 @@ def nm_str(buf: ptr, n: i64) -> ptr:
     memcpy(s + 24, buf, n)
     return s
 
-@export("rt_str_from_int")
-def rt_str_from_int(v: i64) -> ptr:
+# rt_str_from_int, rt_str_from_uint (and the f-string join in fmt.seto) are assembly (runtime/str.s): the digits are
+# written into a buffer on the stack, so no temporary heap block is made. These are the Seto references that
+# tests/runtime/asm_fstr.seto compares them with.
+@export("rt_str_from_int_ref")
+def str_from_int_ref(v: i64) -> ptr:
     buf = rt_alloc(32)
     end = buf + 31
     mag: u64 = u64(v)
@@ -30,8 +33,8 @@ def rt_str_from_int(v: i64) -> ptr:
     rt_free(buf)
     return s
 
-@export("rt_str_from_uint")
-def rt_str_from_uint(v: i64) -> ptr:
+@export("rt_str_from_uint_ref")
+def str_from_uint_ref(v: i64) -> ptr:
     buf = rt_alloc(32)
     end = buf + 31
     p = u64_to_buf(end, u64(v))
@@ -43,7 +46,7 @@ def rt_str_from_uint(v: i64) -> ptr:
 # and the C++ use rt_drop; this is for code that has none (the runtime-mode tests in tests/runtime).
 @export("rt_num_release")
 def rt_num_release(s: ptr):
-    atomic_add(global_addr(LIVE), -1)
+    live_dec()
     rt_free(s)
 
 # (rt_write_int and rt_write_uint, the print() pieces, live in core/io.seto.)

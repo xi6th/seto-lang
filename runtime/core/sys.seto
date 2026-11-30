@@ -127,6 +127,11 @@ def rt_panic(msg: ptr):
     write_str(2, lit("\n") + 24)
     rt_exit(1)
 
+# The number of heap objects alive now (the leak counter); the runtime tests use it.
+@export("rt_live_objects")
+def rt_live_objects() -> i64:
+    return atomic_load(global_addr(LIVE))
+
 # `seto: leaked N object(s)` when anything is still alive; used with SETO_DEBUG_LEAKS.
 @export("rt_leak_report")
 def rt_leak_report():

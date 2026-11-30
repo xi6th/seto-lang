@@ -1,0 +1,201 @@
+# The assembly string constructors (runtime/str.s: rt_str_alloc, rt_mkstr, rt_str_concat) against their Seto
+# references (rt_str_alloc_ref, rt_mkstr_ref, rt_str_concat_ref): every length from 0 to 130 and the sizes around
+# the allocator's boundaries, with source bytes at several alignments, checking the header words, the bytes, the
+# terminating NUL, that nothing around the string was touched (guard bytes in the source), and that each string
+# counts as exactly one live object until it is dropped.
+from lib.rtest import check, num
+
+@extern("rt_str_alloc")
+def asm_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_str_alloc_ref")
+def ref_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_mkstr")
+def asm_mk(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_mkstr_ref")
+def ref_mk(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_str_concat")
+def asm_cat(a: ptr, b: ptr) -> ptr:
+    pass
+
+@extern("rt_str_concat_ref")
+def ref_cat(a: ptr, b: ptr) -> ptr:
+    pass
+
+@extern("rt_str_eq")
+def asm_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_str_eq_ref")
+def ref_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+@extern("rt_live_objects")
+def live() -> i64:
+    pass
+
+SRC: ptr = zeros(8192)
+
+def fill(p: ptr, n: i64, key: i64):
+    i = 0
+    while i < n:
+        store8(p + i, 1 + ((i * 7 + key) % 250))
+        i += 1
+
+# The two strings are the same: header, length, bytes and NUL.
+def same(a: ptr, b: ptr) -> bool:
+    if load64(a) != 1 or load64(b) != 1 or load64(a + 8) != 1 or load64(b + 8) != 1:
+        return False
+    n = load64(a + 16)
+    if n != load64(b + 16):
+        return False
+    i = 0
+    while i < n:
+        if load8(a + 24 + i) != load8(b + 24 + i):
+            return False
+        i += 1
+    return load8(a + 24 + n) == 0 and load8(b + 24 + n) == 0
+
+def size_at(k: i64) -> i64:
+    if k <= 130:
+        return k
+    if k == 131:
+        return 1000
+    if k == 132:
+        return 1001
+    if k == 133:
+        return 1024
+    if k == 134:
+        return 1040
+    return 3000
+
+def alloc_ok() -> bool:
+    ok = True
+    before = live()
+    k = 0
+    while k < 136:
+        n = size_at(k)
+        a = asm_alloc(n)
+        b = ref_alloc(n)
+        if live() != before + 2:
+            ok = False
+        if load64(a) != 1 or load64(a + 8) != 1 or load64(a + 16) != n or load8(a + 24 + n) != 0:
+            ok = False
+        if load64(b) != 1 or load64(b + 8) != 1 or load64(b + 16) != n or load8(b + 24 + n) != 0:
+            ok = False
+        drop(a)
+        drop(b)
+        if live() != before:
+            ok = False
+        k += 1
+    return ok
+
+def mk_ok() -> bool:
+    ok = True
+    before = live()
+    k = 0
+    while k < 136:
+        n = size_at(k)
+        al = 0
+        while al < 4:
+            fill(SRC + 64 + al, n, k)
+            store8(SRC + 63 + al, 200)           # guard bytes around the source
+            store8(SRC + 64 + al + n, 201)
+            a = asm_mk(SRC + 64 + al, n)
+            b = ref_mk(SRC + 64 + al, n)
+            if not same(a, b):
+                ok = False
+            if load8(SRC + 63 + al) != 200 or load8(SRC + 64 + al + n) != 201:
+                ok = False
+            drop(a)
+            drop(b)
+            al += 1
+        k += 1
+    return ok and live() == before
+
+def cat_ok() -> bool:
+    ok = True
+    before = live()
+    i = 0
+    while i < 60:
+        j = 0
+        while j < 60:
+            la = size_at(i * 2)
+            lb = size_at(j * 2)
+            if i == 59:
+                la = 1000
+            if j == 59:
+                lb = 3000
+            fill(SRC, la, i)
+            a = ref_mk(SRC, la)
+            fill(SRC + 100, lb, j + 3)
+            b = ref_mk(SRC + 100, lb)
+            x = asm_cat(a, b)
+            y = ref_cat(a, b)
+            if not same(x, y) or load64(x + 16) != la + lb:
+                ok = False
+            # the result starts with a and ends with b
+            if la > 0 and load8(x + 24) != load8(a + 24):
+                ok = False
+            if lb > 0 and load8(x + 24 + la) != load8(b + 24):
+                ok = False
+            drop(x)
+            drop(y)
+            drop(a)
+            drop(b)
+            j += 1
+        i += 1
+    return ok and live() == before
+
+# rt_str_eq: equal strings, and strings differing in exactly one byte at every position, for every length to 70
+# and the lengths around the allocator's boundaries (the two answers must agree, and be 1 / 0 as expected).
+def eq_ok() -> bool:
+    ok = True
+    before = live()
+    k = 0
+    while k < 136:
+        n = size_at(k)
+        fill(SRC, n, k)
+        fill(SRC + 3200, n, k)
+        a = ref_mk(SRC, n)
+        b = ref_mk(SRC + 3200, n)
+        if asm_eq(a, b) != 1 or ref_eq(a, b) != 1 or asm_eq(a, a) != 1:
+            ok = False
+        if n > 0 and (n <= 70 or k % 7 == 0):
+            p = 0
+            while p < n:
+                if p < 70 or p > n - 70 or p % 13 == 0:
+                    store8(b + 24 + p, load8(b + 24 + p) ^ 1)
+                    if asm_eq(a, b) != 0 or ref_eq(a, b) != 0 or asm_eq(b, a) != 0:
+                        ok = False
+                    store8(b + 24 + p, load8(b + 24 + p) ^ 1)
+                p += 1
+        # a different length is never equal, even when one string is the start of the other
+        if n > 0:
+            c = ref_mk(SRC, n - 1)
+            if asm_eq(a, c) != 0 or asm_eq(c, a) != 0:
+                ok = False
+            drop(c)
+        drop(a)
+        drop(b)
+        k += 1
+    return ok and live() == before
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_str_alloc: header, NUL, live counter"), alloc_ok())
+    check(lit("rt_mkstr: copies at every length and alignment"), mk_ok())
+    check(lit("rt_str_concat: every pair of lengths"), cat_ok())
+    check(lit("rt_str_eq: equal strings and one differing byte at every position"), eq_ok())
+    return 0

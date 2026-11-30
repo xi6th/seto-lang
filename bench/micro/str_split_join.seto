@@ -1,0 +1,8 @@
+text = "the quick brown fox jumps over the lazy dog and keeps running through the green forest until the end"
+total = 0
+for i in range(300000):
+    words = text.split()
+    total += len(words)
+    s = "-".join(words)
+    total += len(s)
+print(total)

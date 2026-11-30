@@ -1,0 +1,12 @@
+xs: list[str] = []
+for i in range(1000):
+    xs.append("item-" + str(i * 7919 % 1000) + "-suffix-text")
+count = 0
+for r in range(300):
+    for i in range(1000):
+        for j in range(0, 1000, 37):
+            if xs[i] == xs[j]:
+                count += 1
+            if xs[i] != xs[j]:
+                count += 2
+print(count)

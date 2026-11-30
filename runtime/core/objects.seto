@@ -28,11 +28,20 @@
 def float_text(bits: i64) -> ptr:
     pass
 
-def live_inc():
-    atomic_add(global_addr(LIVE), 1)
+# rt_drop is assembly (runtime/alloc.s) with rt_drop_slow, below, as its complete version.
+@extern("rt_drop")
+def rt_drop(p: ptr):
+    pass
 
+# Count one more / one fewer live object. Assembly (runtime/alloc.s): a plain add while the program has one
+# thread, a locked one once there are more (an atomic add costs about 20 cycles and every object pays two).
+@extern("rt_live_inc")
+def live_inc():
+    pass
+
+@extern("rt_live_dec")
 def live_dec():
-    atomic_add(global_addr(LIVE), -1)
+    pass
 
 # ---- lists --------------------------------------------------------------------------------------------
 
@@ -247,8 +256,13 @@ def rt_list_contains(l: ptr, v: i64) -> i64:
 
 # ---- strings ------------------------------------------------------------------------------------------
 
-# A fresh string holding n bytes copied from p.
+# A fresh string holding n bytes copied from p. Assembly (runtime/str.s), with the Seto version as the reference.
+@extern("rt_mkstr")
 def mkstr(p: ptr, n: i64) -> ptr:
+    pass
+
+@export("rt_mkstr_ref")
+def mkstr_ref(p: ptr, n: i64) -> ptr:
     r = rt_str_alloc(n)
     if n > 0:
         memcpy(r + 24, p, n)
@@ -260,8 +274,13 @@ def rt_str_clone(s: ptr) -> ptr:
         return s              # an immortal literal: sharing it is safe
     return mkstr(s + 24, load64(s + 16))
 
-@export("rt_str_eq")
+# rt_str_eq is assembly (runtime/str.s); this is the reference.
+@extern("rt_str_eq")
 def rt_str_eq(a: ptr, b: ptr) -> i64:
+    pass
+
+@export("rt_str_eq_ref")
+def str_eq_ref(a: ptr, b: ptr) -> i64:
     n = load64(a + 16)
     if n != load64(b + 16):
         return 0
@@ -269,8 +288,13 @@ def rt_str_eq(a: ptr, b: ptr) -> i64:
         return 1
     return 0
 
-@export("rt_str_concat")
+# rt_str_concat is assembly (runtime/str.s); this is the reference.
+@extern("rt_str_concat")
 def rt_str_concat(a: ptr, b: ptr) -> ptr:
+    pass
+
+@export("rt_str_concat_ref")
+def str_concat_ref(a: ptr, b: ptr) -> ptr:
     na = load64(a + 16)
     nb = load64(b + 16)
     r = rt_str_alloc(na + nb)
@@ -292,8 +316,15 @@ def rt_str_index(s: ptr, i: i64, line: i64) -> ptr:
     store8(r + 24, load8(s + 24 + i))
     return r
 
-# The index of the first occurrence of the n bytes at nd in the hn bytes at h, or -1.
+# The index of the first occurrence of the n bytes at nd in the hn bytes at h, or -1. Assembly (runtime/text.s:
+# rt_mem_find, SSE2, sixteen start positions at a time); the Seto version is the reference that
+# tests/runtime/asm_find.seto compares it with.
+@extern("rt_mem_find")
 def mem_find(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
+    pass
+
+@export("rt_mem_find_ref")
+def mem_find_ref(h: ptr, hn: i64, nd: ptr, nn: i64) -> i64:
     if nn == 0:
         return 0
     if nn > hn:
@@ -346,9 +377,10 @@ def rt_obj_from_rev(d: ptr, variant: i64, n: i64, rev: ptr) -> ptr:
         i += 1
     return o
 
-# An instance with every field zeroed (null), to be filled in by __init__.
-@export("rt_obj_new")
-def rt_obj_new(d: ptr, variant: i64, n: i64) -> ptr:
+# An instance with every field zeroed (null), to be filled in by __init__. Assembly (runtime/str.s); the Seto
+# version is the reference that tests/runtime/asm_obj.seto compares it with.
+@export("rt_obj_new_ref")
+def obj_new_ref(d: ptr, variant: i64, n: i64) -> ptr:
     return obj_alloc(d, variant, n)
 
 # An empty instance of the class described by d (cls(...) in a classmethod).
@@ -569,8 +601,11 @@ def drop_drain(wl: ptr):
     rt_free(wl)
 
 # Free an owned heap value (and everything it owns). Null and immortal literals are ignored.
-@export("rt_drop")
-def rt_drop(p: ptr):
+# rt_drop itself is assembly (runtime/alloc.s): null and immortal values return at once, a string (the common
+# case) is counted out and freed inline, and everything else comes here. This is the complete logic and the
+# reference that tests/runtime/asm_drop.seto compares the assembly with.
+@export("rt_drop_slow")
+def drop_entry(p: ptr):
     if p == 0:
         return
     if i64(load64(p)) < 0:

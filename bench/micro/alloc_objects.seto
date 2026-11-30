@@ -1,0 +1,10 @@
+class P:
+    def __init__(self, a: i64, b: i64):
+        self.a = a
+        self.b = b
+
+total = 0
+for i in range(8000000):
+    p = P(i, i + 1)
+    total += p.a + p.b
+print(total)

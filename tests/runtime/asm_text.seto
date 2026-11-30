@@ -1,0 +1,80 @@
+# The assembly integer-to-decimal routine (runtime/text.s) against its Seto reference (u64_to_buf_ref in
+# runtime/core/print.seto): every value up to 20000, the neighbourhood of every power of ten and of every
+# power of two, the extremes, and 300000 pseudo-random values of every bit length. The bytes after the
+# end and the bytes before the first digit must stay untouched.
+from lib.rtest import check, num
+
+@extern("rt_u64_to_buf")
+def asm_u64(end: ptr, v: u64) -> ptr:
+    pass
+
+@extern("rt_u64_to_buf_ref")
+def ref_u64(end: ptr, v: u64) -> ptr:
+    pass
+
+BUF_A: ptr = zeros(64)
+BUF_B: ptr = zeros(64)
+
+# Run both on v; the same digits, the same start and untouched guard bytes.
+def same(v: u64) -> bool:
+    i = 0
+    while i < 64:
+        store8(BUF_A + i, 170)
+        store8(BUF_B + i, 170)
+        i += 1
+    pa = asm_u64(BUF_A + 40, v)
+    pb = ref_u64(BUF_B + 40, v)
+    if pa - BUF_A != pb - BUF_B:
+        return False
+    i = 0
+    while i < 64:
+        if load8(BUF_A + i) != load8(BUF_B + i):
+            return False
+        i += 1
+    return True
+
+def small_ok() -> bool:
+    v: u64 = 0
+    while v <= 20000:
+        if not same(v):
+            return False
+        v += 1
+    return True
+
+def edges_ok() -> bool:
+    p: u64 = 1
+    k = 0
+    while k < 20:
+        if not same(p) or not same(p - 1) or not same(p + 1):
+            return False
+        if k < 19:
+            p = p * 10
+        k += 1
+    q: u64 = 1
+    k = 0
+    while k < 64:
+        if not same(q) or not same(q - 1) or not same(q + 1):
+            return False
+        q = q << 1
+        k += 1
+    return same(0xFFFFFFFFFFFFFFFF) and same(0x7FFFFFFFFFFFFFFF) and same(0x8000000000000000) and same(18446744073709551615 - 1)
+
+def random_ok() -> bool:
+    x: u64 = 0x9E3779B97F4A7C15
+    i = 0
+    while i < 300000:
+        x = x ^ (x << 13)
+        x = x ^ (x >> 7)
+        x = x ^ (x << 17)
+        v: u64 = x >> (i % 64)
+        if not same(v):
+            return False
+        i += 1
+    return True
+
+@export("main")
+def main() -> i64:
+    check(lit("u64_to_buf: 0 to 20000"), small_ok())
+    check(lit("u64_to_buf: powers of ten and two, and the extremes"), edges_ok())
+    check(lit("u64_to_buf: random values of every bit length"), random_ok())
+    return 0

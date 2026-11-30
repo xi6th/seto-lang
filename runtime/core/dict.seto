@@ -24,19 +24,50 @@ def hash_mix(x: u64) -> u64:
     x = x ^ (x >> 33)
     return x
 
+# The hash of a key: an integer (or bool) is mixed as it is; a string is hashed eight bytes at a time. Both are
+# assembly (runtime/dict.s, rt_hash_key and the inlined copies in rt_dict_find); hash_key_ref below is the Seto
+# definition of the function that tests/runtime/asm_dict.seto compares them with. The table only holds entry
+# numbers (the entries stay in insertion order), so the function can be anything that spreads keys well.
+@extern("rt_hash_key")
 def hash_key(tag: i64, v: i64) -> u64:
+    pass
+
+# The hash of the n bytes at p: the length and the bytes, a word at a time, with the last (partial) word read
+# so that it overlaps the previous one, then the final mix.
+def hash_bytes_ref(p: ptr, n: i64) -> u64:
+    h: u64 = 0x9E3779B97F4A7C15 ^ u64(n)
+    i = 0
+    while n - i >= 8:
+        h = (h ^ load64(p + i)) * 0xFF51AFD7ED558CCD
+        h = h ^ (h >> 29)
+        i += 8
+    if i < n:
+        w: u64 = 0
+        if n >= 8:
+            w = load64(p + n - 8)
+        elif n >= 4:
+            w = load32(p) | (load32(p + n - 4) << 32)
+        else:
+            w = load8(p) | (load8(p + (n >> 1)) << 8) | (load8(p + n - 1) << 16)
+        h = (h ^ w) * 0xC4CEB9FE1A85EC53
+        h = h ^ (h >> 29)
+    return hash_mix(h)
+
+@export("rt_hash_key_ref")
+def hash_key_ref(tag: i64, v: i64) -> u64:
     if tag == 4:
-        n = load64(v + 16)
-        h = 1469598103934665603
-        i = 0
-        while i < n:
-            h = (h ^ load8(v + 24 + i)) * 1099511628211
-            i += 1
-        return hash_mix(h)
+        return hash_bytes_ref(v + 24, load64(v + 16))
     return hash_mix(u64(v))
 
-# The entry index of key, or -1.
+# The entry index of key, or -1. rt_dict_find is assembly (runtime/dict.s) for integer, bool and string keys; it
+# hands every other key type to the complete Seto version below, which is also the reference that
+# tests/runtime/asm_dict.seto compares it with.
+@extern("rt_dict_find")
 def dict_find(d: ptr, key: i64) -> i64:
+    pass
+
+@export("rt_dict_find_slow")
+def dict_find_slow(d: ptr, key: i64) -> i64:
     m = load64(d + 40)
     ts = load64(m + 48)
     if ts == 0:

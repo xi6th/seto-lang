@@ -42,8 +42,15 @@ def rt_buf_len(b: ptr) -> i64:
 def rt_buf_data(b: ptr) -> ptr:
     return load64(b)
 
-@export("rt_buf_push8")
+# rt_buf_push8, rt_buf_append and rt_buf_append_str are assembly (runtime/buf.s): the case where the bytes fit
+# in the room that is left is inline there, and everything else comes to the *_slow functions below, which are
+# the complete logic and the reference that tests/runtime/asm_buf.seto compares the assembly with.
+@extern("rt_buf_push8")
 def rt_buf_push8(b: ptr, c: i64):
+    pass
+
+@export("rt_buf_push8_slow")
+def buf_push8_slow(b: ptr, c: i64):
     n = load64(b + 8)
     if n == load64(b + 16):
         rt_buf_reserve(b, 1)
@@ -51,17 +58,25 @@ def rt_buf_push8(b: ptr, c: i64):
     store64(b + 8, n + 1)
 
 # n bytes from p.
-@export("rt_buf_append")
+@extern("rt_buf_append")
 def rt_buf_append(b: ptr, p: ptr, n: i64):
+    pass
+
+@export("rt_buf_append_slow")
+def buf_append_slow(b: ptr, p: ptr, n: i64):
     rt_buf_reserve(b, n)
     n0 = load64(b + 8)
     memcpy(load64(b) + n0, p, n)
     store64(b + 8, n0 + n)
 
 # The bytes of a string object.
-@export("rt_buf_append_str")
+@extern("rt_buf_append_str")
 def rt_buf_append_str(b: ptr, s: ptr):
-    rt_buf_append(b, s + 24, load64(s + 16))
+    pass
+
+@export("rt_buf_append_str_ref")
+def buf_append_str_ref(b: ptr, s: ptr):
+    buf_append_slow(b, s + 24, load64(s + 16))
 
 # A NUL-terminated C string.
 @export("rt_buf_append_cstr")

@@ -1,0 +1,11 @@
+keys: list[str] = []
+for i in range(100000):
+    keys.append("key-" + str(i))
+d: dict[str, i64] = {}
+for i in range(100000):
+    d[keys[i]] = i
+total = 0
+for r in range(20):
+    for i in range(100000):
+        total += d[keys[i]]
+print(total)

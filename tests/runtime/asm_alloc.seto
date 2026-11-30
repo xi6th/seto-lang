@@ -1,0 +1,222 @@
+# The assembly fast paths of rt_alloc and rt_free (runtime/alloc.s) against the Seto versions they hand over to
+# (rt_alloc_slow, rt_free_slow in runtime/core/mem.seto, the complete logic). A long random sequence of
+# allocations and frees mixes the two entry points, so a block made by one is freed by the other, with sizes
+# around every boundary (0, 1, 15..17, 1023..1025, a big mapping). After each step the header (capacity and
+# tag) of every block must be what the Seto code would write, no two live blocks may overlap (each holds its
+# own byte pattern), a freed block must be the next one handed out for its class, and, in debug mode, the live
+# counters and the 0xDD poison must agree.
+from lib.rtest import check, num
+
+@extern("rt_alloc")
+def asm_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_alloc_slow")
+def ref_alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_free")
+def asm_free(p: ptr):
+    pass
+
+@extern("rt_free_slow")
+def ref_free(p: ptr):
+    pass
+
+@extern("rt_alloc_set_poison")
+def set_poison(on: i64):
+    pass
+
+@extern("rt_alloc_live_blocks")
+def live_blocks() -> i64:
+    pass
+
+AT_SLOTS: i64 = 200
+AT_PTRS: ptr = zeros(1600)
+AT_SIZES: ptr = zeros(1600)
+AT_KEYS: ptr = zeros(1600)
+AT_RNG: u64 = 0x9E3779B97F4A7C15
+
+def next_rand() -> u64:
+    global AT_RNG
+    x: u64 = AT_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    AT_RNG = x
+    return x
+
+# A request size: mostly small, often right at a boundary, sometimes large or a mapping of its own.
+def pick_size() -> i64:
+    r = i64(next_rand() % 100)
+    if r < 45:
+        return i64(next_rand() % 80)
+    if r < 70:
+        k = i64(next_rand() % 8)
+        if k == 0:
+            return 15
+        if k == 1:
+            return 16
+        if k == 2:
+            return 17
+        if k == 3:
+            return 1023
+        if k == 4:
+            return 1024
+        if k == 5:
+            return 1025
+        if k == 6:
+            return 1040
+        return 0
+    if r < 95:
+        return 80 + i64(next_rand() % 3000)
+    if r < 99:
+        return 4000 + i64(next_rand() % 60000)
+    return 262144 + i64(next_rand() % 100000)
+
+def class_of(n: i64) -> i64:
+    c = (n + 15) >> 4
+    if c > 0:
+        c -= 1
+    return c
+
+def fill(p: ptr, n: i64, key: i64):
+    i = 0
+    while i < n:
+        store8(p + i, (i * 31 + key) & 255)
+        i += 1
+
+def intact(p: ptr, n: i64, key: i64) -> bool:
+    i = 0
+    while i < n:
+        if load8(p + i) != ((i * 31 + key) & 255):
+            return False
+        i += 1
+    return True
+
+# The header the Seto code writes for a block of n bytes allocated by either entry point.
+def header_ok(p: ptr, n: i64) -> bool:
+    if (p & 15) != 0:
+        return False
+    cap = load64(p - 16)
+    tag = load64(p - 8)
+    if (tag >> 32) != 0xA110C8ED:
+        return False
+    if (cap & 1) != 0:                      # a mapping of its own: the whole size + 1, class 65535
+        return n > 262144 and (tag & 65535) == 65535 and cap - 1 >= n + 16
+    if n > 1024:
+        return n <= 262144 and cap >= n
+    c = class_of(n)
+    want = (c + 1) * 16
+    return (tag & 65535) == c and cap == want
+
+def churn(steps: i64, free_all: bool) -> bool:
+    i = 0
+    while i < AT_SLOTS:
+        store64(AT_PTRS + i * 8, 0)
+        i += 1
+    ok = True
+    step = 0
+    while step < steps:
+        s = i64(next_rand() % AT_SLOTS)
+        p = load64(AT_PTRS + s * 8)
+        if p != 0:
+            n = load64(AT_SIZES + s * 8)
+            if not intact(p, n, load64(AT_KEYS + s * 8)):
+                ok = False
+            if (next_rand() & 1) == 0:
+                asm_free(p)
+            else:
+                ref_free(p)
+            if n <= 1024 and (load64(p - 8) >> 32) != 0xF4EEF4EE:
+                ok = False
+            store64(AT_PTRS + s * 8, 0)
+            # LIFO: the block just freed is the next one of its class (small blocks, one thread, no poison)
+            if n <= 1024 and (next_rand() & 3) == 0:
+                q = asm_alloc(n)
+                if q != p:
+                    ok = False
+                if not header_ok(q, n):
+                    ok = False
+                asm_free(q)
+        else:
+            n = pick_size()
+            if (next_rand() & 1) == 0:
+                p = asm_alloc(n)
+            else:
+                p = ref_alloc(n)
+            if not header_ok(p, n):
+                ok = False
+            key = i64(next_rand() & 255)
+            fill(p, n, key)
+            store64(AT_PTRS + s * 8, p)
+            store64(AT_SIZES + s * 8, n)
+            store64(AT_KEYS + s * 8, key)
+        step += 1
+    if free_all:
+        s = 0
+        while s < AT_SLOTS:
+            p = load64(AT_PTRS + s * 8)
+            if p != 0:
+                if not intact(p, load64(AT_SIZES + s * 8), load64(AT_KEYS + s * 8)):
+                    ok = False
+                if (s & 1) == 0:
+                    asm_free(p)
+                else:
+                    ref_free(p)
+            s += 1
+    return ok
+
+def plain_ok() -> bool:
+    return churn(60000, True)
+
+# Debug mode: the live-block counter must come back to where it started, and a freed block is poisoned.
+def debug_ok() -> bool:
+    ok = True
+    before = live_blocks()
+    set_poison(1)
+    p = asm_alloc(100)
+    if live_blocks() != before + 1:
+        ok = False
+    fill(p, 100, 5)
+    asm_free(p)
+    if live_blocks() != before:
+        ok = False
+    if load8(p + 8) != 221 or load8(p + 100) != 221:
+        ok = False
+    q = ref_alloc(100)
+    asm_free(q)
+    if live_blocks() != before:
+        ok = False
+    if not churn(20000, True):
+        ok = False
+    set_poison(0)
+    return ok and live_blocks() == before
+
+def edge_ok() -> bool:
+    ok = True
+    # null is accepted, zero-size requests are distinct valid blocks
+    asm_free(0)
+    a = asm_alloc(0)
+    b = asm_alloc(0)
+    if a == b or not header_ok(a, 0) or not header_ok(b, 0):
+        ok = False
+    asm_free(a)
+    asm_free(b)
+    # a freed block goes to the head of its class: LIFO order across both entry points
+    x = asm_alloc(48)
+    y = ref_alloc(48)
+    asm_free(x)
+    ref_free(y)
+    if asm_alloc(48) != y or ref_alloc(48) != x:
+        ok = False
+    asm_free(y)
+    asm_free(x)
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_alloc / rt_free: edge cases"), edge_ok())
+    check(lit("rt_alloc / rt_free: random churn against the Seto versions"), plain_ok())
+    check(lit("rt_alloc / rt_free: debug mode counters and poison"), debug_ok())
+    return 0

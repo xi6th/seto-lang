@@ -1,0 +1,7 @@
+total = 0
+x = 0.5
+for i in range(500000):
+    x = x * 1.0000001 + 0.001
+    s = f"{x}"
+    total += len(s)
+print(total)

@@ -94,8 +94,28 @@ def merge_sort(data: ptr, n: i64, cmp: ptr, ctx: i64):
         memcpy(data, src, n * 8)
     rt_free(tmp)
 
+# Sort the n 64-bit words at data as signed (signed = 1) or unsigned numbers. Assembly (runtime/sort.s, a radix
+# sort with eight passes of one byte that skips the bytes all the numbers share); items that compare equal are the
+# same word, so stability does not matter. The Seto version below is the reference that
+# tests/runtime/asm_sort.seto compares it with.
+@extern("rt_sort_words")
+def sort_words(data: ptr, n: i64, signed: i64):
+    pass
+
+@export("rt_sort_words_ref")
+def sort_words_ref(data: ptr, n: i64, signed: i64):
+    tag = 1
+    if signed != 0:
+        tag = 0
+    merge_sort(data, n, addr_of(cmp_val), tag)
+
 def sort_list(l: ptr):
-    merge_sort(load64(l + 40), load64(l + 16), addr_of(cmp_val), load64(l + 32))
+    tag = load64(l + 32)
+    n = load64(l + 16)
+    if n >= 64 and (tag == 0 or tag == 1):
+        sort_words(load64(l + 40), n, 1 - tag)
+        return
+    merge_sort(load64(l + 40), n, addr_of(cmp_val), tag)
 
 @export("rt_list_sort")
 def rt_list_sort(l: ptr):

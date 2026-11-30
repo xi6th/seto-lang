@@ -1,0 +1,132 @@
+# The assembly buffer appends (runtime/buf.s: rt_buf_push8, rt_buf_append, rt_buf_append_str) against the Seto
+# versions they hand over to (rt_buf_push8_slow, rt_buf_append_slow, rt_buf_append_str_ref): two buffers receive the
+# same random sequence of pieces, one through each entry point, with capacities that make the buffer grow at
+# every point (16, then doubling), pieces of length 0 to 70 and a few big ones, and must end with the same length
+# and bytes. A piece that exactly fills the remaining room, and one byte too many, are both tried.
+from lib.rtest import check, num
+
+@extern("rt_buf_new")
+def buf_new(cap: i64) -> ptr:
+    pass
+
+@extern("rt_buf_free")
+def buf_free(b: ptr):
+    pass
+
+@extern("rt_buf_len")
+def buf_len(b: ptr) -> i64:
+    pass
+
+@extern("rt_buf_data")
+def buf_data(b: ptr) -> ptr:
+    pass
+
+@extern("rt_buf_push8")
+def asm_push8(b: ptr, c: i64):
+    pass
+
+@extern("rt_buf_push8_slow")
+def ref_push8(b: ptr, c: i64):
+    pass
+
+@extern("rt_buf_append")
+def asm_append(b: ptr, p: ptr, n: i64):
+    pass
+
+@extern("rt_buf_append_slow")
+def ref_append(b: ptr, p: ptr, n: i64):
+    pass
+
+@extern("rt_buf_append_str")
+def asm_append_str(b: ptr, s: ptr):
+    pass
+
+@extern("rt_buf_append_str_ref")
+def ref_append_str(b: ptr, s: ptr):
+    pass
+
+@extern("rt_mkstr_ref")
+def mkstr(p: ptr, n: i64) -> ptr:
+    pass
+
+@extern("rt_drop")
+def drop(p: ptr):
+    pass
+
+SRC: ptr = zeros(8192)
+BR_RNG: u64 = 0xD1B54A32D192ED03
+
+def next_rand() -> u64:
+    global BR_RNG
+    x: u64 = BR_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    BR_RNG = x
+    return x
+
+def same(a: ptr, b: ptr) -> bool:
+    n = buf_len(a)
+    if n != buf_len(b):
+        return False
+    i = 0
+    da = buf_data(a)
+    db = buf_data(b)
+    while i < n:
+        if load8(da + i) != load8(db + i):
+            return False
+        i += 1
+    return True
+
+def appends_ok() -> bool:
+    i = 0
+    while i < 8192:
+        store8(SRC + i, 1 + (i * 13 + (i >> 5)) % 250)
+        i += 1
+    ok = True
+    round = 0
+    while round < 400:
+        a = buf_new(16)
+        b = buf_new(16)
+        steps = 40 + i64(next_rand() % 60)
+        s = 0
+        while s < steps:
+            kind = i64(next_rand() % 10)
+            off = i64(next_rand() % 100)
+            if kind < 5:
+                n = i64(next_rand() % 71)
+                asm_append(a, SRC + off, n)
+                ref_append(b, SRC + off, n)
+            elif kind < 8:
+                c = i64(next_rand() % 256)
+                asm_push8(a, c)
+                ref_push8(b, c)
+            elif kind < 9:
+                n = i64(next_rand() % 71)
+                str1 = mkstr(SRC + off, n)
+                asm_append_str(a, str1)
+                ref_append_str(b, str1)
+                drop(str1)
+            else:
+                # a piece that exactly fills the room that is left, then one that overflows it by a byte
+                room = i64(load64(a + 16)) - buf_len(a)
+                if room > 0 and room <= 3000:
+                    asm_append(a, SRC + off, room)
+                    ref_append(b, SRC + off, room)
+                n = 1 + i64(next_rand() % 3000)
+                if (next_rand() & 3) != 0:
+                    n = 1 + i64(next_rand() % 40)
+                asm_append(a, SRC + off, n)
+                ref_append(b, SRC + off, n)
+            s += 1
+        if not same(a, b):
+            ok = False
+        buf_free(a)
+        buf_free(b)
+        round += 1
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_buf_append / push8 / append_str: random pieces against the Seto versions"), appends_ok())
+    return 0

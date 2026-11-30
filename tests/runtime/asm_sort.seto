@@ -1,0 +1,122 @@
+# The assembly radix sort of integer lists (runtime/sort.s: rt_sort_words) against the Seto merge sort it replaces
+# (rt_sort_words_ref in runtime/core/lists.seto), as signed and as unsigned numbers: lengths from 1 to 5000 around
+# the sizes that matter (1, 2, 63, 64, 65, 255, 256, 257, 1000), full 64-bit random values, small values with
+# negatives, all equal, already sorted, reversed, many duplicates, and the extremes (the smallest and largest
+# signed and unsigned values). The two results must be identical word for word.
+from lib.rtest import check, num
+
+@extern("rt_sort_words")
+def asm_sort(data: ptr, n: i64, signed: i64):
+    pass
+
+@extern("rt_sort_words_ref")
+def ref_sort(data: ptr, n: i64, signed: i64):
+    pass
+
+@extern("rt_alloc")
+def alloc(n: i64) -> ptr:
+    pass
+
+@extern("rt_free")
+def free(p: ptr):
+    pass
+
+SO_RNG: u64 = 0x94D049BB133111EB
+
+def next_rand() -> u64:
+    global SO_RNG
+    x: u64 = SO_RNG
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    SO_RNG = x
+    return x
+
+def fill(p: ptr, n: i64, kind: i64):
+    i = 0
+    while i < n:
+        v: u64 = next_rand()
+        if kind == 1:
+            v = u64(i64(next_rand() % 200) - 100)          # small, with negatives
+        elif kind == 2:
+            v = 12345
+        elif kind == 3:
+            v = u64(i)
+        elif kind == 4:
+            v = u64(n - i)
+        elif kind == 5:
+            v = u64(i64(next_rand() % 7) - 3)              # many duplicates
+        elif kind == 6:
+            r = next_rand() % 6
+            if r == 0:
+                v = 0x8000000000000000
+            elif r == 1:
+                v = 0x7FFFFFFFFFFFFFFF
+            elif r == 2:
+                v = 0xFFFFFFFFFFFFFFFF
+            elif r == 3:
+                v = 0
+            elif r == 4:
+                v = 1
+            else:
+                v = 0x8000000000000001
+        elif kind == 7:
+            v = next_rand() & 0xFFFF                       # only the low two bytes vary
+        elif kind == 8:
+            v = next_rand() | 0xFFFFFFFF00000000           # only the high bytes are shared
+        store64(p + i * 8, v)
+        i += 1
+
+def size_at(k: i64) -> i64:
+    if k < 4:
+        return k + 1
+    if k == 4:
+        return 63
+    if k == 5:
+        return 64
+    if k == 6:
+        return 65
+    if k == 7:
+        return 255
+    if k == 8:
+        return 256
+    if k == 9:
+        return 257
+    if k == 10:
+        return 1000
+    return 5000
+
+def sort_ok() -> bool:
+    ok = True
+    a = alloc(5000 * 8)
+    b = alloc(5000 * 8)
+    k = 0
+    while k < 12:
+        n = size_at(k)
+        kind = 0
+        while kind < 9:
+            signed = 0
+            while signed < 2:
+                fill(a, n, kind)
+                i = 0
+                while i < n:
+                    store64(b + i * 8, load64(a + i * 8))
+                    i += 1
+                asm_sort(a, n, signed)
+                ref_sort(b, n, signed)
+                i = 0
+                while i < n:
+                    if load64(a + i * 8) != load64(b + i * 8):
+                        ok = False
+                    i += 1
+                signed += 1
+            kind += 1
+        k += 1
+    free(a)
+    free(b)
+    return ok
+
+@export("main")
+def main() -> i64:
+    check(lit("rt_sort_words: signed and unsigned, every shape, against the Seto merge sort"), sort_ok())
+    return 0

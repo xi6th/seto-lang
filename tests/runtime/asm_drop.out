@@ -1,0 +1,3 @@
+ok    rt_drop: strings through both entry points
+ok    rt_drop: null and immortal literals are ignored
+ok    rt_drop: lists of strings take the slow path
