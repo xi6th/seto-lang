@@ -81,6 +81,7 @@ fn choose_consts(f: &IrFunc, a: &Alloc) -> HashMap<i64, &'static str> {
         let w = 10u64.pow(depth[bi].min(4));
         for i in &b.insts {
             let wide: Vec<i64> = match i {
+                Inst::DivTest(_, _, c) if *c > 1 && *c & (*c - 1) == 0 => vec![],
                 Inst::DivTest(_, _, c) => {
                     let (inv, _, limit) = crate::optimize::divisibility_test(*c);
                     vec![if inv == 1 { 0 } else { inv as i64 }, limit as i64]
@@ -896,8 +897,31 @@ impl E<'_> {
     /// The comparison that decides divisibility by `c` (see `optimize::divisibility_test`): afterwards CF is
     /// set when `a` is NOT divisible (`jae`/`setae` mean divisible).
     fn div_test(&mut self, a: Val, c: i64) {
-        let (inv, rot, limit) = crate::optimize::divisibility_test(c);
         let sa = self.src(a);
+        // a power of two: the low bits decide, whatever the sign. `bt` copies the lowest bit into CF (set when odd, so
+        // not divisible by 2); for 4, 8, ... the masked bits are negated, which sets CF unless they are all zero
+        if c > 1 && c & (c - 1) == 0 {
+            if c == 2 {
+                match sa {
+                    Src::Reg(r) if !r.starts_with("xmm") => self.line(&format!("bt {r}, 0")),
+                    s => {
+                        self.load("rax", s);
+                        self.line("bt rax, 0");
+                    }
+                }
+            } else {
+                self.load("rax", sa);
+                if fits32(c - 1) {
+                    self.line(&format!("and rax, {}", c - 1));
+                } else {
+                    self.line(&format!("mov rcx, {}", c - 1));
+                    self.line("and rax, rcx");
+                }
+                self.line("neg rax");
+            }
+            return;
+        }
+        let (inv, rot, limit) = crate::optimize::divisibility_test(c);
         // a register nobody reads afterwards can be multiplied in place
         let own = match (a, sa) {
             (Val::V(x), Src::Reg(r)) if !r.starts_with("xmm") && self.dead_after(x) => Some(r),

@@ -50,13 +50,17 @@ pub fn promote(f: &mut IrFunc) -> bool {
     let mut changed = false;
     // innermost loops first; an outer loop then sees the preheader load and the exit store of the inner one
     // and may keep the word in a register across the inner loop as well
-    for _ in 0..16 {
+    // a loop is promoted once: the reloads it gets after a call that rewrites a word are accesses of that word too, and
+    // would make the same loop succeed again and again, starving the loops after it
+    let mut done: std::collections::HashSet<usize> = Default::default();
+    for _ in 0..32 {
         let dom = dominators(f);
         let mut loops = find_loops(f, &dom);
         loops.sort_by_key(|l| l.body.iter().filter(|&&x| x).count());
         let mut any = false;
         for l in loops {
-            if l.header != 0 && promote_loop(f, &l.body, l.header) {
+            if l.header != 0 && !done.contains(&l.header) && promote_loop(f, &l.body, l.header) {
+                done.insert(l.header);
                 any = true;
                 break;
             }
@@ -114,16 +118,8 @@ fn promote_loop(f: &mut IrFunc, body: &[bool], header: usize) -> bool {
     for c in &calls {
         match call_effect(c) {
             Some(e) => effects.push(e),
-            None => {
-                if std::env::var("SETOC_IR_DUMP").is_ok() {
-                    eprintln!("promote: loop at b{header} stopped by call {c}");
-                }
-                return false;
-            }
+            None => return false,
         }
-    }
-    if std::env::var("SETOC_IR_DUMP").is_ok() {
-        eprintln!("promote: loop at b{header}: keys {keys:?} nonnull {:?} written {:?}", f.nonnull, written.iter().enumerate().filter(|(_, w)| **w).map(|(i, _)| i).collect::<Vec<_>>());
     }
     let mut good: Vec<Key> = Vec::new();
     'keys: for k in &keys {

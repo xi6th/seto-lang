@@ -355,6 +355,9 @@ pub fn compile(f: &Func, env: &Env) -> Option<Compiled> {
     }
     let mut ir = lower::lower(f, env)?;
     opt::optimize(&mut ir, env.init);
+    if std::env::var("SETOC_IR_DUMP").is_ok() {
+        eprintln!("== {} after\n{}nonnull {:?}", env.sym, dump(&ir), ir.nonnull);
+    }
     let alloc = alloc::allocate(&ir);
     Some(emit::emit(&ir, &alloc))
 }

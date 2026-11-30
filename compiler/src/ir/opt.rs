@@ -31,6 +31,82 @@ fn fixpoint(f: &mut IrFunc) {
     }
 }
 
+/// A block that ends in `jmp x`, where `x` is a short block with two or more predecessors that ends in a conditional
+/// branch (the tail of an `if`/`else` inside a loop: an increment and the loop test), gets its own copy of `x`: one
+/// taken jump fewer on that path.
+fn dup_tails(f: &mut IrFunc) -> bool {
+    let n = f.blocks.len();
+    let mut preds = vec![0usize; n];
+    for blk in &f.blocks {
+        for s in succs(&blk.term) {
+            preds[s] += 1;
+        }
+    }
+    let mut changed = false;
+    for b in 0..n {
+        let Term::Jmp(x) = f.blocks[b].term else { continue };
+        if x == b || preds[x] < 2 || b == 0 {
+            continue;
+        }
+        let tail = &f.blocks[x];
+        if tail.insts.len() > 3 || !matches!(tail.term, Term::Br(..)) || tail.insts.iter().any(|i| matches!(i, Inst::Call(..))) {
+            continue;
+        }
+        // never into a block that is itself a copy target of the same tail twice, and never a self loop
+        if succs(&tail.term).contains(&b) && b == x {
+            continue;
+        }
+        let (insts, term) = (tail.insts.clone(), tail.term.clone());
+        // the first copy keeps the original for the other predecessor
+        f.blocks[b].insts.extend(insts);
+        f.blocks[b].term = term;
+        preds[x] -= 1;
+        changed = true;
+    }
+    changed
+}
+
+/// A register that starts at a small constant and is only ever changed by `v = v + 1` (or `v = v - 1`) cannot
+/// overflow: it would take more than 2^62 increments, which no machine executes in a century. Such a counter
+/// (`steps += 1`, `count += 1`) does not need its overflow check.
+fn unit_counters(f: &mut IrFunc) -> bool {
+    if !f.checked {
+        return false;
+    }
+    let nv = f.nvregs;
+    let mut ok = vec![true; nv];
+    let mut init = vec![false; nv];
+    ok.iter_mut().take(f.nparams).for_each(|o| *o = false);
+    for b in &f.blocks {
+        for i in &b.insts {
+            match i {
+                Inst::Mov(d, Val::Imm(c)) if c.unsigned_abs() <= 1 << 40 => {
+                    init[*d] = true;
+                }
+                Inst::Bin(d, BinOp::Add | BinOp::AddW | BinOp::Sub | BinOp::SubW, Val::V(a), Val::Imm(1)) if a == d => {}
+                other => {
+                    if let Some(d) = def(other) {
+                        ok[d] = false;
+                    }
+                }
+            }
+        }
+    }
+    // a register defined only by those forms, and by at least one increment, is a counter
+    let mut changed = false;
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            if let Inst::Bin(d, op @ (BinOp::Add | BinOp::Sub), Val::V(a), Val::Imm(1)) = i {
+                if a == d && ok[*d] && init[*d] {
+                    *op = if *op == BinOp::Add { BinOp::AddW } else { BinOp::SubW };
+                    changed = true;
+                }
+            }
+        }
+    }
+    changed
+}
+
 pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
     if !f.checked {
         // nothing traps in a release build: say so, so that every pass treats the arithmetic as plain wrapping
@@ -48,6 +124,9 @@ pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
         }
     }
     fixpoint(f);
+    if unit_counters(f) {
+        fixpoint(f);
+    }
     if super::range::narrow(f, init) {
         fixpoint(f);
     }
@@ -70,6 +149,7 @@ pub fn optimize(f: &mut IrFunc, init: &HashMap<String, i64>) {
     if hoist_invariants(f) {
         simplify_cfg(f);
     }
+    dup_tails(f);
     layout(f);
     shrink_wrap(f);
 }
@@ -217,7 +297,11 @@ fn div_tests(f: &mut IrFunc) -> bool {
     let mut targets: Vec<V> = Vec::new();
     for b in &mut f.blocks {
         for i in &mut b.insts {
-            if let Inst::Bin(t, BinOp::UMod, a, Val::Imm(c)) = *i {
+            // `x % c == 0` of a signed `x` is the same test for a power of two (the low bits decide, whatever the sign)
+            if let Inst::Bin(t, op @ (BinOp::UMod | BinOp::Mod), a, Val::Imm(c)) = *i {
+                if op == BinOp::Mod && !(c >= 2 && c & (c - 1) == 0) {
+                    continue;
+                }
                 if ndefs[t] == 1 && !bad[t] && c >= 2 && t >= f.nparams && !matches!(a, Val::V(x) if x == t) {
                     *i = Inst::DivTest(t, a, c);
                     targets.push(t);
