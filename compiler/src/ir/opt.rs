@@ -1154,15 +1154,15 @@ fn simplify_cfg(f: &mut IrFunc) -> bool {
             *slot = cur;
         }
     }
-    for b in 0..n {
-        let before = f.blocks[b].term.clone();
-        retarget(&mut f.blocks[b].term, &|t| fwd[t]);
-        if let Some((t, e)) = br_targets(&f.blocks[b].term) {
+    for blk in f.blocks.iter_mut().take(n) {
+        let before = blk.term.clone();
+        retarget(&mut blk.term, &|t| fwd[t]);
+        if let Some((t, e)) = br_targets(&blk.term) {
             if t == e {
-                f.blocks[b].term = Term::Jmp(t);
+                blk.term = Term::Jmp(t);
             }
         }
-        if f.blocks[b].term != before {
+        if blk.term != before {
             changed = true;
         }
     }
